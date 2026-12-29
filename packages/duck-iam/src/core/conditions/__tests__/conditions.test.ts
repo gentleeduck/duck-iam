@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { IamError, metaOf } from '../../errors'
 import type { AccessControl, IamPrimitives, IamRequest } from '../../types'
 import { evalConditionGroup, evaluateOperator as iamEvaluateOperator } from '../conditions'
@@ -522,6 +522,32 @@ describe('a policy with more matches patterns than the cache holds', () => {
     expect(patterns.filter((pattern, i) => guardRuns(pattern) > (judged[i] ?? 0))).toEqual([])
   })
 
+  // SECURITY: a reload hands the engine new rows, so a leaf's memo is gone with its object. With more patterns than the
+  // cache holds, every rebuild of the table judged every one again: 1.0 s for a policy of 1,300 patterns.
+  it('a rebuild over new objects that hold the same patterns judges none of them again', async () => {
+    const { REGEX_CACHE_MAX } = await import('../conditions.libs')
+    const patterns = Array.from({ length: REGEX_CACHE_MAX + 44 }, (_, i) => `^rebuild${i}-[a-z]+$`)
+    const caches = { path: new Map<string, string[] | null>(), regex: new Map<string, RegExp>() }
+    expect(evalConditionGroup(makeReq(), { none: leavesOf(patterns) }, 0, caches)).toBe(true)
+    const judged = patterns.map(guardRuns)
+    for (let round = 0; round < 3; round++) {
+      expect(evalConditionGroup(makeReq(), { none: leavesOf(patterns) }, 0, caches)).toBe(true)
+    }
+    expect(patterns.filter((pattern, i) => guardRuns(pattern) > (judged[i] ?? 0))).toEqual([])
+  })
+
+  it('another engine cache, or the validator, does not judge a pattern the guard has judged', async () => {
+    const { detectCatastrophicRegex, getCachedRegex } = await import('../conditions.libs')
+    for (const pattern of ['^judged-once-[a-z]+$', '(judged+)+']) {
+      getCachedRegex(pattern, new Map())
+      const runs = guardRuns(pattern)
+      getCachedRegex(pattern, new Map())
+      getCachedRegex(pattern)
+      expect(detectCatastrophicRegex(pattern)).toEqual(detectCatastrophicRegex(pattern))
+      expect(guardRuns(pattern)).toBe(runs)
+    }
+  })
+
   it('a leaf whose pattern was changed is read with the new one', () => {
     const leaf = { field: 'subject.id', operator: 'matches' as const, value: '^user-' }
     const caches = { path: new Map<string, string[] | null>(), regex: new Map<string, RegExp>() }
@@ -613,6 +639,9 @@ describe('iamGetCachedRegex hands out a copy', () => {
 })
 
 describe('a refused pattern costs the guard once', () => {
+  // The guard keeps its verdict on a pattern for the process, so a pattern an earlier test met is not judged again.
+  beforeEach(() => iamClearRegexCache())
+
   // From the 2026-12-22 audit: 79 characters that take the guard tens of milliseconds to refuse, and do not compile.
   const SLOW = '^(\\1){0,200}\\B(\\1)(?:\\1(\\1){00}\\1|)(?m:\\1\\1){*0,200a(?i:{00}(?a.?=a)\\1,(?a{0,):'
   // The same, made to compile. The guard still takes tens of milliseconds to refuse it.
@@ -664,24 +693,25 @@ describe('a refused pattern costs the guard once', () => {
     }
   })
 
-  it('a rule holding one stays Indeterminate on every check, and only the first runs the guard', async () => {
-    const { getCachedRegex } = await import('../conditions.libs')
-    const start = guardRuns(SLOW_VALID)
-    getCachedRegex(SLOW_VALID, new Map())
-    const oneJudgement = guardRuns(SLOW_VALID) - start
+  it('a rule holding one stays Indeterminate on every check, and only the first runs the guard', () => {
     const caches = { path: new Map<string, string[] | null>(), regex: new Map<string, RegExp>() }
     const group: AccessControl.IConditionGroup = {
       all: [{ field: 'subject.id', operator: 'matches', value: SLOW_VALID }],
     }
     const before = guardRuns(SLOW_VALID)
+    expect(() => evalConditionGroup(makeReq(), group, 0, caches)).toThrow('IAM_CONDITION_PATTERN_REFUSED')
+    const oneJudgement = guardRuns(SLOW_VALID) - before
     for (let i = 0; i < 10; i++) {
       expect(() => evalConditionGroup(makeReq(), group, 0, caches)).toThrow('IAM_CONDITION_PATTERN_REFUSED')
     }
+    // Nor does another engine's cache judge it again.
+    const other = { path: new Map<string, string[] | null>(), regex: new Map<string, RegExp>() }
+    expect(() => evalConditionGroup(makeReq(), group, 0, other)).toThrow('IAM_CONDITION_PATTERN_REFUSED')
     expect(oneJudgement).toBeGreaterThan(0)
     expect(guardRuns(SLOW_VALID) - before).toBe(oneJudgement)
   })
 
-  it('past REGEX_CACHE_MAX refused patterns met in turn, a later round judges only the one not kept', async () => {
+  it('past REGEX_CACHE_MAX refused patterns met in turn, a later round judges none of them again', async () => {
     const { getCachedRegex, REGEX_CACHE_MAX } = await import('../conditions.libs')
     const cache = new Map<string, RegExp>()
     // Each compiles, and the guard refuses each at once: a repeat inside a repeat.
@@ -692,10 +722,8 @@ describe('a refused pattern costs the guard once', () => {
     for (let round = 0; round < 3; round++) {
       for (const pattern of patterns) expect(getCachedRegex(pattern, cache)).toBeNull()
     }
-    const judgedAgain = patterns.filter((pattern, i) => guardRuns(pattern) > (judged[i] ?? 0))
-    expect(judgedAgain.length).toBe(1)
-    // The refusals kept are the first met. The last found no place, so it is judged on each round.
-    expect(judgedAgain).toEqual([patterns[REGEX_CACHE_MAX]])
+    // The cache keeps the first refusals met, so the last is compiled on each round, but the guard's verdict on it is kept.
+    expect(patterns.filter((pattern, i) => guardRuns(pattern) > (judged[i] ?? 0))).toEqual([])
   })
 
   it('iamClearRegexCache forgets the process-wide refusals and leaves an engine cache its own', async () => {
@@ -718,13 +746,19 @@ describe('a refused pattern costs the guard once', () => {
     iamClearRegexCache()
   })
 
-  it("one engine cache's refusals do not answer for another's", async () => {
+  // SECURITY: the guard reads the pattern alone, so its verdict is the same whatever cache asks. An engine cache still
+  // keeps only what compiled through it, so no engine is handed another's `RegExp`.
+  it('another engine cache refuses a pattern one refused, without judging it again', async () => {
     const { getCachedRegex } = await import('../conditions.libs')
     const pattern = '(tenant+)+'
-    getCachedRegex(pattern, new Map())
+    const first = new Map<string, RegExp>()
+    expect(getCachedRegex(pattern, first)).toBeNull()
     const runs = guardRuns(pattern)
-    getCachedRegex(pattern, new Map())
-    expect(guardRuns(pattern)).toBeGreaterThan(runs)
+    const second = new Map<string, RegExp>()
+    expect(getCachedRegex(pattern, second)).toBeNull()
+    expect(guardRuns(pattern)).toBe(runs)
+    expect([first.size, second.size]).toEqual([0, 0])
+    expect(getCachedRegex('^tenant-[a-z]+$', first)).not.toBe(getCachedRegex('^tenant-[a-z]+$', second))
   })
 
   it('a pattern longer than the limit is refused without taking a place among the refusals', async () => {

@@ -163,10 +163,31 @@ function refusedFor(cache: Map<string, RegExp>): Set<string> {
  */
 let regexGeneration = 0
 
-/** Clears the process-wide regex cache and its refusals; per-instance caches passed to {@link getCachedRegex} are untouched. */
+/**
+ * Most verdicts {@link detectCatastrophicRegex} keeps, by the text of the pattern. A pattern it reads has at most
+ * {@link MAX_REGEX_LENGTH} characters, so a full set holds a few megabytes at the most.
+ */
+export const PATTERN_VERDICT_MAX = 4_096
+
+/**
+ * The verdict of {@link detectCatastrophicRegex} on each pattern it has judged: the reason it refused it, or `null`. The
+ * first {@link PATTERN_VERDICT_MAX} met, process-wide, and the first met are kept, as {@link refusedPatterns} keeps its own.
+ * PERF: the guard takes up to tens of milliseconds a pattern, and a pattern is judged again wherever a new object holds it.
+ * A reload hands the engine new rows, so with more patterns than one cache holds every rebuild of the table judged every
+ * one again: 1.0 s for a policy of 1,300 patterns. Each validator call over a stored row, and each engine, did the same.
+ * SECURITY: the verdict is read from the pattern alone, the same in every engine and every call, so it is kept by its
+ * text and no cache can answer for it. Never handed out. A pattern that is not kept is judged each time it is met, as before.
+ */
+const patternVerdicts = new Map<string, string | null>()
+
+/**
+ * Clears the process-wide regex cache, its refusals and the guard's verdicts; per-instance caches passed to
+ * {@link getCachedRegex} are untouched.
+ */
 export function clearRegexCache(): void {
   regexCache.clear()
   refusedPatterns.get(regexCache)?.clear()
+  patternVerdicts.clear()
   regexGeneration++
 }
 iamRegisterSharedCache(clearRegexCache)
@@ -193,6 +214,7 @@ export const MAX_REGEX_STEPS = 500_000_000
 /**
  * Static ReDoS screen for a policy-supplied `matches` pattern, run before the pattern first runs, which compiles it.
  * SECURITY: errs toward refusing; a refused pattern fails closed, a missed one stalls the process.
+ * PERF: the verdict is kept by the text of the pattern; see {@link patternVerdicts}.
  * @returns `{ safe: true }`, or `{ safe: false, reason }` naming the most specific shape found.
  */
 export function detectCatastrophicRegex(pattern: string): { safe: boolean; reason?: string } {
@@ -203,16 +225,20 @@ export function detectCatastrophicRegex(pattern: string): { safe: boolean; reaso
       reason: `pattern length ${pattern.length} exceeds MAX_REGEX_LENGTH (${MAX_REGEX_LENGTH})`,
     }
   }
-  const branches = parseRegex(pattern)
-  const charsOf = charReader(pattern)
-  const reason =
-    findRiskyPart(partsOf(branches)) ??
-    findAdjacentRepeats(branches, charsOf) ??
-    findRepeatChain(branches, charsOf) ??
-    findLateStart(branches) ??
-    findTooManySteps(branches, charsOf) ??
-    // Last, so a pattern refused for this alone is one that 6.0.0 accepted; see `isReadableWhenStored`.
-    findMisreadModifier(branches)
+  let reason = patternVerdicts.get(pattern)
+  if (reason === undefined) {
+    const branches = parseRegex(pattern)
+    const charsOf = charReader(pattern)
+    reason =
+      findRiskyPart(partsOf(branches)) ??
+      findAdjacentRepeats(branches, charsOf) ??
+      findRepeatChain(branches, charsOf) ??
+      findLateStart(branches) ??
+      findTooManySteps(branches, charsOf) ??
+      // Last, so a pattern refused for this alone is one that 6.0.0 accepted; see `isReadableWhenStored`.
+      findMisreadModifier(branches)
+    if (patternVerdicts.size < PATTERN_VERDICT_MAX) patternVerdicts.set(pattern, reason)
+  }
   return reason === null ? { safe: true } : { safe: false, reason }
 }
 
@@ -399,8 +425,9 @@ function findTooManySteps(branches: Branches, charsOf: CharsOf): string | null {
 /**
  * Compiled regex for `pattern`, or `null` when it is invalid or refused by {@link detectCatastrophicRegex}.
  * PERF: a hit is re-inserted, so Map order is recency order and eviction is LRU. A refusal is kept beside the cache, so
- * a refused pattern costs the guard once: the slowest take it tens of milliseconds. Past {@link REGEX_CACHE_MAX}
- * refusals, a new one is judged each time it is met.
+ * a refused pattern is compiled once. Past {@link REGEX_CACHE_MAX} refusals, a new one is compiled each time it is met.
+ * The guard, which takes the slowest patterns tens of milliseconds, keeps its verdict by the text of the pattern, so it
+ * judges a pattern once whatever cache asks; see {@link patternVerdicts}.
  * @param pattern - Regex source.
  * @param cache - Per-Engine cache that isolates tenants; defaults to the process-wide `regexCache`.
  */
