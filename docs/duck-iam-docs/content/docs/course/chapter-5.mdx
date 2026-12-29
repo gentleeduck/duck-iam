@@ -274,7 +274,7 @@ The field `scope` resolves to `request.scope`, or `null` when the request carrie
 | `'acme'` | none | no match | no match - the field resolves to `null` |
 | `''` | `''` | match | match - the empty string is an ordinary scope, not a wildcard |
 
-A request without a scope therefore sees only the unscoped permissions of the subject's global roles. That is a fail-closed default: forgetting the scope narrows access, it never widens it.
+A request without a scope therefore sees only the unscoped permissions of the subject's global roles. For the roles that is a fail-closed default: forgetting the scope narrows what they grant, it never widens it. A policy is another matter. One keyed on `exists('scope')`, such as the `tenantIsolation` policy below, does not run on a check with no scope, so a global viewer reads every team's documents there. Pass a scope on every document check.
 
 `matchesScope(pattern, scope)` is exported from `@gentleduck/iam` with the `flat` rules, for callers building their own filtering.
 
@@ -401,7 +401,7 @@ export const tenantIsolation = definePolicy('tenant-isolation')
   .build()
 ```
 
-The deny only fires when the request carries a scope (`exists('scope')`), and then whenever the document's own `teamId` attribute differs from it. A document whose `teamId` is unknown is refused too, so leaving data out does not get anyone past it. The second rule is the consent vote from chapter 3: without it this policy would refuse every document request. `create` is left out, because a new document has no team to compare yet.
+The deny only fires when the request carries a scope (`exists('scope')`), and then whenever the document's own `teamId` attribute differs from it. A document check with no scope passes it, so every document check must name the team. A document whose `teamId` is unknown is refused too, so leaving data out does not get anyone past it. The second rule is the consent vote from chapter 3: without it this policy would refuse every document request. `create` is left out, because a new document has no team to compare yet.
 
 Push it into the `policies` array in `src/policies.ts` next to `ownershipPolicy` and `lifecyclePolicy`; policies are combined with AND by default, so any one of the three denying is enough.
 
