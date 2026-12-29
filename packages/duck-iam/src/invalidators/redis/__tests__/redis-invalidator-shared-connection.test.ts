@@ -293,3 +293,173 @@ describe('an invalidator whose subscription is gone', () => {
     expect(warn.mock.calls.flat().join('\n')).toContain('Cloudflare Workers')
   })
 })
+
+/**
+ * A connection on a slow link: Redis applies each command in the order it was sent, but the answer comes only when the
+ * test lets it. The invalidator page's wrapper counts a subscription once the answer is in.
+ */
+class SlowSubConnection extends FakeSubConnection {
+  private readonly answers: Array<() => void> = []
+  override subscribe(channel: string): Promise<void> {
+    this.channels.add(channel)
+    return new Promise((resolve) => this.answers.push(resolve))
+  }
+  override unsubscribe(channel: string): Promise<void> {
+    this.channels.delete(channel)
+    return new Promise((resolve) => this.answers.push(resolve))
+  }
+  /** Sends the answers owed one at a time, in the order the commands went out, until none is left. */
+  async answerAll(): Promise<void> {
+    for (let round = 0; round < 20; round++) {
+      await settle()
+      const answer = this.answers.shift()
+      if (answer === undefined) return
+      answer()
+    }
+  }
+}
+
+/** The page's wrapper with the count and the listener taken before the subscribe is sent, and undone if refused. */
+function countedFirstPubSub(
+  pub: { publish(channel: string, message: string): Promise<number> },
+  sub: FakeSubConnection,
+): IamRedisInvalidator.IPubSubLike {
+  const counts = channelsOf.get(sub) ?? new Map<string, number>()
+  channelsOf.set(sub, counts)
+  const listeners = new Map<(message: string) => void, (chan: string, message: string) => void>()
+  return {
+    publish: (ch, msg) => pub.publish(ch, msg),
+    subscribe: async (ch, handler) => {
+      const listener = (chan: string, message: string) => {
+        if (chan === ch) handler(message)
+      }
+      sub.on('message', listener)
+      listeners.set(handler, listener)
+      counts.set(ch, (counts.get(ch) ?? 0) + 1)
+      try {
+        await sub.subscribe(ch)
+      } catch (err) {
+        sub.off('message', listener)
+        listeners.delete(handler)
+        const left = (counts.get(ch) ?? 1) - 1
+        if (left > 0) counts.set(ch, left)
+        else counts.delete(ch)
+        throw err
+      }
+    },
+    unsubscribe: async (ch, handler) => {
+      const listener = handler === undefined ? undefined : listeners.get(handler)
+      if (handler === undefined || listener === undefined) return
+      listeners.delete(handler)
+      sub.off('message', listener)
+      const left = (counts.get(ch) ?? 1) - 1
+      if (left > 0) {
+        counts.set(ch, left)
+        return
+      }
+      counts.delete(ch)
+      await sub.unsubscribe(ch)
+    },
+    isSubscribed: (ch) => sub.status === 'ready' && (counts.get(ch) ?? 0) > 0,
+  }
+}
+
+// An engine let go of while its subscribe is still on the wire. The invalidator released what the subscribe added once
+// its answer came, but the next engine's SUBSCRIBE had gone out before that UNSUBSCRIBE, so Redis applied them in that
+// order and the connection was left hearing nothing, while the invalidator said it was subscribed.
+describe('an engine let go of while its subscribe is still on the wire', () => {
+  let warn: ReturnType<typeof vi.spyOn>
+  beforeEach(() => {
+    warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  })
+  afterEach(() => {
+    warn.mockRestore()
+  })
+
+  it('one invalidator the engines share: the next engine still hears a revoke', async () => {
+    const sub = new SlowSubConnection()
+    const peerSub = new FakeSubConnection()
+    const pub = makePub([sub, peerSub])
+    const shared = createIamRedisInvalidator({ client: ioredisPubSub(pub, sub), secret: 'k' })
+    const store = new IamMemoryAdapter({ assignments: { u1: ['viewer'] }, roles: [VIEWER] })
+    const leaving = new IamEngine({ adapter: store, cacheTTL: 300, invalidator: shared })
+    leaving.dispose()
+    const next = new IamEngine({ adapter: store, cacheTTL: 300, invalidator: shared })
+    await sub.answerAll()
+
+    expect(sub.channels.has('duck-iam:invalidate')).toBe(true)
+    expect(shared.status?.()).toEqual({ subscribed: true })
+    expect(await next.can('u1', 'read', POST)).toBe(true)
+    await store.revokeRole('u1', 'viewer')
+    const writer = engineOn(ioredisPubSub(pub, peerSub), store)
+    await settle()
+    writer.cache.invalidateSubject('u1')
+    await settle()
+    expect(await next.can('u1', 'read', POST)).toBe(false)
+  })
+
+  it('an invalidator per engine on one connection, with the wrapper counting before the answer', async () => {
+    const sub = new SlowSubConnection()
+    const pub = makePub([sub])
+    const store = new IamMemoryAdapter({ assignments: { u1: ['viewer'] }, roles: [VIEWER] })
+    const old = engineOn(countedFirstPubSub(pub, sub), store)
+    await sub.answerAll()
+    const next = engineOn(countedFirstPubSub(pub, sub), store)
+    old.dispose()
+    await sub.answerAll()
+
+    expect(sub.channels.has('duck-iam:invalidate')).toBe(true)
+    expect(await next.can('u1', 'read', POST)).toBe(true)
+    await store.revokeRole('u1', 'viewer')
+    const writer = engineOn(countedFirstPubSub(pub, new FakeSubConnection()), store)
+    writer.cache.invalidateSubject('u1')
+    await settle()
+    expect(await next.can('u1', 'read', POST)).toBe(false)
+  })
+
+  it('CONTROL: an engine let go of once its subscribe is answered leaves the next one hearing', async () => {
+    const sub = new SlowSubConnection()
+    const pub = makePub([sub])
+    const shared = createIamRedisInvalidator({ client: ioredisPubSub(pub, sub), secret: 'k' })
+    const store = new IamMemoryAdapter({ roles: [VIEWER] })
+    const leaving = new IamEngine({ adapter: store, cacheTTL: 300, invalidator: shared })
+    await sub.answerAll()
+    leaving.dispose()
+    new IamEngine({ adapter: store, cacheTTL: 300, invalidator: shared })
+    await sub.answerAll()
+    expect(sub.channels.has('duck-iam:invalidate')).toBe(true)
+    expect(shared.status?.()).toEqual({ subscribed: true })
+  })
+})
+
+describe('a subscribe that waits for an earlier release', () => {
+  it('is not sent when its engine is let go of before then, and nothing is released for it', async () => {
+    const sent: string[] = []
+    const answers: Array<() => void> = []
+    const late = () => new Promise<void>((resolve) => answers.push(resolve))
+    const shared = createIamRedisInvalidator({
+      client: {
+        publish: () => undefined,
+        subscribe: () => {
+          sent.push('SUBSCRIBE')
+          return late()
+        },
+        unsubscribe: () => {
+          sent.push('UNSUBSCRIBE')
+          return late()
+        },
+      },
+      secret: 'k',
+    })
+    const offFirst = shared.subscribe(() => {})
+    offFirst()
+    const offSecond = shared.subscribe(() => {})
+    offSecond()
+    for (let i = 0; i < 10; i++) {
+      await settle()
+      answers.shift()?.()
+    }
+    // The first engine's subscribe, released at once and again once answered; the second never sent.
+    expect(sent).toEqual(['SUBSCRIBE', 'UNSUBSCRIBE', 'UNSUBSCRIBE'])
+  })
+})
