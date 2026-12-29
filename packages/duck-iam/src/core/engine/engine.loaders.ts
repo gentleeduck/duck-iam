@@ -814,6 +814,10 @@ function storedScopedGrants(scopedRoles: unknown): IamRequest.IScopedRole[] | st
     if (typeof role !== 'string') return `${at}.role\` is not a string`
     if (scope == null) return `${at}.scope\` is missing: a grant with no scope belongs in \`getSubjectRoles()\``
     if (typeof scope !== 'string') return `${at}.scope\` is not a string`
+    // SECURITY: a Map or a list holds no key a condition reads, so a per-grant deny on one stopped applying. Refused as
+    // the subject's own bag is.
+    const bag = bagProblem(`subject.scopedRoles[${i}].attributes`, attributes)
+    if (bag !== undefined) return bag
     // Its other fields as 6.0.0 kept them, and the three it was checked by as they were read.
     const plain: { role: string; scope: string; attributes?: IamPrimitives.Attributes } = { ...grant, role, scope }
     if (attributes !== undefined) plain.attributes = attributes as IamPrimitives.Attributes

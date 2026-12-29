@@ -118,3 +118,8 @@ and a ban that started stayed off. Such an answer is now read as a failed one: t
 subject. A `Date` still names its moment, and `Infinity` still means never. The warning quotes the subject id and the
 error's message, so a line break in either can no longer forge a log line. A custom adapter must answer a number, a
 `Date` or `null`.
+
+**A scoped grant whose `attributes` an adapter answers as a `Map`, a list or anything else that is no plain object is
+refused.** This is a security weakness that 6.0.0 has. Such a bag holds no key a condition reads, so a per-grant deny,
+as on `subject.scopedRoles.0.attributes.suspended`, stopped applying with no error. The subject's checks are now
+denied with `IAM_VALIDATION_FAILED`, as for its own attributes. A custom adapter must answer a plain object.

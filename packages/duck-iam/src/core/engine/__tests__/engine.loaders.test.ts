@@ -550,3 +550,45 @@ describe('the place walk of scoped grants', () => {
     expect(await readsFor(40 * WIDTH)).toBe(few)
   })
 })
+
+// A scoped grant's `attributes` an adapter answers as a Map or a list hold no key a condition reads, so a per-grant
+// deny on one stopped applying with no error. They are refused as the subject's own bag is.
+describe('a scoped grant whose attributes are no plain bag', () => {
+  it.each([
+    ['a Map', new Map([['suspended', true]])],
+    ['a list', [true]],
+    ['text', 'suspended'],
+  ])('%s is refused, so its checks deny', async (_name, attributes) => {
+    const { IamMemoryAdapter } = await import('../../../adapters/memory')
+    const { IamEngine } = await import('../engine')
+    const errors: unknown[] = []
+    const adapter = new IamMemoryAdapter({
+      policies: [
+        {
+          algorithm: 'deny-overrides',
+          id: 'suspended',
+          name: 'Suspended',
+          rules: [
+            {
+              actions: ['*'],
+              conditions: {
+                all: [{ field: 'subject.scopedRoles.0.attributes.suspended', operator: 'eq', value: true }],
+              },
+              effect: 'deny',
+              id: 'no',
+              priority: 0,
+              resources: ['*'],
+            },
+          ],
+        },
+      ],
+      roles: [{ id: 'member', name: 'Member', permissions: [{ action: 'read', resource: 'post' }] }],
+    })
+    vi.spyOn(adapter, 'getSubjectScopedRoles').mockImplementation(async () => [
+      { attributes: attributes as never, role: 'member', scope: 'org-1' },
+    ])
+    const engine = new IamEngine({ adapter, hooks: { onError: (err) => void errors.push(err) } })
+    expect(await engine.can('alice', 'read', { attributes: {}, type: 'post' }, undefined, 'org-1')).toBe(false)
+    expect(errors.map((err) => hasIamErrorCode(err, 'IAM_VALIDATION_FAILED'))).toEqual([true])
+  })
+})
