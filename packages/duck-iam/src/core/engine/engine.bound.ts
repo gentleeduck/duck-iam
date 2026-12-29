@@ -101,11 +101,22 @@ function bothSinks<TRole extends string>(
 
 /**
  * The sinks of the transaction a nested one is in: each write of the nested one reaches its cache sink at once, and
- * each event its mutation sink when the nested one is flushed.
+ * its flush hands the cache sink what it drained and the mutation sink its events. `opened` learns of each nested
+ * pending, so a flush can say what one left unsent.
  */
 export interface IEnclosing<TRole extends string = string, TScope extends string = string> {
   readonly cache: Pending.ICacheSink<TRole>
   readonly mutations: Pending.IMutationSink<TRole, TScope>
+  opened(unsent: () => number): void
+}
+
+/** Writes `message` to the console, and nothing more when that throws. */
+function loudly(message: string): void {
+  try {
+    console.error(message)
+  } catch {
+    /* last-resort: give up logging */
+  }
 }
 
 /**
@@ -143,30 +154,78 @@ export function buildBoundEngine<
       await safeHookCall(() => hooks.onMutation?.(event), 'onMutation', hookTimeoutMs)
     }
   }
-  // The events a nested transaction's flush handed the one it is in, so its discard can take them back.
+  // What a nested transaction's flush handed the one it is in, so its discard can take it back.
   const handedUp: IamEngineTypes.IMutationEvent<TRole, TScope>[] = []
+  const drained: Pending.Invalidation<TRole>[] = []
+  // What each pending nested in this one has not sent, its own nested ones included.
+  const nested: (() => number)[] = []
+  const unsentBelow = (): number => nested.reduce((sum, unsent) => sum + unsent(), 0)
+  // What a rollback clears: this view, the shared engine in this process alone, and the view this one is in, as each
+  // may have read the rolled-back rows.
+  // SECURITY: a nested transaction's rollback also clears the outer view, which may have read its rows.
+  const forget: Pending.ICacheSink<TRole> = bothSinks(
+    {
+      invalidatePolicies: () => local.cache.invalidatePolicies({ broadcast: false }),
+      invalidateRoles: (roleId) => local.cache.invalidateRoles(roleId, { broadcast: false }),
+      invalidateSubject: (subjectId) => local.cache.invalidateSubject(subjectId, { broadcast: false }),
+    },
+    enclosing === undefined ? shared.rolledBack : bothSinks(shared.rolledBack, enclosing.cache),
+  )
+  // SECURITY: only the outermost flush, after the real commit, clears the shared caches, tells the peers and sends
+  // events. A nested transaction is a savepoint: its flush, once the savepoint is released, hands what it drained to
+  // the transaction it is in, and its discard takes that back. A nested flush that cleared the shared caches and
+  // published before the commit let a peer load the old rows again in between. Events sent to the outer buffer as
+  // they were made were sent for a savepoint rolled back with no discard, writes that never happened.
+  const target: IFlushTarget<TRole> =
+    enclosing === undefined
+      ? shared.committed
+      : {
+          invalidatePolicies: () => {
+            drained.push({ kind: 'policies' })
+            enclosing.cache.invalidatePolicies()
+          },
+          invalidateRoles: (roleId) => {
+            drained.push({ kind: 'roles', ...(roleId !== undefined && { roleId }) })
+            enclosing.cache.invalidateRoles(roleId)
+          },
+          invalidateSubject: (subjectId) => {
+            drained.push({ kind: 'subject', subjectId })
+            enclosing.cache.invalidateSubject(subjectId)
+          },
+        }
   const { cache, mutations, pending } = createPending<TRole, TScope>(
-    shared.committed,
-    // SECURITY: a nested transaction is a savepoint. Its flush, once the savepoint is released, hands its events to
-    // the transaction it is in, whose flush sends them after the commit, and whose discard drops them. Sent to that
-    // buffer as they were made, the events of a savepoint rolled back with no discard were sent by the outer flush,
-    // events for writes that never happened. Kept here with nothing to hand them up, a released savepoint's events
-    // were never sent.
+    target,
     enclosing === undefined
       ? toHook
       : (event) => {
           handedUp.push(event)
           enclosing.mutations.emit(event)
         },
-    // SECURITY: a nested transaction's rollback also clears the outer view, which may have read its rows.
-    enclosing === undefined ? shared.rolledBack : bothSinks(shared.rolledBack, enclosing.cache),
-    // A savepoint rolled back after its release takes back what its flush handed up.
-    enclosing === undefined
-      ? undefined
-      : () => {
-          for (const event of handedUp.splice(0)) enclosing.mutations.retract?.(event)
-        },
+    forget,
+    {
+      // A savepoint rolled back after its release takes back what its flush handed up, and clears what it drained.
+      discard: () => {
+        for (const event of handedUp.splice(0)) enclosing?.mutations.retract?.(event)
+        for (const entry of drained.splice(0)) {
+          if (entry.kind === 'subject') forget.invalidateSubject(entry.subjectId)
+          else if (entry.kind === 'policies') forget.invalidatePolicies()
+          else forget.invalidateRoles(entry.roleId)
+        }
+      },
+      // NOTE: a nested pending neither flushed nor discarded may belong to a savepoint released or rolled back, so its
+      // events are neither sent nor dropped quietly. Its invalidations reached this buffer at each write.
+      flush: () => {
+        const unsent = unsentBelow()
+        if (unsent === 0) return
+        loudly(
+          `[@gentleduck/iam:pending] flush() found ${unsent} mutation event${unsent === 1 ? '' : 's'} of a nested ` +
+            'transaction neither flushed nor discarded, and did not send them. Flush a nested pending once its ' +
+            'savepoint is released, and discard it after a rollback to it.',
+        )
+      },
+    },
   )
+  enclosing?.opened(() => pending.mutationSize + unsentBelow())
   // What a savepoint nested in this one hands up. Taking back an event this one has already handed up takes it back
   // from the one this is in too.
   const events: Pending.IMutationSink<TRole, TScope> = {
@@ -219,6 +278,7 @@ export function buildBoundEngine<
       return buildBoundEngine(shared, bind.call(boundAdapter, client), config, makeEngine, {
         cache: sink,
         mutations: events,
+        opened: (unsent) => void nested.push(unsent),
       })
     },
   })

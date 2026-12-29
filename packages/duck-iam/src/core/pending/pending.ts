@@ -41,14 +41,14 @@ function eventCopy<TRole extends string, TScope extends string>(
  * Buffering `cache` and `mutations` sinks for `createAdmin`, plus the {@link Pending.Effects} to flush after commit.
  * Invalidations de-duplicate; mutation events do not, since each write is a distinct history entry.
  * `forget`, when given, gets each entry `discard()` drops: the caches in this process to clear after a rollback.
- * `onDiscard`, when given, runs at each `discard()`, as a nested transaction takes back the events its flush handed the
- * one it is nested in.
+ * `on.discard`, when given, runs at each `discard()`, as a nested transaction takes back what its flush handed the one
+ * it is nested in. `on.flush`, when given, runs at the start of each `flush()`.
  */
 export function createPending<TRole extends string = string, TScope extends string = string>(
   target: IFlushTarget<TRole>,
   onMutation?: (event: IamEngineTypes.IMutationEvent<TRole, TScope>) => void | Promise<void>,
   forget?: Pending.ICacheSink<TRole>,
-  onDiscard?: () => void,
+  on: { readonly discard?: () => void; readonly flush?: () => void } = {},
 ): {
   cache: Pending.ICacheSink<TRole>
   mutations: Pending.IMutationSink<TRole, TScope>
@@ -82,7 +82,7 @@ export function createPending<TRole extends string = string, TScope extends stri
         const dropped = buffer
         buffer = []
         mutationBuffer = []
-        onDiscard?.()
+        on.discard?.()
         // SECURITY: an engine that read on the transaction's connection, as on one SQLite connection, cached the
         // rows rolled back, such as a grant that never happened.
         if (forget === undefined) return
@@ -99,6 +99,7 @@ export function createPending<TRole extends string = string, TScope extends stri
         }
       },
       flush: async () => {
+        on.flush?.()
         // Swap the buffer out first, so an invalidation recorded during the drain lands in the next batch.
         const draining = buffer
         buffer = []

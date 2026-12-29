@@ -230,7 +230,13 @@ describe('a nested withTransaction, as to its mutation events', () => {
     const { events, inner, outer } = nested()
     await outer.admin.assignRole('u1', 'admin')
     await inner.admin.revokeRole('u1', 'admin')
-    await outer.pending.flush()
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      await outer.pending.flush()
+      expect(logged).toHaveBeenCalledTimes(1)
+    } finally {
+      logged.mockRestore()
+    }
     expect(events).toEqual(['role.assigned'])
   })
 
@@ -262,6 +268,68 @@ describe('a nested withTransaction, as to its mutation events', () => {
     innermost.pending.discard()
     await outer.pending.flush()
     expect(events).toEqual([])
+  })
+})
+
+// Only the outermost transaction's flush, after the real commit, may clear the shared caches, tell the peers or send
+// events; a nested one only hands its work to the one it is in. A nested flush cleared the shared caches and published
+// before the outer commit, so a peer could load the old rows again in between, and a nested discard after its flush
+// left the outer view holding what the savepoint wrote.
+describe('a nested withTransaction, as to the shared caches and the outer view', () => {
+  beforeEach(() => {
+    published = []
+  })
+
+  it('tells the peers nothing at a nested flush, and everything at the outer one', async () => {
+    const store = new IamMemoryAdapter({ roles: GRANTABLE })
+    const outer = recording(store).withTransaction({})
+    const inner = outer.engine.withTransaction({})
+    await inner.admin.assignRole('u1', 'admin')
+
+    await inner.pending.flush()
+    expect(published).toEqual([])
+
+    await outer.pending.flush()
+    expect(published.length).toBeGreaterThan(0)
+  })
+
+  it('clears the outer view when a savepoint is discarded after its flush', async () => {
+    const store = new IamMemoryAdapter({ roles: GRANTABLE })
+    const outer = recording(store).withTransaction({})
+    const inner = outer.engine.withTransaction({})
+    await inner.admin.assignRole('u1', 'admin')
+    await inner.pending.flush()
+    expect(await outer.getEffectiveRoles('u1')).toEqual(['admin'])
+
+    // The store rolls back to the savepoint.
+    await IamMemoryAdapter.prototype.revokeRole.call(store, 'u1', 'admin')
+    inner.pending.discard()
+
+    expect(await outer.getEffectiveRoles('u1')).toEqual([])
+    expect(await inner.getEffectiveRoles('u1')).toEqual([])
+  })
+
+  it('says so loudly when the outer flush finds a nested pending neither flushed nor discarded', async () => {
+    const events: string[] = []
+    const engine = new IamEngine({
+      adapter: bindable(new IamMemoryAdapter({ roles: GRANTABLE })),
+      hooks: { onMutation: (event) => void events.push(event.type) },
+    })
+    const outer = engine.withTransaction({})
+    const inner = outer.engine.withTransaction({})
+    const innermost = inner.engine.withTransaction({})
+    await inner.admin.assignRole('u1', 'admin')
+    await innermost.admin.revokeRole('u1', 'admin')
+    await inner.pending.flush()
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      await outer.pending.flush()
+      expect(logged).toHaveBeenCalledTimes(1)
+      expect(String(logged.mock.calls[0]?.[0])).toMatch(/1 mutation event.*neither flushed nor discarded/)
+    } finally {
+      logged.mockRestore()
+    }
+    expect(events).toEqual(['role.assigned'])
   })
 })
 
