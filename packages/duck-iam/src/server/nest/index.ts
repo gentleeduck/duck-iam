@@ -798,6 +798,8 @@ function adminHttpError(message: string, statusCode: number): Error {
 /**
  * Builds admin operations to wire into `@Controller` methods, since Nest routes by decorator, not router.
  * Requires `authorize` at construction, so the controller cannot be built unguarded.
+ * SECURITY: `listPolicies` and `listRoles` say `Cache-Control: no-store` on Express, through `req.res`. A Fastify
+ * request carries no reply, so there put `@Header('Cache-Control', 'no-store')` on the two controller methods.
  *
  * @template TAction - Constrains valid action strings.
  * @template TResource - Constrains valid resource strings.
@@ -938,11 +940,14 @@ export function createIamAdminOperations<
   /** Read gate: the same CSRF and `authorize` phase as a mutation, and the same error mapping, with no audit event. */
   const runRead = async <T>(req: NestRequest, read: () => Promise<T>): Promise<T> => {
     await gateWithActor(req)
+    let answer: T
     try {
-      return await read()
+      answer = await read()
     } catch (err) {
       throw await asThrowable(err, req, false)
     }
+    noStore(req)
+    return answer
   }
 
   return {
@@ -1024,3 +1029,16 @@ const ADMIN_OPTIONS: IamKnownOptions<IamNest.IAdminOptions> = {
 
 /** The fields `POST /subjects/:id/roles` reads; a body with any other is refused with 400. */
 const ASSIGN_BODY_FIELDS: readonly string[] = ['roleId', 'scope']
+
+/**
+ * Says `Cache-Control: no-store` on the response of an Express request, which carries it as `req.res`.
+ * SECURITY: the admin reads answered with no Cache-Control, so a cache in front of the app with a TTL rule that ignores
+ * cookies kept the policy catalog and handed it to anyone.
+ * NOTE: a Fastify request carries no reply, so there the controller says it, with `@Header('Cache-Control', 'no-store')`.
+ */
+function noStore(req: NestRequest): void {
+  const res: unknown = (req as { res?: unknown }).res
+  if (typeof res !== 'object' || res === null) return
+  const setHeader: unknown = (res as { setHeader?: unknown }).setHeader
+  if (typeof setHeader === 'function') setHeader.call(res, 'Cache-Control', 'no-store')
+}

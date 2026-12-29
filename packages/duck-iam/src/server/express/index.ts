@@ -58,6 +58,16 @@ export type Next = (err?: unknown) => void
 /** Express middleware function. */
 export type Middleware = (req: Req, res: Res, next: Next) => void
 
+/**
+ * Says `Cache-Control: no-store` on a response that can set a header.
+ * SECURITY: the admin reads answered with no Cache-Control, so a cache in front of the app with a TTL rule that ignores
+ * cookies kept the policy catalog and handed it to anyone.
+ */
+function noStore(res: Res): void {
+  const setHeader: unknown = (res as { setHeader?: unknown }).setHeader
+  if (typeof setHeader === 'function') setHeader.call(res, 'Cache-Control', 'no-store')
+}
+
 /** Minimal Express Router interface for admin routes. */
 export interface ExpressRouterLike {
   get(path: string, handler: (req: Req, res: Res) => void | Promise<void>): void
@@ -930,14 +940,18 @@ export function iamAdminRouter<
     router.get(
       '/policies',
       gate(async (_, res) => {
-        res.json(await engine.admin.listPolicies())
+        const policies = await engine.admin.listPolicies()
+        noStore(res)
+        res.json(policies)
       }),
     )
 
     router.get(
       '/roles',
       gate(async (_, res) => {
-        res.json(await engine.admin.listRoles())
+        const roles = await engine.admin.listRoles()
+        noStore(res)
+        res.json(roles)
       }),
     )
 

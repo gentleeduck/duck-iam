@@ -160,6 +160,23 @@ const forbidden = (c: HonoContext): Response => c.json({ error: 'Forbidden' }, 4
 const unauthorized = (c: HonoContext): Response => c.json({ error: 'Unauthorized' }, 401)
 const internalError = (_err: Error, c: HonoContext): Response => c.json({ error: 'Internal server error' }, 500)
 
+/**
+ * `response`, saying `Cache-Control: no-store`.
+ * SECURITY: the admin reads answered with no Cache-Control, so a cache in front of the app with a TTL rule that ignores
+ * cookies kept the policy catalog and handed it to anyone.
+ */
+function noStore(response: Response): Response {
+  try {
+    response.headers.set('Cache-Control', 'no-store')
+    return response
+  } catch {
+    // Headers that cannot change, as a fetched response's: the same answer, with headers of its own.
+    const headers = new Headers(response.headers)
+    headers.set('Cache-Control', 'no-store')
+    return new Response(response.body, { headers, status: response.status, statusText: response.statusText })
+  }
+}
+
 /** The answers a gate sends, built once from its hooks. See {@link gateAnswers}. */
 interface IGateAnswers {
   readonly denied: (c: HonoContext) => Promise<Response>
@@ -848,11 +865,11 @@ export function iamBindAdminRouter<
 
   router.get(
     '/policies',
-    gate(async (c) => c.json(await engine.admin.listPolicies())),
+    gate(async (c) => noStore(c.json(await engine.admin.listPolicies()))),
   )
   router.get(
     '/roles',
-    gate(async (c) => c.json(await engine.admin.listRoles())),
+    gate(async (c) => noStore(c.json(await engine.admin.listRoles()))),
   )
   router.put(
     '/policies',

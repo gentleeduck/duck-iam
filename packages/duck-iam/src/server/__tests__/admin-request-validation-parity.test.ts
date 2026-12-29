@@ -316,3 +316,65 @@ describe('the four admin routers refuse an includeErrorMessage that is not a boo
     )
   })
 })
+
+// SECURITY: the reads answered with no Cache-Control, so a cache in front of the app with a TTL rule that ignores
+// cookies kept the policy catalog and handed it to anyone. Each router now says `no-store`.
+describe('the four admin routers answer their reads with Cache-Control: no-store', () => {
+  it.each(['GET /policies', 'GET /roles'])('express %s', async (route) => {
+    const { engine } = makeEngine()
+    const { handlers, router } = recordingRouter()
+    iamAdminRouter(engine, { authorize: () => true })(() => router as never)
+    const headers: Record<string, string> = {}
+    const res = {
+      json() {
+        return this
+      },
+      setHeader(name: string, value: string) {
+        headers[name.toLowerCase()] = value
+      },
+      status() {
+        return this
+      },
+    }
+    await handlers[route]!({ headers: JSON_HEADERS, method: 'GET' } as never, res as never)
+    expect(headers['cache-control']).toBe('no-store')
+  })
+
+  it.each(['GET /policies', 'GET /roles'])('hono %s', async (route) => {
+    const { engine } = makeEngine()
+    const { handlers, router } = recordingRouter()
+    iamBindAdminRouter(router as never, engine, { authorize: () => true })
+    const ctx = {
+      json: (data: unknown, status = 200) => new Response(JSON.stringify(data), { status }),
+      req: { header: () => undefined, method: 'GET', path: '/roles', url: 'https://example.com/roles' },
+    }
+    const res = (await handlers[route]!(ctx as never)) as Response
+    expect(res.status).toBe(200)
+    expect(res.headers.get('cache-control')).toBe('no-store')
+  })
+
+  it.each(['listPolicies', 'listRoles'] as const)('next %s', async (operation) => {
+    const { engine } = makeEngine()
+    const h = createIamAdminHandlers<Action, ResourceType, RoleId, Scope>(engine, { authorize: () => true })
+    const res = await h[operation](new Request('https://example.com/api/admin/roles'))
+    expect(res.status).toBe(200)
+    expect(res.headers.get('cache-control')).toBe('no-store')
+  })
+
+  it.each(['listPolicies', 'listRoles'] as const)('nest %s, on Express, sets it on the response', async (operation) => {
+    const { engine } = makeEngine()
+    const ops = createIamAdminOperations<Action, ResourceType, RoleId, Scope>(engine, { authorize: () => true })
+    const headers: Record<string, string> = {}
+    const req = {
+      headers: {},
+      method: 'GET',
+      res: {
+        setHeader(name: string, value: string) {
+          headers[name.toLowerCase()] = value
+        },
+      },
+    }
+    expect(Array.isArray(await ops[operation](req as never))).toBe(true)
+    expect(headers['cache-control']).toBe('no-store')
+  })
+})

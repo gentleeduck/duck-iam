@@ -921,8 +921,9 @@ export function createIamAdminHandlers<
     }
 
   return {
-    listPolicies: gate('listPolicies', async () => Response.json(await engine.admin.listPolicies())),
-    listRoles: gate('listRoles', async () => Response.json(await engine.admin.listRoles())),
+    // SECURITY: `no-store`, so a cache in front of the app with a TTL rule that ignores cookies keeps no catalog.
+    listPolicies: gate('listPolicies', async () => Response.json(await engine.admin.listPolicies(), NO_STORE)),
+    listRoles: gate('listRoles', async () => Response.json(await engine.admin.listRoles(), NO_STORE)),
     savePolicy: mutate<Record<string, string>>(
       'savePolicy',
       'replace',
@@ -1038,3 +1039,6 @@ const CHECK_OPTIONS: IamKnownOptions<IamNext.ICheckOptions> = {
 
 /** The fields `POST /subjects/:id/roles` reads; a body with any other is refused with 400. */
 const ASSIGN_BODY_FIELDS: readonly string[] = ['roleId', 'scope']
+
+/** The admin reads' answer headers: no cache keeps the catalog. */
+const NO_STORE: ResponseInit = { headers: { 'Cache-Control': 'no-store' } }
