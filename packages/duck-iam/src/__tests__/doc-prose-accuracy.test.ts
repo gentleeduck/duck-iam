@@ -689,12 +689,13 @@ describe('the Nest docs say an override needs its own @IamAuthorize', () => {
 })
 
 // SECURITY: nest.mdx's guard options read the id from `postId` alone, in the one guard the page registers with
-// APP_GUARD. Every `/posts/:id` route was then checked with no id, and a deny on one post never fired.
+// APP_GUARD. Every `/posts/:id` route was then checked with no id, and a deny on one post never fired. Reading
+// `postId` first then checked a comment on `posts/:postId/comments/:id` as its parent post.
 describe('the Nest guard options read the id every route names', () => {
-  it('the options sample falls back to `id`, and the page says the options apply to every route', () => {
+  it('the options sample reads the innermost id first, and the page says the options apply to every route', () => {
     const page = read('docs/duck-iam-docs/content/docs/integrations/server/nest.mdx')
     const sample = codeBlocks(page).find((code) => code.startsWith('const canActivate = iamNestAccessGuard(engine, {'))
-    expect(sample).toContain('iamResourceIdOf(req.params?.postId ?? req.params?.id)')
+    expect(sample).toContain('iamResourceIdOf(req.params?.id ?? req.params?.postId)')
     expect(page).toContain('These options apply to every route the guard checks.')
   })
 })
