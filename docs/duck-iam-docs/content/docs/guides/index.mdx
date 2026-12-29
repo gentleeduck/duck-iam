@@ -398,12 +398,14 @@ Per-framework detail: [express](/duck-iam/integrations/server/express), [hono](/
 `engine.permissions()` evaluates a batch of checks in one pass and returns a map keyed by `iamBuildPermissionKey`: `action:resource[:resourceId]`, or `@scope:action:resource[:resourceId]` when a scope is passed - the leading `@` is what keeps a scoped key unambiguous, so it is never dropped. Serialize it into your page and the client checks become synchronous object lookups.
 
 ```tsx title="src/app/layout.tsx"
+import { Suspense } from 'react'
 import { getIamPermissions } from '@gentleduck/iam/server/next'
 import { engine } from '@/lib/engine'
 import { getSession } from '@/lib/auth'
 import { AccessProvider } from '@/lib/access-client'
 
-export default async function Layout({ children }: { children: React.ReactNode }) {
+// Reads the session and builds the map on each request, so under Cache Components it sits inside <Suspense>.
+async function WithPermissions({ children }: { children: React.ReactNode }) {
   const session = await getSession()
 
   const permissions = session
@@ -416,7 +418,17 @@ export default async function Layout({ children }: { children: React.ReactNode }
 
   return <AccessProvider permissions={permissions}>{children}</AccessProvider>
 }
+
+export default function Layout({ children }: { children: React.ReactNode }) {
+  return (
+    <Suspense fallback={null}>
+      <WithPermissions>{children}</WithPermissions>
+    </Suspense>
+  )
+}
 ```
+
+Under Cache Components (`cacheComponents: true`), a layout that reads the session outside `<Suspense>` fails to build. Next's error also offers `"use cache"`: do not take it for the map, which would then keep one user's map, a revoked grant included, for its cache life. See [getIamPermissions](/duck-iam/integrations/server/next#getiampermissions).
 
 ```ts title="src/lib/access-client.tsx"
 'use client'
