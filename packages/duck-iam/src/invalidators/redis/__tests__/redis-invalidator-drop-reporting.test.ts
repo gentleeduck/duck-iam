@@ -319,8 +319,9 @@ describe('inbound drops and publish failures do not share a coalescing budget', 
 
       const warns = warnSpy.mock.calls.map((c: unknown[]) => String(c[0]))
       const drops = warns.filter((m: string) => /unsigned message with secret configured/.test(m))
-      expect(drops).toHaveLength(2)
-      expect(drops[1]).toContain('4 prior drops coalesced')
+      // The first at once, the four held back when the window closes, and the next at once.
+      expect(drops).toHaveLength(3)
+      expect(drops[1]).toContain('4 further drops for this reason were coalesced')
     } finally {
       vi.useRealTimers()
     }
@@ -389,15 +390,150 @@ describe('two invalidators on one channel each report their own drops', () => {
       deliver(forged)
       expect(nodes.map((node) => node.heard.length)).toEqual([1, 1])
 
+      // The window closes and what it held back is reported: one call for the last of them, plus four.
       vi.advanceTimersByTime(1)
       deliver(forged)
       const reported = [
         { reason: 'signature mismatch', suppressed: 0 },
-        { reason: 'signature mismatch', suppressed: 5 },
+        { reason: 'signature mismatch', suppressed: 4 },
+        { reason: 'signature mismatch', suppressed: 0 },
       ]
       expect(nodes.map((node) => node.heard)).toEqual([reported, reported])
     } finally {
       vi.useRealTimers()
+    }
+  })
+})
+
+// One window counted every reason, so a drop of one reason inside another's window was counted under it and never
+// named. Junk on the channel hid why real revokes were dropped, a half-done secret rotation or a clock out of step, and
+// the window's last count was lost when no drop came after it.
+describe('drops are reported per reason, and every drop is counted', () => {
+  const SECRET = 'shared-secret'
+  const junk = JSON.stringify({ event: { kind: 'all' }, instanceId: 'peer' })
+  const forged = JSON.stringify({ payload: { event: { kind: 'all' } }, sig: 'ab'.repeat(32), v: 2 })
+
+  function node(client: IamRedisInvalidator.IPubSubLike & { deliver: Handler } = makeBus()) {
+    const heard: { reason: string; suppressed: number }[] = []
+    const inv = createIamRedisInvalidator({
+      channel: uniqueChannel(),
+      client,
+      onMessageDropped: (reason, _channel, suppressed) => heard.push({ reason, suppressed }),
+      secret: SECRET,
+    })
+    inv.subscribe(() => {})
+    /** Every drop the hook stands for, per reason: each call is one, plus those it held back. */
+    const counted = () => {
+      const byReason: Record<string, number> = {}
+      for (const { reason, suppressed } of heard) byReason[reason] = (byReason[reason] ?? 0) + 1 + suppressed
+      return byReason
+    }
+    return { counted, deliver: client.deliver, heard, inv }
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('junk of one reason does not hide a drop of another in its window', () => {
+    const { deliver, heard } = node()
+    for (let i = 0; i < 50; i++) deliver(junk)
+    deliver(forged)
+    expect(heard).toEqual([
+      { reason: 'unsigned message with secret configured', suppressed: 0 },
+      { reason: 'signature mismatch', suppressed: 0 },
+    ])
+  })
+
+  it('what a window held back is reported when it closes, though no drop comes after', () => {
+    const { counted, deliver, heard } = node()
+    for (let i = 0; i < 50; i++) deliver(junk)
+    for (let i = 0; i < 3; i++) deliver(forged)
+    expect(heard).toHaveLength(2)
+    vi.advanceTimersByTime(60_000)
+    expect(counted()).toEqual({ 'signature mismatch': 3, 'unsigned message with secret configured': 50 })
+    vi.advanceTimersByTime(600_000)
+    expect(heard).toHaveLength(4)
+  })
+
+  it('a drop after a window the timer never closed still carries its count, once', () => {
+    const { counted, deliver, heard } = node()
+    for (let i = 0; i < 5; i++) deliver(forged)
+    // The wall clock moves on and the timers do not, as on a runtime that never runs a timer left behind.
+    vi.setSystemTime(Date.now() + 60_000)
+    deliver(forged)
+    expect(heard).toEqual([
+      { reason: 'signature mismatch', suppressed: 0 },
+      { reason: 'signature mismatch', suppressed: 4 },
+    ])
+    vi.advanceTimersByTime(600_000)
+    expect(counted()).toEqual({ 'signature mismatch': 6 })
+  })
+
+  it('a publish failure has windows of its own, one per reason too', () => {
+    let fail = 'connection lost'
+    const client = Object.assign(makeFailingBus(), {
+      publish() {
+        throw new Error(fail)
+      },
+    })
+    const { counted, deliver, heard, inv } = node(client)
+    deliver(junk)
+    inv.publish({ kind: 'all' })
+    inv.publish({ kind: 'all' })
+    fail = 'READONLY'
+    inv.publish({ kind: 'all' })
+    expect(heard.map(({ reason }) => reason)).toEqual([
+      'unsigned message with secret configured',
+      'publish failed (connection lost)',
+      'publish failed (READONLY)',
+    ])
+    vi.advanceTimersByTime(60_000)
+    expect(counted()).toEqual({
+      'publish failed (READONLY)': 1,
+      'publish failed (connection lost)': 2,
+      'unsigned message with secret configured': 1,
+    })
+  })
+
+  it('past 32 reasons, the rest share one window, and the count still adds up', () => {
+    let n = 0
+    const client = Object.assign(makeFailingBus(), {
+      publish() {
+        throw new Error(`refused ${n++}`)
+      },
+    })
+    const { heard, inv } = node(client)
+    for (let i = 0; i < 40; i++) inv.publish({ kind: 'all' })
+    expect(heard).toHaveLength(33)
+    vi.advanceTimersByTime(60_000)
+    expect(heard.reduce((sum, { suppressed }) => sum + 1 + suppressed, 0)).toBe(40)
+    expect(heard).toHaveLength(34)
+    // Once their windows have closed, new reasons get windows of their own again.
+    inv.publish({ kind: 'all' })
+    inv.publish({ kind: 'all' })
+    expect(heard.slice(34)).toEqual([
+      { reason: 'publish failed (refused 40)', suppressed: 0 },
+      { reason: 'publish failed (refused 41)', suppressed: 0 },
+    ])
+  })
+
+  it('CONTROL: without the hook, the console names each reason as well', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const bus = makeBus()
+      const inv = createIamRedisInvalidator({ channel: uniqueChannel(), client: bus, secret: SECRET })
+      inv.subscribe(() => {})
+      for (let i = 0; i < 3; i++) bus.deliver(junk)
+      bus.deliver(forged)
+      const lines = warn.mock.calls.map((c: unknown[]) => String(c[0]))
+      expect(lines.filter((line) => /dropping unverifiable/.test(line))).toHaveLength(2)
+      expect(lines.some((line) => line.includes('(signature mismatch)'))).toBe(true)
+    } finally {
+      warn.mockRestore()
     }
   })
 })

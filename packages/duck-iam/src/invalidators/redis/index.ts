@@ -72,7 +72,9 @@ export namespace IamRedisInvalidator {
      */
     onSubscribeError?: (err: Error, channel: string) => void
     /**
-     * Replaces the drop warning, coalesced per invalidator per 60s; `suppressed` counts drops since the last call.
+     * Replaces the drop warning, coalesced per invalidator per reason per 60s: the first drop of a reason is reported
+     * at once, and those that follow within 60s in one call when the window closes. Each call stands for one drop plus
+     * `suppressed` it held back, so `1 + suppressed` summed over the calls counts every drop.
      * Also receives publish failures when `onPublishError` is unset. A hook that throws, or whose promise rejects, is
      * ignored, the rejection logged with `console.error`; so are those of `onPublishError` and `onSubscribeError`.
      * SECURITY: `reason` never carries inbound message content, and coalescing stops inbound traffic flooding the hook.
@@ -292,8 +294,21 @@ function warnOncePerChannel(warned: Set<string>, channel: string, message: strin
   console.warn(message)
 }
 
-/** Minimum gap between drop warns of one kind from one invalidator. */
+/** Minimum gap between drop warns of one reason from one invalidator. */
 const DROP_WARN_WINDOW_MS = 60_000
+/** The most reasons of one kind given a window of their own; the rest share one. */
+const MAX_DROP_REASONS = 32
+/** The key of the window the reasons past {@link MAX_DROP_REASONS} share; no reason is spelled so. */
+const OTHER_DROP_REASONS = '\u0000other'
+
+/** One reason's coalescing window: when it opened, the drops held back since, and the timer that reports them. */
+interface IDropWindow {
+  readonly opened: number
+  held: number
+  /** The reason of the last drop held back, which is the window's own unless it is the shared one. */
+  lastReason: string
+  timer: ReturnType<typeof setTimeout> | undefined
+}
 /**
  * Minimum gap between `subscribe` retries after a failure.
  * NOTE: retries ride on `publish`, so without a floor an outage during a write burst issues one subscribe per write.
@@ -514,39 +529,92 @@ export function createIamRedisInvalidator<TRole extends string = string>(
   }
 
   /**
-   * Drop-warn coalescing state per kind: time of the last warn and drops suppressed since.
+   * Drop-warn coalescing windows, per kind and then per reason.
    * SECURITY: per invalidator. At module scope, keyed by channel, the first of two invalidators on one channel to drop
    * a message used up the window, and the other's `onMessageDropped` heard nothing for 60s.
    */
-  const dropWarnState = new Map<'inbound' | 'publish', { lastWarn: number; suppressed: number }>()
+  const dropWindows = new Map<'inbound' | 'publish', Map<string, IDropWindow>>()
+
+  /** Hands one report to `onMessageDropped`, or else to the console. */
+  function emitDrop(channelName: string, reason: string, suppressed: number, tail: string): void {
+    if (tryHook('onMessageDropped', config.onMessageDropped, reason, channelName, suppressed)) return
+    console.warn(
+      `[@gentleduck/iam:invalidator:redis] dropping unverifiable message on channel ${JSON.stringify(redactChannel(channelName))} (${reason}). ${tail}`,
+    )
+  }
 
   /**
-   * Reports an inbound drop or publish failure, at most once per kind per window.
-   * SECURITY: each kind has its own budget, so attacker-sent junk cannot coalesce away a publish-failure warning.
+   * Reports an inbound drop or publish failure: the first of each reason at once, and those that follow within
+   * {@link DROP_WARN_WINDOW_MS} as one report when the window closes. Each report stands for one drop plus the
+   * `suppressed` it held back, so `1 + suppressed` summed over the reports counts every drop.
+   * SECURITY: each kind, and each reason within it, has its own window. With one window per kind, junk on the channel
+   * counted a dropped revoke under its own reason, so a half-done secret rotation or a clock out of step went unnamed,
+   * and the count a window held was lost when no drop came after it. The reasons are a fixed set, but a publish failure
+   * quotes the client's error, so past {@link MAX_DROP_REASONS} of one kind the rest share one window.
+   * NOTE: the window's count is reported from a timer, and by the next drop after the window where no timer runs.
    */
   function reportDrop(kind: 'inbound' | 'publish', channelName: string, reason: string): void {
     const now = Date.now()
-    const state = dropWarnState.get(kind)
-    const emit = (suppressed: number, tail: string): void => {
-      if (tryHook('onMessageDropped', config.onMessageDropped, reason, channelName, suppressed)) return
-      console.warn(
-        `[@gentleduck/iam:invalidator:redis] dropping unverifiable message on channel ${JSON.stringify(redactChannel(channelName))} (${reason}). ${tail}`,
-      )
+    let windows = dropWindows.get(kind)
+    if (windows === undefined) {
+      windows = new Map()
+      dropWindows.set(kind, windows)
     }
-    if (!state) {
-      dropWarnState.set(kind, { lastWarn: now, suppressed: 0 })
-      emit(0, `Further drops within ${DROP_WARN_WINDOW_MS}ms are coalesced.`)
+    if (!windows.has(reason) && windows.size >= MAX_DROP_REASONS) forgetClosedDropWindows(windows, now)
+    const key = windows.has(reason) || windows.size < MAX_DROP_REASONS ? reason : OTHER_DROP_REASONS
+    const open = windows.get(key)
+    if (open !== undefined && now - open.opened < DROP_WARN_WINDOW_MS) {
+      open.held++
+      open.lastReason = reason
+      if (open.timer === undefined) open.timer = closeDropWindowLater(windows, key, open, channelName, now)
       return
     }
-    if (now - state.lastWarn < DROP_WARN_WINDOW_MS) {
-      state.suppressed++
-      return
+    // No window, or one whose timer never ran: this drop opens the next, carrying what that one held back.
+    const held = open?.held ?? 0
+    if (open?.timer !== undefined) clearTimeout(open.timer)
+    windows.set(key, { held: 0, lastReason: reason, opened: now, timer: undefined })
+    emitDrop(
+      channelName,
+      reason,
+      held,
+      held > 0
+        ? `${held} prior drops coalesced. Further drops for this reason within ${DROP_WARN_WINDOW_MS}ms are coalesced.`
+        : `Further drops for this reason within ${DROP_WARN_WINDOW_MS}ms are coalesced.`,
+    )
+  }
+
+  /** Drops the windows that have closed with nothing held back, so a reason seen once long ago frees its place. */
+  function forgetClosedDropWindows(windows: Map<string, IDropWindow>, now: number): void {
+    for (const [key, open] of windows) {
+      if (open.held === 0 && now - open.opened >= DROP_WARN_WINDOW_MS) windows.delete(key)
     }
-    // Window elapsed; surface the suppressed count so operators see sustained abuse.
-    const suppressed = state.suppressed
-    state.lastWarn = now
-    state.suppressed = 0
-    emit(suppressed, `${suppressed} prior drops coalesced.`)
+  }
+
+  /** Schedules the report of what `open` held back for when it closes, without keeping the process up for it. */
+  function closeDropWindowLater(
+    windows: Map<string, IDropWindow>,
+    key: string,
+    open: IDropWindow,
+    channelName: string,
+    now: number,
+  ): ReturnType<typeof setTimeout> {
+    const timer: ReturnType<typeof setTimeout> = setTimeout(
+      () => {
+        if (windows.get(key) !== open) return
+        windows.delete(key)
+        // One report for the last drop held back, plus the others.
+        emitDrop(
+          channelName,
+          open.lastReason,
+          open.held - 1,
+          `${open.held} further drops for this reason were coalesced in the last ${DROP_WARN_WINDOW_MS}ms.`,
+        )
+      },
+      Math.max(0, open.opened + DROP_WARN_WINDOW_MS - now),
+    )
+    const handle: unknown = timer
+    if (typeof handle === 'object' && handle !== null) (handle as { unref?: () => void }).unref?.()
+    return timer
   }
 
   /** Inbound-drop reporter handed to {@link parseIncoming}. */
