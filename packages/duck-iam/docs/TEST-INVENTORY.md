@@ -276,6 +276,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/evaluate/__tests__/index-cache-and-nul-keys.test.ts` | 13 | indexPolicy memo tracks the rules array, not the policy object |
 | `core/evaluate/__tests__/malformed-conditions-object.test.ts` | 48 | a condition group that is not an object |
 | `core/evaluate/__tests__/oracle.test.ts` | 10 | property oracle: evaluate, evaluatePolicyFast and the table agree |
+| `core/evaluate/__tests__/pattern-step-budget.test.ts` | 18 | a stored policy past the step budget of its patterns |
 | `core/evaluate/__tests__/priority-tie-parity.test.ts` | 16 | priority ties resolve identically in the interpreter and the fast path |
 | `core/evaluate/__tests__/public-evaluator-input-parity.test.ts` | 49 | the public evaluators deny the reserved refusal token, as the engine does |
 | `core/evaluate/__tests__/rbac-abstain-scope.test.ts` | 5 | only the generated RBAC union lets a throwing rule abstain |
@@ -303,6 +304,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/rbac/__tests__/rbac.test.ts` | 48 | resolveEffectiveRoles() |
 | `core/rbac/__tests__/role-declared-scope-hierarchy.test.ts` | 24 |  |
 | `core/rbac/__tests__/role-rows-read-alike.test.ts` | 54 | one condition where a permission needs a group of them |
+| `core/rbac/__tests__/role-scope-not-text.test.ts` | 34 | a scope that is left out, null or text |
 | `core/resolve/__tests__/empty-scope-contract.test.ts` | 16 | matchesScope treats an empty scope as a value, not a wildcard |
 | `core/resolve/__tests__/resolve-attribute-value-contract.test.ts` | 19 | resolve() returns only values that conform to AttributeValue |
 | `core/resolve/__tests__/resolve-own-properties.test.ts` | 39 | resolve reads own properties only |
@@ -313,6 +315,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/validate/__tests__/condition-depth-agreement.test.ts` | 22 | condition nesting limit agrees between validator and evaluator |
 | `core/validate/__tests__/matches-pattern-agreement.test.ts` | 38 | a `matches` pattern the validator accepts compiles at evaluation time |
 | `core/validate/__tests__/operand-type-matrix.test.ts` | 393 | operator x operand type |
+| `core/validate/__tests__/pattern-verdict-memo.test.ts` | 2 | the validator screens each distinct pattern once |
 | `core/validate/__tests__/policy-declared-vocabulary.test.ts` | 16 | a rule action outside the declared vocabulary |
 | `core/validate/__tests__/policy-optional-field-types.test.ts` | 23 | policy.description |
 | `core/validate/__tests__/policy-target-entry-types.test.ts` | 25 | a non-string target entry is what the engine cannot survive |
@@ -332,7 +335,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/validate/__tests__/validate-unreachable-target.test.ts` | 13 | validatePolicy() - unreachable targets |
 | `core/validate/__tests__/validate-value-length.test.ts` | 8 | validatePolicy condition value length cap |
 | `core/validate/__tests__/validate.test.ts` | 85 | validateRoles() |
-| **Subtotal** | **5409** | |
+| **Subtotal** | **5463** | |
 
 ---
 
@@ -490,7 +493,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Core / compiled engine | 13 | 286 |
 | Adapters | 61 | 3147 |
 | Clients | 12 | 172 |
-| Core | 203 | 5409 |
+| Core | 206 | 5463 |
 | Devtools | 16 | 329 |
 | Invalidators | 15 | 191 |
 | Observability | 3 | 24 |
@@ -498,4 +501,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 8 | 151 |
 | Package surface | 14 | 232 |
 | Other | 1 | 4 |
-| **Total** | **380** | **11965** |
+| **Total** | **383** | **12019** |
