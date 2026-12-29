@@ -1356,6 +1356,8 @@ interface ITargetVocabulary {
   readonly sortedLiterals: readonly string[]
   readonly prefixes: ReadonlySet<string>
   readonly sortedPrefixes: readonly string[]
+  /** The lengths `prefixes` have, each once, shortest first. */
+  readonly prefixLengths: readonly number[]
 }
 
 /**
@@ -1385,6 +1387,7 @@ function vocabularyOf(targeted: readonly unknown[], dimension: 'actions' | 'reso
     prefixes,
     sortedLiterals: [...literals].sort(),
     sortedPrefixes: [...prefixes].sort(),
+    prefixLengths: [...new Set(Array.from(prefixes, (prefix) => prefix.length))].sort((a, b) => a - b),
   }
 }
 
@@ -1400,12 +1403,18 @@ function holdsOneStartingWith(sorted: readonly string[], prefix: string): boolea
   return low < sorted.length && (sorted[low] as string).startsWith(prefix)
 }
 
-/** Whether one of `prefixes` is where `text` starts. Each ends with a separator, so only those places are tried. */
-function startsWithOneOf(text: string, prefixes: ReadonlySet<string>): boolean {
-  if (prefixes.size === 0) return false
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i]
-    if ((c === ':' || c === '.') && prefixes.has(text.slice(0, i + 1))) return true
+/**
+ * Whether one of the vocabulary's prefixes is where `text` starts. Each ends with a separator, so only a length one of
+ * them has, where `text` has a separator, is tried.
+ * SECURITY: not each separator of `text`. A string made at each one costs, on Bun, which hashes each in full, the
+ * square of the length of a rule name, and a stored policy with a long one held every load.
+ */
+function startsWithOneOf(text: string, targets: ITargetVocabulary): boolean {
+  for (const length of targets.prefixLengths) {
+    if (length > text.length) return false
+    const c = text.charCodeAt(length - 1)
+    // 58 is `:` and 46 is `.`.
+    if ((c === 58 || c === 46) && targets.prefixes.has(text.slice(0, length))) return true
   }
   return false
 }
@@ -1415,13 +1424,13 @@ function meetsTargets(pattern: string, targets: ITargetVocabulary, dimension: 'a
   if (targets.star) return true
   if (pattern === '*') return targets.some
   if (!isPrefixPattern(pattern, dimension)) {
-    return targets.literals.has(pattern) || startsWithOneOf(pattern, targets.prefixes)
+    return targets.literals.has(pattern) || startsWithOneOf(pattern, targets)
   }
   const prefix = pattern.slice(0, -1)
   return (
     holdsOneStartingWith(targets.sortedLiterals, prefix) ||
     holdsOneStartingWith(targets.sortedPrefixes, prefix) ||
-    startsWithOneOf(prefix, targets.prefixes)
+    startsWithOneOf(prefix, targets)
   )
 }
 

@@ -223,3 +223,38 @@ describe('the dead-targets report over long lists', () => {
     expect(reports[0]).toContain('"excluded"')
   })
 })
+
+// A rule name was tested against the prefix targets at each of its separators, a new string each time. On Bun, which
+// hashes each one in full, that costs the square of the name's length: a 300,000-character action took over half a
+// second at every load. Only the lengths a prefix target has are tried now.
+describe('the dead-targets report over a long rule name', () => {
+  it('makes a string only where a prefix target could end, and keeps its verdict', () => {
+    const name = `${'a:'.repeat(2_000)}z`
+    const policy = (targets: string[]): AccessControl.IPolicy => ({
+      algorithm: 'deny-overrides',
+      id: 'long',
+      name: 'Long',
+      rules: [{ actions: [name], conditions: { all: [] }, effect: 'deny', id: 'r', priority: 0, resources: ['post'] }],
+      targets: { actions: targets },
+    })
+    const slice = vi.spyOn(String.prototype, 'slice')
+    const reports: string[] = []
+    try {
+      reportDeadPolicyTargets([policy(['b:*'])], new Set(), (err) => reports.push(err.message))
+      expect(slice.mock.calls.length).toBeLessThan(10)
+    } finally {
+      slice.mockRestore()
+    }
+    expect(reports).toHaveLength(1)
+    // A prefix that ends at one of its separators, short or long, keeps the rule live.
+    for (const target of ['a:*', `${'a:'.repeat(1_500)}*`, `${'a:'.repeat(2_000)}*`]) {
+      const live: string[] = []
+      reportDeadPolicyTargets([policy([target])], new Set(), (err) => live.push(err.message))
+      expect([target.length, live]).toEqual([target.length, []])
+    }
+    // One that does not end at a separator of the name leaves it dead.
+    const dead: string[] = []
+    reportDeadPolicyTargets([policy([`${'a:'.repeat(1_500)}b:*`])], new Set(), (err) => dead.push(err.message))
+    expect(dead).toHaveLength(1)
+  })
+})

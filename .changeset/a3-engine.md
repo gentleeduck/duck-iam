@@ -178,3 +178,7 @@ mode follows NODE_ENV still has one.
 'hierarchical'` with the default union, the engine made every ancestor of the request scope a string and put them in a
 set, which on Bun costs the square of the scope's length: one scope of 300,000 levels took 4 seconds. Each grant is now
 tested against the request scope instead, with the same answer.
+
+**A stored policy with a long rule name no longer slows every load on Bun.** The load-time report of targets no rule
+can match tried each separator of a rule's action or resource as the end of a prefix target, a new string each time,
+which on Bun costs the square of the name's length. It now tries only the lengths the policy's prefix targets have.
