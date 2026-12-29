@@ -99,7 +99,10 @@ function bothSinks<TRole extends string>(
   }
 }
 
-/** The sinks of the transaction a nested one is in, which each write and event of the nested one also reaches. */
+/**
+ * The sinks of the transaction a nested one is in: each write of the nested one reaches its cache sink at once, and
+ * each event its mutation sink when the nested one is flushed.
+ */
 export interface IEnclosing<TRole extends string = string, TScope extends string = string> {
   readonly cache: Pending.ICacheSink<TRole>
   readonly mutations: Pending.IMutationSink<TRole, TScope>
@@ -140,30 +143,42 @@ export function buildBoundEngine<
       await safeHookCall(() => hooks.onMutation?.(event), 'onMutation', hookTimeoutMs)
     }
   }
+  // The events a nested transaction's flush handed the one it is in, so its discard can take them back.
+  const handedUp: IamEngineTypes.IMutationEvent<TRole, TScope>[] = []
   const { cache, mutations, pending } = createPending<TRole, TScope>(
     shared.committed,
-    // SECURITY: a nested transaction's events go to the one it is in as they are made, and that one's flush sends
-    // them. Kept here, they were sent only by a flush of the nested pending, which the docs do not ask for, so a
-    // committed revoke left no event.
-    enclosing === undefined ? toHook : undefined,
+    // SECURITY: a nested transaction is a savepoint. Its flush, once the savepoint is released, hands its events to
+    // the transaction it is in, whose flush sends them after the commit, and whose discard drops them. Sent to that
+    // buffer as they were made, the events of a savepoint rolled back with no discard were sent by the outer flush,
+    // events for writes that never happened. Kept here with nothing to hand them up, a released savepoint's events
+    // were never sent.
+    enclosing === undefined
+      ? toHook
+      : (event) => {
+          handedUp.push(event)
+          enclosing.mutations.emit(event)
+        },
     // SECURITY: a nested transaction's rollback also clears the outer view, which may have read its rows.
     enclosing === undefined ? shared.rolledBack : bothSinks(shared.rolledBack, enclosing.cache),
-    // A nested rollback takes back the events it handed the outer transaction.
-    enclosing === undefined ? undefined : (event) => enclosing.mutations.retract?.(event),
-  )
-  const events: Pending.IMutationSink<TRole, TScope> =
+    // A savepoint rolled back after its release takes back what its flush handed up.
     enclosing === undefined
-      ? mutations
-      : {
-          emit: (event) => {
-            mutations.emit(event)
-            enclosing.mutations.emit(event)
-          },
-          retract: (event) => {
-            mutations.retract?.(event)
-            enclosing.mutations.retract?.(event)
-          },
-        }
+      ? undefined
+      : () => {
+          for (const event of handedUp.splice(0)) enclosing.mutations.retract?.(event)
+        },
+  )
+  // What a savepoint nested in this one hands up. Taking back an event this one has already handed up takes it back
+  // from the one this is in too.
+  const events: Pending.IMutationSink<TRole, TScope> = {
+    emit: (event) => mutations.emit(event),
+    retract: (event) => {
+      mutations.retract?.(event)
+      const at = handedUp.lastIndexOf(event)
+      if (at === -1) return
+      handedUp.splice(at, 1)
+      enclosing?.mutations.retract?.(event)
+    },
+  }
 
   // Two sinks per write: local caches drop at once for read-after-write; shared caches learn on flush.
   // `broadcast: false` states the intent, though the local engine has no invalidator anyway.
@@ -188,7 +203,7 @@ export function buildBoundEngine<
   }
   const admin = createAdmin<TAction, TResource, TRole, TScope>(boundAdapter, {
     cache: sink,
-    mutations: events,
+    mutations,
     orderedPolicies: config.policyCombine === 'first-applicable',
     rowCaps: rowCapsOf(config),
     transactional: true,

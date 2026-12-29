@@ -192,6 +192,9 @@ describe('the bound facade exposes one write surface', () => {
 
 // A nested transaction buffered its events in its own pending, which the docs do not say to flush, so a committed
 // revoke left no audit event.
+// A nested transaction is a savepoint: its `pending.flush()` says it was released, its `discard()` that it was rolled
+// back. Its events went to the outer buffer as they were made, so a savepoint rolled back with no `discard()` still had
+// them sent by the outer flush, events for grants and revokes that never happened.
 describe('a nested withTransaction, as to its mutation events', () => {
   function nested() {
     const events: string[] = []
@@ -204,30 +207,61 @@ describe('a nested withTransaction, as to its mutation events', () => {
     return { events, inner, outer }
   }
 
-  it('sends the nested writes when the outer pending is flushed', async () => {
+  it('sends each event once when the nested and the outer transaction both commit', async () => {
     const { events, inner, outer } = nested()
     await outer.admin.assignRole('u1', 'admin')
     await inner.admin.revokeRole('u1', 'admin')
+    await inner.pending.flush()
+    expect(events).toEqual([])
     await outer.pending.flush()
     expect(events).toEqual(['role.assigned', 'role.revoked'])
   })
 
-  it('sends them once when the nested pending is flushed too', async () => {
-    const { events, inner, outer } = nested()
-    await inner.admin.assignRole('u1', 'admin')
-    await inner.pending.flush()
-    expect(events).toEqual([])
-    await outer.pending.flush()
-    expect(events).toEqual(['role.assigned'])
-  })
-
-  it('sends none of a nested transaction that was rolled back', async () => {
+  it('sends none of the nested writes when the nested one rolls back inside an outer commit', async () => {
     const { events, inner, outer } = nested()
     await outer.admin.assignRole('u1', 'admin')
     await inner.admin.revokeRole('u1', 'admin')
     inner.pending.discard()
     await outer.pending.flush()
     expect(events).toEqual(['role.assigned'])
+  })
+
+  it('sends none of the nested writes when the nested one is never released, with no discard either', async () => {
+    const { events, inner, outer } = nested()
+    await outer.admin.assignRole('u1', 'admin')
+    await inner.admin.revokeRole('u1', 'admin')
+    await outer.pending.flush()
+    expect(events).toEqual(['role.assigned'])
+  })
+
+  it('sends nothing when the nested one commits inside an outer rollback', async () => {
+    const { events, inner, outer } = nested()
+    await outer.admin.assignRole('u1', 'admin')
+    await inner.admin.revokeRole('u1', 'admin')
+    await inner.pending.flush()
+    outer.pending.discard()
+    expect(events).toEqual([])
+  })
+
+  it('takes back what a released savepoint handed up when it is discarded after all', async () => {
+    const { events, inner, outer } = nested()
+    await inner.admin.assignRole('u1', 'admin')
+    await inner.pending.flush()
+    inner.pending.discard()
+    await outer.pending.flush()
+    expect(events).toEqual([])
+  })
+
+  it('carries events up through two savepoints, and takes them back from the top when the innermost is discarded', async () => {
+    const { events, inner, outer } = nested()
+    const innermost = inner.engine.withTransaction({})
+    await innermost.admin.assignRole('u1', 'admin')
+    await innermost.pending.flush()
+    await inner.pending.flush()
+    expect(events).toEqual([])
+    innermost.pending.discard()
+    await outer.pending.flush()
+    expect(events).toEqual([])
   })
 })
 

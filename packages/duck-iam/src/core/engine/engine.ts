@@ -2567,7 +2567,11 @@ export class IamEngine<
    *
    * A rollback needs no cleanup, unless this engine reads on the transaction's connection, as on one SQLite
    * connection: then call `pending.discard()`, which clears here what the transaction wrote, as this engine may have
-   * read it. A nested `perms.engine.withTransaction(sp)` writes into the outer transaction too.
+   * read it. A nested `perms.engine.withTransaction(sp)` writes into the outer transaction too, and its invalidations
+   * sit in the outer `pending` at once. Its mutation events wait for its own `pending.flush()`, called once the
+   * savepoint is released, which hands them to the outer `pending`, whose flush sends them after the commit. A nested
+   * `pending.discard()` after a rollback to the savepoint drops them, or takes back what its flush handed up, and an
+   * outer discard drops them all. A savepoint never flushed sends no event.
    *
    * @param client - Opaque driver handle, passed straight to the adapter.
    * @throws When the adapter has no `withClient`, rather than writing outside the transaction.
