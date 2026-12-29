@@ -259,6 +259,12 @@ describe('the Express guard checks a route id in either case', () => {
     ['a name in decomposed form', 'cafe\u0301.txt'],
     ['a ligature', 'ﬁle.txt'],
     ['a sharp s, which upper case spells ss', 'straße.txt'],
+    ['a capital sharp s', 'STRA\u1E9EE.txt'],
+    ['a capital sharp s in lower case around it', 'pa\u1E9Ewords.txt'],
+    ['a zero-width non-joiner', 'se\u200Ccret.txt'],
+    ['a zero-width joiner', 'se\u200Dcret.txt'],
+    ['a byte order mark', 'se\uFEFFcret.txt'],
+    ['a soft hyphen', 'se\u00ADcret.txt'],
   ])('refuses an id with %s, and never checks it', async (_label, id) => {
     expect(await viaExpress({ params: { id }, route: { path: '/files/:id' } })).toEqual({ ids: [], status: 500 })
   })

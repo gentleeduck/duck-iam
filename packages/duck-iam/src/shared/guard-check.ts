@@ -10,9 +10,9 @@ export type IamAttributesAnswer = Readonly<IamPrimitives.Attributes> | Promise<R
  * where its lower case is another id, and `'refuse'` where the file system may fold it further than lower case does.
  * An ASCII id is scanned in place, since `toLowerCase` allocates a copy on every call, even one that changes nothing.
  * SECURITY: a file system folds more than `toLowerCase`: `ſecret.txt` reaches `secret.txt`, `ﬁle.txt` reaches
- * `file.txt`, and a name in decomposed form reaches its composed twin. Such an id, one whose canonical form (NFKC, then
- * upper and lower case, then NFC) is not its lower case, names a file no check on the id as sent or in lower case
- * covers, so it is refused.
+ * `file.txt`, `STRAẞE.txt` reaches `strasse.txt`, and a name in decomposed form reaches its composed twin. Such an id,
+ * one whose folded key (see `foldKeyOf`) is not its lower case, names a file no check on the id as sent or in lower case
+ * covers, so it is refused, and so is one that holds a character some file systems drop, such as U+200D.
  */
 export function iamCaseFoldOf(id: string): 'none' | 'lower' | 'refuse' {
   let upper = false
@@ -20,12 +20,37 @@ export function iamCaseFoldOf(id: string): 'none' | 'lower' | 'refuse' {
     const code = id.charCodeAt(i)
     if (code >= 65 && code <= 90) upper = true
     else if (code > 127) {
+      if (IGNORABLE.test(id)) return 'refuse'
       const lower = id.toLowerCase()
-      if (id.normalize('NFKC').toUpperCase().toLowerCase().normalize('NFC') !== lower) return 'refuse'
+      const key = foldKeyOf(id)
+      if (key === undefined || key !== lower) return 'refuse'
       return lower === id ? 'none' : 'lower'
     }
   }
   return upper ? 'lower' : 'none'
+}
+
+/**
+ * Characters some file systems and lookups drop from a name: the default-ignorable ones, such as U+200C, U+200D and
+ * U+FEFF, and the format ones, such as the soft hyphen.
+ */
+const IGNORABLE = /[\p{Default_Ignorable_Code_Point}\p{Cf}]/u
+
+/** Past this many rounds a key that is still changing is not taken. */
+const MAX_FOLD_ROUNDS = 4
+
+/**
+ * The key `id` folds to: NFKC, then lower, upper and lower case, then NFC, again until it holds still, as `ẞ` folds to
+ * `ß`, then `SS`, then `ss`. `undefined` for one that does not hold still within {@link MAX_FOLD_ROUNDS} rounds.
+ */
+function foldKeyOf(id: string): string | undefined {
+  let key = id
+  for (let round = 0; round < MAX_FOLD_ROUNDS; round++) {
+    const next = key.normalize('NFKC').toLowerCase().toUpperCase().toLowerCase().normalize('NFC')
+    if (next === key) return key
+    key = next
+  }
+  return undefined
 }
 
 /** Whether `id` needs more than one check as sent: see {@link iamCaseFoldOf}. */

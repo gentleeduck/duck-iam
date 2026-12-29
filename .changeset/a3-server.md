@@ -125,7 +125,8 @@ case. These shapes now refuse by default:
 - Next: `[id]` beside a catch-all segment that matched something, as `[id]/[...rest]`.
 - Nest: `:id` beside a wildcard that matched something, as `files/:id/*`.
 - Every framework: an id a file system may fold further than lower case does, as the long-s spelling of `secret.txt`,
-  a ligature, or a name in decomposed form; the Express middleware refuses those too.
+  a ligature, a capital sharp s, or a name in decomposed form, and an id that holds a character some file systems
+  drop, such as a zero-width joiner, a byte order mark or a soft hyphen; the Express middleware refuses those too.
 
 A route's own `:id` and a route's own wildcard are read as before. An id with a capital letter is now checked as sent
 and in lower case on every framework, each with the attributes `getResourceAttributes` loads for it, and both must
