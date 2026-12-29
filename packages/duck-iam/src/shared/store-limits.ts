@@ -6,6 +6,47 @@ import { throwIamError, throwIamValidationFailed } from '../core/errors'
  */
 export const IAM_PG_MAX_KEY_BYTES = 2692
 
+/**
+ * The most UTF-8 bytes the three text columns of a grant's unique index entry on Postgres hold together: 2,704 bytes an
+ * entry, less a 16-byte header with the null bitmap, and for each of the three columns up to 4 bytes of length and 3
+ * of alignment before its bytes.
+ */
+export const IAM_PG_GRANT_KEY_BYTES = 2704 - 16 - 7 * 3
+
+/**
+ * Throws `IAM_ENGINE_PARAM_INVALID` (`too-long`, with the byte count as `length`, `name` `'subjectId, roleId, scope'`)
+ * for a grant whose `(subject, role, scope)` index entry Postgres cannot hold, before any write.
+ * SECURITY: each part passed its column's check, and Postgres refused the three together with a raw 54000 a caller
+ * cannot tell from an outage. Postgres compresses a long entry first, so some longer keys of repeated text would fit;
+ * they are refused too. A lone surrogate counts as the 3 bytes of U+FFFD that a driver sends for it.
+ */
+export function iamAssertPgGrantKeyFits(subjectId: string, roleId: string, scope: string | undefined): void {
+  // A UTF-16 code unit is at most 3 bytes of UTF-8, so a shorter key cannot be over.
+  if ((subjectId.length + roleId.length + (scope?.length ?? 0)) * 3 <= IAM_PG_GRANT_KEY_BYTES) return
+  const length = utf8Bytes(subjectId) + utf8Bytes(roleId) + (scope === undefined ? 0 : utf8Bytes(scope))
+  if (length > IAM_PG_GRANT_KEY_BYTES) {
+    throwIamError('IAM_ENGINE_PARAM_INVALID', { length, name: 'subjectId, roleId, scope', reason: 'too-long' })
+  }
+}
+
+/** The UTF-8 bytes of `text`, a lone surrogate as the 3 bytes of U+FFFD. */
+function utf8Bytes(text: string): number {
+  let bytes = 0
+  for (let i = 0; i < text.length; i++) {
+    const unit = text.charCodeAt(i)
+    if (unit < 0x80) bytes += 1
+    else if (unit < 0x800) bytes += 2
+    else if (unit >= 0xd800 && unit <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4
+        i++
+      } else bytes += 3
+    } else bytes += 3
+  }
+  return bytes
+}
+
 /** The deepest JSON document MySQL keeps, counting each object, list and the value inside, as `JSON_DEPTH` does. */
 export const IAM_MYSQL_MAX_JSON_DEPTH = 100
 
