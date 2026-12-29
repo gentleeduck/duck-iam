@@ -1,5 +1,5 @@
 import { Server } from '@hocuspocus/server'
-import { onAuthenticate } from './auth-hook'
+import { beforeHandleMessage, onAuthenticate } from './auth-hook'
 import { onLoadDocument, onStoreDocument } from './store-hook'
 
 const HOST = process.env.HOCUSPOCUS_HOST ?? '127.0.0.1'
@@ -9,6 +9,7 @@ const server = new Server({
   address: HOST,
   port: PORT,
   onAuthenticate,
+  beforeHandleMessage,
   onLoadDocument,
   onStoreDocument,
 })
