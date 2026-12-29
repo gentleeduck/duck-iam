@@ -156,7 +156,7 @@ describe('an operator hook whose promise rejects', () => {
     warnSpy.mockRestore()
   })
 
-  const logged = () => errorSpy.mock.calls.map((args: unknown[]) => args.map(String).join(' '))
+  const logged = (): string[] => errorSpy.mock.calls.map((args: unknown[]) => args.map(String).join(' '))
 
   it('onPublishError: is handled, and logged', () => {
     const { seen, thenable } = rejecting(new Error('pager down'))
