@@ -110,7 +110,7 @@ export function iamAccessMiddleware<
 | `getUserId` | `(c) => string \| null` | `c.get('userId') ?? null` | Subject id. Never reads a header. |
 | `getResource` | `(c) => IamRequest.IResource<TResource>` | first two segments of the path below the mount point, or below the base path of its app on a route of its own | `{ type: parts[0] ?? 'root', id: parts[1], attributes: {} }`. See [The path the middleware reads](#the-path-the-middleware-reads). |
 | `getAction` | `(c) => TAction` | `iamActionForMethod(c.req.method)` | Method map from the generic helpers; an unmapped method yields the reserved refusal token, **not** `'read'`. |
-| `trustCloudflareHeaders` | `boolean` | `false` | Opt in to reading `cf-connecting-ip` into `environment.ip`. Off, `ip` stays `undefined`. |
+| `trustCloudflareHeaders` | `boolean` | `false` | Opt in to reading `cf-connecting-ip` into `environment.ip`. Off, `ip` stays `undefined`. Only the default `getEnvironment` reads it, so `true` beside your own `getEnvironment` throws `IAM_SERVER_OPTION_INVALID` (`reason: 'ignored-beside-getEnvironment'`) when the middleware is built: read `c.req.header('cf-connecting-ip')` there instead. A value that is not a boolean, such as `'true'` from an env file, throws too. Up to 6.0.0 both were ignored without a word. |
 | `getEnvironment` | `(c) => IamRequest.IEnvironment` | the Hono `defaultEnv` below | `{ ip, userAgent, timestamp }`. |
 | `getScope` | `(c) => TScope \| undefined` | none: `scope` stays `undefined` | Multi-tenant scope. |
 | `onDenied` | `(c) => Response` | `c.json({ error: 'Forbidden' }, 403)` | Runs when `engine.can()` returns `false`. |
@@ -346,11 +346,7 @@ function defaultEnv(c: HonoContext, trustCloudflareHeaders = false): IamRequest.
   return iamExtractEnvironment(
     {
       ip: trustCloudflareHeaders ? c.req.header('cf-connecting-ip') : undefined,
-      headers: {
-        'x-forwarded-for': c.req.header('x-forwarded-for'),
-        'x-real-ip': c.req.header('x-real-ip'),
-        'user-agent': c.req.header('user-agent'),
-      },
+      headers: { 'user-agent': c.req.header('user-agent') },
       method: c.req.method,
       url: c.req.url,
     },
@@ -359,9 +355,9 @@ function defaultEnv(c: HonoContext, trustCloudflareHeaders = false): IamRequest.
 }
 ```
 
-**Off, `environment.ip` is `undefined`.** The forwarded headers are still handed to `iamExtractEnvironment`, but it declines to read them: with nothing in front of the app they are headers the client sets itself, and reading them unconditionally let a plain `X-Forwarded-For: 10.0.0.1` satisfy an IP-conditioned admin grant here.
+**Off, `environment.ip` is `undefined`.** The forwarded headers are not read: with nothing in front of the app they are headers the client sets itself, and reading them unconditionally let a plain `X-Forwarded-For: 10.0.0.1` satisfy an IP-conditioned admin grant here.
 
-On, the chain is `cf-connecting-ip`, then `x-forwarded-for`, then `x-real-ip`, and every one of the three goes through the same normaliser: reject the whole header above 4096 characters, take the text before the first comma, trim, reject if blank or above 256. `cf-connecting-ip` gets no special exemption.
+On, `ip` is `cf-connecting-ip` alone. A request that lacks it did not come through Cloudflare, and the client wrote any `X-Forwarded-For` or `X-Real-IP` it carries, so neither is read in its place. Up to 6.0.0 a request with no `cf-connecting-ip` fell back to those two headers. The value goes through the same normaliser as every adapter's: reject it above 4096 characters, take the text before the first comma, trim, reject if blank or above 256, then write the address in one spelling (`::ffff:1.2.3.4` becomes `1.2.3.4`, a port comes off), or give no `ip` for text that names no address. See [Forwarded-IP normalisation](/duck-iam/integrations/server/generic#forwarded-ip-normalisation) on the generic page.
 
 <Callout tone="warning" title="cf-connecting-ip is trustworthy only when Cloudflare is the sole ingress">
 Cloudflare overwrites it on every request, which is what makes it usable, but a Hono app reachable directly lets any client set it. An app behind its own proxy should compute the address in `getEnvironment` instead of enabling this flag.

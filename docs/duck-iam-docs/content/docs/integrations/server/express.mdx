@@ -297,7 +297,7 @@ app.use(iamAccessMiddleware(engine, {
 }))
 ```
 
-Under `trustProxy` the chain is `req.ip`, then the leftmost `x-forwarded-for` hop, then `x-real-ip`, all through the same normaliser. The full decision path is on the [generic helpers page](/duck-iam/integrations/server/generic).
+Under `trustProxy` the Express request is read from `req.ip` alone, through the same normaliser as every adapter's, which writes the address in one spelling (`::ffff:1.2.3.4` becomes `1.2.3.4`, a port comes off). When `req.ip` is undefined, as on a Unix socket or once the client has gone, `ip` stays undefined. Up to 6.0.0 it then fell back to the leftmost `x-forwarded-for` hop, which the client writes. The full decision path is on the [generic helpers page](/duck-iam/integrations/server/generic#forwarded-ip-normalisation).
 
 ## Error mapping
 

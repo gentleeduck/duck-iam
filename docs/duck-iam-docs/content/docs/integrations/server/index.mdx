@@ -129,7 +129,11 @@ getEnvironment: (req) => ({ ...iamExtractEnvironment(req), ip: trustedClientIp(r
 getEnvironment: (req) => iamExtractEnvironment(req, { trustProxy: true })
 ```
 
-Under `trustProxy` the chain is `req.ip`, then the leftmost `x-forwarded-for` hop, then `x-real-ip`, each normalised: reject the whole header above 4096 characters, take the text before the first comma, trim, reject if blank or above 256. Hono is the only adapter with its own opt-in, `trustCloudflareHeaders`, which puts `cf-connecting-ip` at the head of that chain.
+Under `trustProxy` a request that carries an `ip` field, as an Express or Fastify request does, is read from that field alone, so the option trusts the framework's `req.ip`, not the raw header. When that field is undefined, as on a Unix socket or once the client has gone, `ip` stays undefined. Only a request with no `ip` field at all, such as a fetch `Request`, reads the leftmost `x-forwarded-for` hop, then `x-real-ip`. Up to 6.0.0 an undefined `req.ip` fell back to those headers, so the client's own `X-Forwarded-For` became `environment.ip`.
+
+Each value is normalised: reject the whole header above 4096 characters, take the text before the first comma, trim, reject if blank or above 256. Then the address is written in one spelling: a port and brackets come off, `::ffff:1.2.3.4` becomes `1.2.3.4`, and IPv6 is lower case with its longest run of zero groups as `::`. Text that names no address, such as `unknown`, gives no `ip`. Up to 6.0.0 the address was passed on as written, so a deny on `1.2.3.4` missed the same client reported as `::ffff:1.2.3.4` or `1.2.3.4:5678`. Write the addresses in your rules in that spelling; `validatePolicy` warns for a condition on `environment.ip` written another way. The details are on the [generic helpers page](/duck-iam/integrations/server/generic#forwarded-ip-normalisation).
+
+Hono is the only adapter with its own opt-in, `trustCloudflareHeaders`, which reads `cf-connecting-ip` alone: a request without it gets no `ip`, whatever `X-Forwarded-For` it carries.
 
 <Callout tone="warning" title="A condition on a field you never populated reads as a non-match">
 It is not an error. Write a deny rule keyed on `environment.ip` on a default wiring and it never fires - the request is allowed, silently, forever. The same applies to any custom key (`environment.hour`, `environment.region`, a feature flag): the extractor sets three fields and nothing else, so `getEnvironment` is the only place those values can enter.

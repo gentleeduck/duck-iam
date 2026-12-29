@@ -505,7 +505,7 @@ getEnvironment: (req) =>
   iamExtractEnvironment({ headers: req.headers, method: req.method, url: req.url }, { trustProxy: true })
 ```
 
-Under `trustProxy` the chain is the leftmost `x-forwarded-for` hop, then `x-real-ip`, each normalised: reject the whole header above 4096 characters, take the text before the first comma, trim, reject if blank or above 256. The full decision path is on the [generic helpers page](/duck-iam/integrations/server/generic).
+Under `trustProxy` the chain is the leftmost `x-forwarded-for` hop, then `x-real-ip`, each normalised: reject the whole header above 4096 characters, take the text before the first comma, trim, reject if blank or above 256, then write the address in one spelling (`::ffff:1.2.3.4` becomes `1.2.3.4`, a port comes off, IPv6 is lower case and compressed), or give no `ip` for text that names no address. Write the addresses in your rules the same way. The full decision path is on the [generic helpers page](/duck-iam/integrations/server/generic#forwarded-ip-normalisation).
 
 <Callout tone="warning" title="On Vercel, name the header you trust">
 The platform rewrites `x-forwarded-for` and also exposes `x-vercel-forwarded-for`. Behind your own chain of proxies, count from the right: the leftmost entry is whatever the outermost proxy was handed, including a value the client invented. Pass a custom `getEnvironment` in either case.

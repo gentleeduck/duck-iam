@@ -61,6 +61,9 @@ import {
   iamRequireStringField,
   iamOptionalStringField,
   iamRequirePathParam,
+  iamAssertOnlyFields,
+  iamNormalizeIp,
+  iamRequestHeader,
 } from '@gentleduck/iam/server/generic'
 import type {
   IamAccessCheckResult,
@@ -250,7 +253,7 @@ It returns exactly three keys, and nothing else:
 | --- | --- | --- |
 | `timestamp` | `Date.now()` | Always set. The engine injects `now` separately at evaluation time when it is absent. |
 | `userAgent` | the `user-agent` header | First element when the header is an array. Dropped when empty or longer than 2048 characters. |
-| `ip` | **`undefined`** | Populated only when `opts.trustProxy === true`. |
+| `ip` | **`undefined`** | Populated only when `opts.trustProxy === true`, in the one spelling `iamNormalizeIp` gives. |
 
 `IEnvironment` has a string index signature, but nothing here writes a custom key. `environment.hour`, `environment.region`, a feature flag - each exists only if your own `getEnvironment` puts it there.
 
@@ -272,9 +275,11 @@ getEnvironment: (req) => ({ ...iamExtractEnvironment(req), ip: trustedClientIp(r
 getEnvironment: (req) => iamExtractEnvironment(req, { trustProxy: true })
 ```
 
+`trustProxy` must be a boolean, and any other key in the options throws `IAM_SERVER_OPTION_INVALID`, so `{ trustProxy: 'true' }` from an env file or a misspelt key fails at once instead of leaving `ip` unset.
+
 ### Forwarded-IP normalisation
 
-Under `trustProxy` the chain is `req.ip`, then the leftmost `x-forwarded-for` hop, then `x-real-ip`. Every one of the three - `req.ip` included - goes through the same normaliser, so a comma-joined `req.ip` yields its leftmost hop and a 100 KB one is dropped.
+Under `trustProxy` a request that carries an `ip` field, as an Express or Fastify request does, is read from that field alone. When the field is undefined, as on a Unix socket or once the client has gone, `ip` stays undefined. Only a request with no `ip` field at all, such as a fetch `Request`, reads the leftmost `x-forwarded-for` hop, then `x-real-ip`. Up to 6.0.0 an undefined `req.ip` fell back to those headers, so the client's own `X-Forwarded-For` became `environment.ip`. Each value, `req.ip` included, goes through the same normaliser, so a comma-joined `req.ip` yields its leftmost hop and a 100 KB one is dropped.
 
 <MermaidDiagram chart={`flowchart TD
     A["Raw header value"] --> B{"Is a string?"}
@@ -285,9 +290,13 @@ Under `trustProxy` the chain is `req.ip`, then the leftmost `x-forwarded-for` ho
     D --> E["Trim whitespace"]
     E --> F{"Length 1..256?"}
     F -- "no" --> U
-    F -- "yes" --> G["env.ip = trimmed value"]`} />
+    F -- "yes" --> G{"Names an address?"}
+    G -- "no" --> U
+    G -- "yes" --> H["env.ip = the address in one spelling"]`} />
 
-The leftmost hop wins (`'1.2.3.4, 5.6.7.8, 10.0.0.1'` gives `'1.2.3.4'`); whitespace is trimmed; `[2001:db8::1]` and `2001:db8::1` both survive verbatim; a header longer than 4096 characters or a leftmost entry longer than 256 yields `undefined` (256 exactly is accepted); an empty or whitespace-only leftmost entry yields `undefined`; array-shaped Node headers use their first element.
+The leftmost hop wins (`'1.2.3.4, 5.6.7.8, 10.0.0.1'` gives `'1.2.3.4'`); whitespace is trimmed; the address is written in one spelling by `iamNormalizeIp`, which this module exports for your own `getEnvironment`: a port and brackets come off (`[2001:db8::1]:443` gives `2001:db8::1`, `1.2.3.4:5678` gives `1.2.3.4`), `::ffff:1.2.3.4` becomes `1.2.3.4`, and IPv6 is lower case with its longest run of zero groups as `::` (`2001:DB8:0:0:0:0:0:1` gives `2001:db8::1`); text that names no address, such as `unknown`, or names one some reader takes otherwise, such as `01.2.3.4`, yields `undefined`; a header longer than 4096 characters or a leftmost entry longer than 256 yields `undefined` (256 exactly is accepted); an empty or whitespace-only leftmost entry yields `undefined`; array-shaped Node headers use their first element.
+
+Up to 6.0.0 the address was passed on as written, so a deny on `1.2.3.4` missed the same client reported as `::ffff:1.2.3.4` by a dual-stack listener or as `1.2.3.4:5678` by a proxy that keeps the port. Write the addresses in your rules in this spelling: `validatePolicy` warns for a condition on `environment.ip` written another way, and names the spelling to write.
 
 <Callout tone="warning" title="Only enable trustProxy when something rewrites those headers">
 The leftmost `x-forwarded-for` entry is the value the first proxy saw, which a client forges by sending its own header. Enable `trustProxy` only when something in front of the app overwrites `X-Forwarded-For` on every request. Behind more than one trusted proxy, compute the client address from the rightmost trusted hop yourself and pass it through `getEnvironment` rather than using this option.
@@ -621,12 +630,15 @@ An `IamError`, such as the one a refused document raises, is recorded as `'IamEr
 | `iamIsSubjectId(value)` | type guard | Non-blank string; the only layer that refuses `'   '` |
 | `iamReadJsonBody(read)` | function | Parses a body, raising a `MALFORMED_JSON` validation error |
 | `iamRequireStringField`, `iamOptionalStringField`, `iamRequirePathParam` | functions | The shared admin edge validators |
+| `iamAssertOnlyFields(body, known)` | function | Refuses a body key outside `known` with a 400 `INVALID_FIELD` validation error |
 | `IAM_MAX_ADMIN_FIELD_LENGTH` | `1024` | The engine's own cap, applied at the edge so nothing the engine accepts is refused earlier |
 | `iamIsNameableActor(value, options?)` | type guard | Whether an `authorize` answer says who acts, without `getMutationActor`: a plain object with an own `id`, `sub` or `userId` that names someone, or with `allowStringActor: true` a string that does. See [`iamRunAdminAuthz`](#iamrunadminauthz). |
 | `iamRunAccessCheck(req, getUserId, check)` | function | The gate of the Express, Hono and Next.js wrappers; discriminated result |
 | `createIamSubjectCan(engine, subjectId, environment?)` | function | Subject-bound `can(action, resource, resourceId?, scope?, attributes?)` |
 | `generateIamPermissionMap(engine, subjectId, checks, environment?)` | function | Wraps `engine.permissions()` |
 | `iamExtractEnvironment(req, opts?)` | function | `{ ip, userAgent, timestamp }`; `ip` only with `trustProxy`, normalised |
+| `iamNormalizeIp(text)` | function | An address in the one spelling `environment.ip` carries, or `undefined` for text that names none |
+| `iamRequestHeader(req, name)` | function | A header from an Express, Nest or node request, a fetch `Request` or a Hono context, in any letter case |
 | `iamDefaultCsrfCheck(req)` | function | The default CSRF predicate: same origin only, writes as JSON |
 | `iamResolveCsrfCheck(csrfCheck)` | function | The predicate an option stands for, or `null` for `false`; prints the one-time notice |
 | `iamNoticeCsrfDefaultIfNeeded(passed)` | function | One-time console notice |
