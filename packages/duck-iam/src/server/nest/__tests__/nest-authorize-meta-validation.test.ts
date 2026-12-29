@@ -539,3 +539,140 @@ describe('a handler a decorator above @IamAuthorize wrapped without its metadata
     expect(await iamNestAccessGuard(makeEngine())(ctxOf(Posts, Posts.prototype.open))).toBe(true)
   })
 })
+
+// SECURITY: where the guard cannot tell for sure which one requirement applies, it denies.
+describe('a recovered requirement the guard cannot tell from another is refused', () => {
+  const timed: MethodDecorator = (_target, _key, descriptor) => {
+    const original = descriptor.value as unknown as (...args: unknown[]) => unknown
+    const wrapper = function (this: unknown, ...args: unknown[]) {
+      return original.apply(this, args)
+    }
+    return { ...descriptor, value: wrapper as never }
+  }
+
+  /** A decorator that wraps the method and puts a requirement of its own on the wrapper, as `@SetMetadata` would. */
+  const timedWith =
+    (meta: object): MethodDecorator =>
+    (target, key, descriptor) => {
+      const wrapped = timed(target, key, descriptor) as PropertyDescriptor
+      Reflect.defineMetadata(IAM_ACCESS_METADATA_KEY, meta, wrapped.value)
+      return wrapped
+    }
+
+  /** A decorator that wraps the method and copies its Reflect metadata, as the common ones do. */
+  const timedCopying: MethodDecorator = (target, key, descriptor) => {
+    const wrapped = timed(target, key, descriptor) as PropertyDescriptor
+    for (const k of Reflect.getMetadataKeys(descriptor.value as object)) {
+      Reflect.defineMetadata(k, Reflect.getMetadata(k, descriptor.value as object), wrapped.value)
+    }
+    return wrapped
+  }
+
+  function decorate(target: { prototype: object }, key: string, ...decorators: MethodDecorator[]): object {
+    let descriptor = Object.getOwnPropertyDescriptor(target.prototype, key) as PropertyDescriptor
+    for (const decorator of [...decorators].reverse()) {
+      descriptor = (decorator(target.prototype, key, descriptor) as PropertyDescriptor | undefined) ?? descriptor
+    }
+    Object.defineProperty(target.prototype, key, descriptor)
+    return descriptor.value
+  }
+
+  function ctxOf(controller: object, handler: object) {
+    return { ...makeCtx(handler), getClass: () => controller }
+  }
+
+  it('a second @IamAuthorize above a wrapper that copies nothing is refused when the class is defined', () => {
+    class Posts {
+      route() {
+        return null
+      }
+    }
+    expect(() =>
+      decorate(
+        Posts,
+        'route',
+        IamAuthorize({ action: 'delete', resource: 'post' }),
+        timed,
+        IamAuthorize({ action: 'read', resource: 'post' }),
+      ),
+    ).toThrow(
+      expect.objectContaining({
+        code: 'IAM_SERVER_OPTION_INVALID',
+        meta: expect.objectContaining({ reason: 'decorated-twice' }),
+      }),
+    )
+  })
+
+  it('a handler two prototypes of the controller hold, each decorated, is refused', async () => {
+    class Base {
+      route() {
+        return null
+      }
+    }
+    class Posts extends Base {
+      override route() {
+        return null
+      }
+    }
+    decorate(Base, 'route', IamAuthorize({ action: 'read', resource: 'post' }))
+    decorate(Posts, 'route', IamAuthorize({ action: 'delete', resource: 'post' }))
+    // Both stand at one function that carries none of either, as a decorator applied to both would leave it.
+    const shared = function route() {
+      return null
+    }
+    Object.defineProperty(Base.prototype, 'route', { configurable: true, value: shared, writable: true })
+    Object.defineProperty(Posts.prototype, 'route', { configurable: true, value: shared, writable: true })
+    const onError = vi.fn((_err: Error, _request: unknown) => true)
+    expect(await iamNestAccessGuard(makeEngine(), { onError })(ctxOf(Posts, shared))).toBe(false)
+    expect(onError).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    ['null', null],
+    ['a string', 'read'],
+    ['an array', [{ action: 'read' }]],
+    ['action as a number', { action: 1 }],
+    ['infer as a string', { infer: 'true' }],
+  ])('@IamAuthorize refuses %s as its metadata when the class is defined', (_label, meta) => {
+    let thrown: unknown
+    try {
+      IamAuthorize(meta as never)({}, 'route', { configurable: true, value: () => null, writable: true })
+    } catch (err) {
+      thrown = err
+    }
+    expect(thrown).toMatchObject({
+      code: 'IAM_SERVER_OPTION_INVALID',
+      meta: { fn: 'IamAuthorize', framework: 'nest', option: 'meta', reason: 'not-readable' },
+    })
+  })
+
+  it('a wrapper above @IamAuthorize that puts a requirement of its own on the handler is refused', async () => {
+    class Posts {
+      route() {
+        return null
+      }
+    }
+    const handler = decorate(
+      Posts,
+      'route',
+      timedWith({ action: 'read', resource: 'post' }),
+      IamAuthorize({ action: 'delete', resource: 'post' }),
+    )
+    const onError = vi.fn((_err: Error, _request: unknown) => true)
+    expect(await iamNestAccessGuard(makeEngine(), { onError })(ctxOf(Posts, handler))).toBe(false)
+    expect(String(onError.mock.calls[0]?.[0])).toContain('two requirements')
+  })
+
+  it.each([
+    ['read', true],
+    ['delete', false],
+  ])('control: a wrapper that copies the metadata keeps the one requirement: %s is %s', async (action, answer) => {
+    class Posts {
+      route() {
+        return null
+      }
+    }
+    const handler = decorate(Posts, 'route', timedCopying, IamAuthorize({ action, resource: 'post' }))
+    expect(await iamNestAccessGuard(makeEngine())(ctxOf(Posts, handler))).toBe(answer)
+  })
+})

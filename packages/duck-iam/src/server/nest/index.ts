@@ -219,10 +219,12 @@ export namespace IamNest {
  * SECURITY: no decorator allows, but a decorator with unreadable metadata must not, so the two are kept apart.
  */
 interface IHandlerMeta {
-  /** A `__accessMeta` property or reflect entry existed, whatever its shape. */
+  /** A `__accessMeta` property or reflect entry existed, or one was recorded, whatever its shape. */
   readonly present: boolean
   /** The metadata, when it is actually usable. */
   readonly meta: IamNest.IAuthorizeMeta | undefined
+  /** Why the guard refuses metadata that is present, when it is not that it cannot read it. */
+  readonly refusal?: string
 }
 
 /**
@@ -368,10 +370,13 @@ export function IamAuthorize<
     // top `@IamAuthorize` was checked and the other requirement was dropped without a word. The second is refused here,
     // when the class is defined, so the app does not start with it. It reads what the guard reads, so a wrapping
     // decorator between the two, which copies the Reflect entry onto a new function, does not hide the first.
+    // SECURITY: a decorator between the two that wraps the method and copies nothing leaves no trace on the new
+    // function, so the first is found where it was recorded, by the prototype and the method.
     const value: unknown = descriptor.value
     if (
-      (typeof value === 'function' || (typeof value === 'object' && value !== null)) &&
-      rawHandlerMeta(value) !== undefined
+      ((typeof value === 'function' || (typeof value === 'object' && value !== null)) &&
+        rawHandlerMeta(value) !== undefined) ||
+      isRecorded(target, propertyKey)
     ) {
       throwIamError('IAM_SERVER_OPTION_INVALID', {
         detail:
@@ -396,6 +401,19 @@ export function IamAuthorize<
         reason: 'unknown-option',
       })
     }
+    // SECURITY: metadata the guard cannot read denies every request to the handler. Refused here, so the app does not
+    // start with it, and nothing the guard would take for no decorator, such as `null`, is ever recorded.
+    if (!isAuthorizeMeta(meta)) {
+      throwIamError('IAM_SERVER_OPTION_INVALID', {
+        detail:
+          `@IamAuthorize on ${String(propertyKey)} takes an object with optional string action, resource and scope and ` +
+          `boolean infer, got ${meta === null ? 'null' : Array.isArray(meta) ? 'an array' : `a ${typeof meta}`}`,
+        fn: 'IamAuthorize',
+        framework: 'nest',
+        option: 'meta',
+        reason: 'not-readable',
+      })
+    }
     if (Reflect?.defineMetadata) {
       Reflect.defineMetadata(IAM_ACCESS_METADATA_KEY, meta, descriptor.value as object)
     }
@@ -414,19 +432,39 @@ export function IamAuthorize<
 const authorizedMethods = new WeakMap<object, [PropertyKey, unknown][]>()
 
 function recordAuthorized(target: unknown, key: PropertyKey, meta: unknown): void {
-  if (typeof target !== 'object' && typeof target !== 'function') return
-  if (target === null) return
+  if ((typeof target !== 'object' && typeof target !== 'function') || target === null) return
   const methods = authorizedMethods.get(target)
   if (methods === undefined) authorizedMethods.set(target, [[key, meta]])
   else methods.push([key, meta])
 }
 
-/** What {@link lostMetaOf} found for a handler, by the controller it serves. `null` is nothing. */
+/** Whether {@link IamAuthorize} was applied to `key` of `target` already. */
+function isRecorded(target: unknown, key: PropertyKey): boolean {
+  if ((typeof target !== 'object' && typeof target !== 'function') || target === null) return false
+  const methods = authorizedMethods.get(target)
+  if (methods === undefined) return false
+  for (let i = 0; i < methods.length; i++) {
+    if ((methods[i] as [PropertyKey, unknown])[0] === key) return true
+  }
+  return false
+}
+
+/** {@link lostMetaOf}'s answer for a handler no recorded method stands at. */
+const NOT_FOUND: unique symbol = Symbol('not found')
+
+/**
+ * {@link lostMetaOf}'s answer for a handler more than one recorded method stands at: no readable metadata, so the guard
+ * denies.
+ */
+const AMBIGUOUS: unique symbol = Symbol('ambiguous')
+
+/** What {@link lostMetaOf} found for a handler, by the controller it serves. */
 const lostMetas = new WeakMap<object, WeakMap<object, unknown>>()
 
 /**
- * The metadata {@link IamAuthorize} gave the method `handler` stands at, for a handler that carries none, or
- * `undefined`: `handler` is what a prototype of `controller` holds as its own at a key the decorator was applied to.
+ * The metadata {@link IamAuthorize} gave the method `handler` stands at, or `undefined` for none: `handler` is what a
+ * prototype of `controller` holds as its own at a key the decorator was applied to. A handler more than one such
+ * method stands at gets {@link AMBIGUOUS}, which the guard cannot read, so it denies.
  * SECURITY: a decorator listed above `@IamAuthorize` that wraps the method in a new function and copies none of its
  * metadata, as a hand-written timing or retry decorator does, left a handler the guard read as undecorated, so the
  * route ran unchecked. An override declared with no decorator of its own stands at its own prototype, and is not
@@ -445,26 +483,23 @@ function lostMetaOf(handler: object, controller: unknown): unknown {
   }
   if (!decorated) return undefined
   let byController = lostMetas.get(handler)
-  const known = byController?.get(controller)
-  if (known !== undefined) return known === null ? undefined : known
-  let found: unknown = null
-  search: for (let level: unknown = controller.prototype; isPrototype(level); level = Object.getPrototypeOf(level)) {
-    const methods = authorizedMethods.get(level)
-    if (methods === undefined) continue
-    for (const [key, meta] of methods) {
-      const own = Object.getOwnPropertyDescriptor(level, key)
-      if (own !== undefined && 'value' in own && own.value === handler) {
-        found = meta
-        break search
+  let found: unknown = byController?.get(controller)
+  if (found === undefined) {
+    found = NOT_FOUND
+    for (let level: unknown = controller.prototype; isPrototype(level); level = Object.getPrototypeOf(level)) {
+      for (const [key, meta] of authorizedMethods.get(level) ?? []) {
+        const own = Object.getOwnPropertyDescriptor(level, key)
+        if (own === undefined || !('value' in own) || own.value !== handler) continue
+        found = found === NOT_FOUND ? meta : AMBIGUOUS
       }
     }
+    if (byController === undefined) {
+      byController = new WeakMap()
+      lostMetas.set(handler, byController)
+    }
+    byController.set(controller, found)
   }
-  if (byController === undefined) {
-    byController = new WeakMap()
-    lostMetas.set(handler, byController)
-  }
-  byController.set(controller, found)
-  return found === null ? undefined : found
+  return found === NOT_FOUND ? undefined : found
 }
 
 /** Whether `level` is a prototype a controller's chain walk stops short of: an object below `Object.prototype`. */
@@ -486,10 +521,14 @@ function rawHandlerMeta(handler: object): unknown {
  * gets what {@link IamAuthorize} gave the method it stands at; see {@link lostMetaOf}.
  */
 function getHandlerMeta(handler: object, controller: unknown): IHandlerMeta {
-  let raw = rawHandlerMeta(handler)
+  const own = rawHandlerMeta(handler)
+  const recorded = lostMetaOf(handler, controller)
+  // SECURITY: a wrapper above `@IamAuthorize` that put a requirement of its own on the new function hid the recorded
+  // one. A wrapper that copies the metadata hands on the same object, and passes.
+  if (own !== undefined && recorded !== undefined && own !== recorded) return TWO_REQUIREMENTS_META
   // Only `undefined` (what an unset reflect key answers) means "no decorator"; `null`, `0`, `''` or an array means
-  // something was attached.
-  if (raw === undefined) raw = lostMetaOf(handler, controller)
+  // something was attached, so not `??`.
+  const raw = own !== undefined ? own : recorded
   if (raw === undefined) return NO_META
   return { meta: isAuthorizeMeta(raw) ? raw : undefined, present: true }
 }
@@ -521,8 +560,10 @@ const CLASS_META =
 
 /** What the guard reports for a handler whose two metadata entries disagree. */
 const TWO_REQUIREMENTS =
-  `[@gentleduck/iam:nest] the handler carries two requirements: @IamAuthorize, and ${IAM_ACCESS_METADATA_KEY} ` +
-  'metadata set over it, as @SetMetadata above it does. A handler takes one; denying.'
+  `[@gentleduck/iam:nest] the handler carries two requirements: its @IamAuthorize, and ${IAM_ACCESS_METADATA_KEY} ` +
+  'metadata a decorator above it set, as @SetMetadata does. A handler takes one; denying.'
+
+const TWO_REQUIREMENTS_META: IHandlerMeta = { meta: undefined, present: true, refusal: TWO_REQUIREMENTS }
 
 /**
  * Builds a NestJS `canActivate` that reads {@link IamAuthorize} metadata off the handler and runs `engine.can(...)`.
@@ -621,11 +662,12 @@ export function iamNestAccessGuard<
     const misplaced = misplacedMetaOf(handler, controller)
     if (misplaced !== undefined) return refuses(new Error(misplaced), request)
 
-    const { meta, present } = getHandlerMeta(handler, controller)
+    const handlerMeta = getHandlerMeta(handler, controller)
+    const { meta, present } = handlerMeta
 
     if (!present) return true // No @IamAuthorize decorator: allow.
     // SECURITY: decorated but unreadable is a check that cannot run, so it is refused, whatever `onError` answers.
-    if (meta === undefined) return refuses(new Error(UNREADABLE_META), request)
+    if (meta === undefined) return refuses(new Error(handlerMeta.refusal ?? UNREADABLE_META), request)
 
     let userId: unknown
     try {
