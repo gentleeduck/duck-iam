@@ -99,9 +99,9 @@ The scope always leads and the resource id always trails, whatever order you pas
 **The leading `@` is not decoration.** It is what makes the arity unambiguous. Without it, `('read', 'doc', '42')` and `('doc', '42', undefined, 'read')` both produce `read:doc:42`, so two different checks in one batch share a map entry and one answers for the other. A scoped key is the only one that may start with an unescaped `@`, which is why a leading `@` inside any other segment is escaped.
 
 <MermaidDiagram chart={`flowchart TD
-    A["iamBuildPermissionKey(action, resource, resourceId, scope)"] --> B{"scope !== undefined"}
-    B -- "no" --> C{"resourceId !== undefined"}
-    B -- "yes" --> D{"resourceId !== undefined"}
+    A["iamBuildPermissionKey(action, resource, resourceId, scope)"] --> B{"scope != null"}
+    B -- "no" --> C{"resourceId != null"}
+    B -- "yes" --> D{"resourceId != null"}
     C -- "no" --> E["action:resource"]
     C -- "yes" --> F["action:resource:resourceId"]
     D -- "no" --> G["@scope:action:resource"]
@@ -111,7 +111,7 @@ The scope always leads and the resource id always trails, whatever order you pas
     G --> I
     H --> I`} />
 
-Both branch tests in the diagram are `!== undefined`, not truthiness. That is load-bearing: an empty-string `scope` is a real, distinct segment, so `scope: ''` yields `@:manage:billing`, which never collides with the unscoped `manage:billing`. The same applies to an empty `resourceId`. If you find yourself passing `''` to mean "no scope", pass `undefined` instead.
+Both branch tests in the diagram are `!= null`, so `null` and `undefined` both mean no segment, and neither is a truthiness test. That is load-bearing: an empty-string `scope` is a real, distinct segment, so `scope: ''` yields `@:manage:billing`, which never collides with the unscoped `manage:billing`. The same applies to an empty `resourceId`. If you find yourself passing `''` to mean "no scope", pass `undefined` instead.
 
 ## Escaping
 
@@ -239,7 +239,7 @@ If you need staleness to be detectable, wrap the map in your own envelope on you
 ## Gotchas
 
 - **Do not mix scopes in one map** when the scoped and global answers differ. Two keys that only differ by a leading segment read as unrelated, and a component that forgets the scope silently gets the global answer instead.
-- **`resourceId` keys are dense.** Do not pre-generate every `(action, resource, id)` triple. Batch the ids the current view renders; `engine.permissions()` refuses batches over 1024 entries anyway.
+- **`resourceId` keys are dense.** Do not pre-generate every `(action, resource, id)` triple. Batch the ids the current view renders; `engine.permissions()` refuses batches over 1024 entries anyway, and a check whose action, resource, id or scope is longer than 1024 characters, with `IAM_VALIDATION_FAILED`. Up to 6.0.0 such a long check was taken, and one request could cost seconds of CPU.
 - **An empty string is not "no value".** `scope: ''` and `resourceId: ''` produce distinct keys, by design.
 - **The map is not a security boundary.** It is browser-readable and browser-editable. Every mutation must be re-checked on the server.
 - **Never introspect a key with `key.split(':')`.** The `@` marker and the escaping make that wrong on exactly the keys carrying a scope or an id. `iamAllowedActions` and `iamHasAnyOn` route through `iamParsePermissionKey`, which re-encodes the parsed tuple and compares it to the original, so anything outside the builder's image is rejected rather than guessed at.
