@@ -1171,9 +1171,11 @@ export class IamHttpAdapter<
         ? { ...own }
         : { 'Content-Type': 'application/json', ...own }
       // SECURITY: `redirect: 'manual'`, and the redirect refused below, keep requests on the validated base URL (SSRF).
-      // workerd refuses `redirect: 'error'`, so every request failed on Workers. `cache: 'no-store'` keeps a fetch
-      // cache, such as Next's Data Cache under `fetchCache = 'default-cache'`, from keeping the store's answers, which
-      // kept every revoke from the checks, past restarts.
+      // workerd refuses `redirect: 'error'`, so every request failed on Workers. `cache: 'no-store'` keeps the
+      // platform's own fetch cache, such as Next's Data Cache under `fetchCache = 'default-cache'`, from keeping the
+      // store's answers, which kept every revoke from the checks, past restarts.
+      // WARN: it reaches no cache between the adapter and the server. A proxy or CDN with a TTL rule ignores what the
+      // request asks; only the server answering `Cache-Control: no-store` keeps it from serving roles a revoke took.
       let res: Response
       try {
         const sent = this._fetch(`${this._baseUrl}${path}`, {
