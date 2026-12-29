@@ -236,8 +236,15 @@ Engine, builder, server middleware, and client code are unchanged. The construct
     <AccordionTrigger>When should I pick IamRedisAdapter over Prisma or Drizzle?</AccordionTrigger>
     <AccordionContent className="text-muted-foreground">
       When several app instances need the same authorization state with sub-millisecond latency. For tens of thousands
-      of policies, or for audit and history requirements, relational adapters scale better. Many deployments use both:
-      Redis as the engine adapter for hot reads, Postgres as the audited source of truth, synced by a background job.
+      of policies, or for audit and history requirements, relational adapters scale better. To have both, keep Postgres
+      as the engine adapter and add the <a href="/duck-iam/integrations/invalidators/redis">Redis invalidator</a>, so
+      every instance hears each write at once, as <a href="/duck-iam/integrations#how-the-pieces-sit-in-a-fleet">a
+      fleet</a> does. A background job that copies Postgres into Redis for the engine is harder than it looks. Each run
+      must also remove from Redis every grant, role, policy and attribute key Postgres no longer holds, since saves only
+      add and overwrite. It must read Drizzle grants through the adapter's own reads, which answer only the grants live
+      now, since Redis keeps no window. And it must clear the engines' caches when it is done, with
+      <code>engine.cache.invalidate()</code> on an engine wired to the invalidator. Even then a revoke or a ban waits
+      for the next run.
     </AccordionContent>
   </AccordionItem>
 
