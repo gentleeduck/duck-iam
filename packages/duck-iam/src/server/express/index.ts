@@ -1028,6 +1028,8 @@ export function iamGuard<
 
 /**
  * Builds an Express router for the duck-iam admin API, as a factory taking `Router` so express is never imported.
+ * It reads `req.body` as a body parser left it, so mount it behind one, such as `express.json()`: without it every
+ * write is answered 400, as a body that is not a JSON object.
  *
  * @template TAction - Constrains valid action strings.
  * @template TResource - Constrains valid resource strings.
@@ -1039,8 +1041,8 @@ export function iamGuard<
  * @throws Error when `opts.authorize` is not a function.
  * @example
  * ```ts
- * import { Router } from 'express'
- * app.use('/api/access-admin', iamAdminRouter(engine, {
+ * import express, { Router } from 'express'
+ * app.use('/api/access-admin', express.json(), iamAdminRouter(engine, {
  *   authorize: (req) => req.user?.role === 'admin',
  *   onAdminMutation: (e) => auditLog.write(e),
  * })(Router))
@@ -1050,7 +1052,7 @@ export function iamGuard<
  * ```ts
  * import rateLimit from 'express-rate-limit'
  * const adminLimiter = rateLimit({ windowMs: 60_000, max: 30 })
- * app.use('/api/access-admin', adminLimiter, iamAdminRouter(engine, { authorize })(Router))
+ * app.use('/api/access-admin', express.json(), adminLimiter, iamAdminRouter(engine, { authorize })(Router))
  * ```
  */
 export function iamAdminRouter<
