@@ -1985,10 +1985,28 @@ export class IamEngine<
    * @throws In production mode, when `subjectId` is not a non-empty string of at most 1024 chars, and when a check would
    * be denied because the request, or a stored policy or role, cannot be read.
    */
-  async explain<TSelf extends IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>>(
-    // An engine that may run in development, a NODE_ENV-driven one included, may ask; one typed production may not.
-    // At runtime, production mode throws. The receiver is generic so TMode stays out of it, as `out` requires.
+  // SECURITY: the first receiver names the class's own parameters. With the generic one alone, TypeScript let a helper
+  // that infers the unions from the engine and from a literal, `iamGuard(engine, 'delte', 'post')`, widen the union
+  // with the typo, so a misspelt deny compiled and never fired.
+  explain(
+    this: IamEngine<TAction, TResource, TRole, TScope, 'development'>,
+    subjectId: string,
+    action: TAction,
+    resource: IamRequest.IResource<TResource>,
+    environment?: IamRequest.IEnvironment,
+    scope?: TScope,
+  ): Promise<Explain.IResult>
+  // An engine that may run in development, a NODE_ENV-driven one included, may ask; one typed production may not.
+  // At runtime, production mode throws. The receiver is generic so TMode stays out of it, as `out` requires.
+  explain<TSelf extends IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>>(
     this: TSelf & (TSelf extends IamEngine<any, any, any, any, 'production'> ? never : unknown),
+    subjectId: string,
+    action: TAction,
+    resource: IamRequest.IResource<TResource>,
+    environment?: IamRequest.IEnvironment,
+    scope?: TScope,
+  ): Promise<Explain.IResult>
+  async explain(
     subjectId: string,
     action: TAction,
     resource: IamRequest.IResource<TResource>,

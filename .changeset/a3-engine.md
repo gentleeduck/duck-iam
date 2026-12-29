@@ -166,3 +166,10 @@ was for each hook call, so a batch whose `afterEvaluate`, `onDeny` or `onError` 
 waited it once per check and hook, and one request of 1,024 checks held its caller for hours. The batch now has one
 deadline, `hookTimeoutMs` after the first hook it waits on. Each hook is still called for each check, and once the
 deadline has passed it runs on without the batch waiting for it. A single check is unchanged.
+
+**A typo in a server helper's action, resource or scope fails to compile again on a typed engine.** This is a weakness
+that 6.0.0 has. `explain()`'s receiver let TypeScript widen the engine's unions with the literal a helper was given, so
+`iamGuard(engine, 'delte', 'post')`, a `checkIamAccess`, a Next middleware rule or a `generateIamPermissionMap` row with
+a typo compiled, and the misspelt guard never matched. `explain()` now has a second signature typed on the engine's own
+parameters, and those calls are refused as before 6.0.0. A production engine still has no `explain()`, and one whose
+mode follows NODE_ENV still has one.
