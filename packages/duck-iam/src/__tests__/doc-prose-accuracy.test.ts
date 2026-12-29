@@ -1112,7 +1112,9 @@ function sample(page: string, marker: string, names: string[], scope: Record<str
 // hours samples, there and on the targets and layered pages, denied the night and allowed the rest, so a check with no
 // `hour`, which is every check the server integrations make, was allowed at any time.
 describe('the layering samples grant nothing the roles do not, and refuse a check with no hour', () => {
-  // The quick start's access config and roles (guides/index.mdx, steps 2 and 3), which the cross-policy page names.
+  // The quick start's access config and roles (guides/index.mdx, steps 2 and 3), which the cross-policy page names, with
+  // the admin granting only the pairs it names. The quick start's admin now has grantAll('*'), which leaves no pair
+  // ungranted, so this copy keeps the older admin to test what a catch-all allow does on a pair no role grants.
   const access = createIam({
     actions: ['create', 'read', 'update', 'delete', 'manage'],
     resources: ['post', 'comment', 'user', 'team', 'billing'],

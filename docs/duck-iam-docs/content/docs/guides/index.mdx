@@ -88,15 +88,13 @@ export const admin = access
   .defineRole('admin')
   .desc('Full access')
   .inherits('moderator')
-  .grantCRUD('user')
-  .grant('manage', 'team')
-  .grant('manage', 'billing')
+  .grantAll('*')
   .build()
 
 export const allRoles = [viewer, editor, moderator, admin]
 ```
 
-`grantRead(...resources)` is shorthand for `grant('read', r)` per resource. `grantCRUD(resource)` expands to `create`, `read`, `update`, `delete`. `grantAll(resource)` grants `'*'` on that resource.
+`grantRead(...resources)` is shorthand for `grant('read', r)` per resource. `grantCRUD(resource)` expands to `create`, `read`, `update`, `delete`. `grantAll(resource)` grants `'*'` on that resource, and `grantAll('*')` every action on every resource, as `admin` has. That also keeps step 5's policy from granting anything by itself.
 
 `build()` runs the validator on the one role and throws `IAM_VALIDATION_FAILED` (`meta: { kind: 'role', issues: string[] }`) when it is malformed, the same coded error `PolicyBuilder.build()` throws. Mistakes that involve several roles need the whole list: `access.validateRoles(allRoles)` reports a parent that does not exist, an empty role, a cycle, and an inheritance chain deeper than 32. See [role definition](/duck-iam/core/roles/definition) and [inheritance](/duck-iam/core/roles/inheritance).
 
@@ -216,12 +214,12 @@ await engine.can(
 
 `when` is AND: both comparisons must hold (`whenAny` is OR). `env('hour', ...)` is shorthand for the dot-path `environment.hour`, read from the `environment` object, the fourth argument to `can()`. The engine knows no time zone, so `hour` is the number you pass: read it on the business's clock, as the [`beforeEvaluate` hook](/duck-iam/advanced/engine/hooks#beforeevaluate) does.
 
-There is no deny rule, and none is needed. A policy that covers a request and allows nothing denies it, so the policy refuses writes at night, and also a check that forgets to pass `hour`. Bob still needs a role that grants the write: the policy can only take away from it. Keep the rule to pairs your roles grant, as here. On a pair no role grants, an allow rule is [a grant to everyone](/duck-iam/core/policies/combining-algorithms#when-no-rule-matched).
+There is no deny rule, and none is needed. A policy that covers a request and allows nothing denies it, so the policy refuses writes at night, and also a check that forgets to pass `hour`. Bob still needs a role that grants the write, but only while some role grants that pair: the roles vote only on a pair some role grants. On a pair no role grants, an allow rule is [a grant to everyone](/duck-iam/core/policies/combining-algorithms#when-no-rule-matched), a subject with no roles included. Keep the rule to pairs your roles grant, as here. The `admin` role's `grantAll('*')` grants every pair, so the roles vote on all of them. Without it, taking the moderator's `delete` grants away, or deleting the role, would let everyone delete every comment in business hours. To take access away in an incident, save a deny policy rather than edit a role.
 
-The four intra-policy combining algorithms are `deny-overrides` (default), `allow-overrides`, `first-match`, and `highest-priority`. Across policies the engine's `policyCombine` setting applies - `'and'` by default, meaning every applicable policy must allow. See [combining algorithms](/duck-iam/core/policies/combining-algorithms) and [cross-policy combination](/duck-iam/core/cross-policy).
+The four intra-policy combining algorithms are `deny-overrides` (default), `allow-overrides`, `first-match`, and `highest-priority`. Across policies the engine's `policyCombine` setting applies - `'and'` by default, meaning every applicable policy must allow. A policy with no rule for the pair does not vote, the roles' own policy included. See [combining algorithms](/duck-iam/core/policies/combining-algorithms) and [cross-policy combination](/duck-iam/core/cross-policy).
 
 <Callout tone="warning" title="A policy target that no allow rule covers is an error">
-`.target({ actions, resources })` skips the policy when the request does not match. If a policy has allow rules and its target admits a pair that none of them covers, `build()` throws with `UNREACHABLE_TARGET`, because the policy can never allow that pair. Add a rule that allows it, or narrow the target. See [targets](/duck-iam/core/policies/targets).
+`.target({ actions, resources })` skips the policy when the request does not match. If a policy has allow rules and its target admits a pair that none of them covers, `build()` throws with `UNREACHABLE_TARGET`, because the policy can never allow that pair. Add a rule that allows it only if a role grants that pair, since on any other pair the allow is the only vote. Otherwise narrow the target. See [targets](/duck-iam/core/policies/targets).
 </Callout>
 
 ## Step 6: owner-only permissions
@@ -239,7 +237,7 @@ export const author = access
   .build()
 ```
 
-Pass the resource's attributes on the check so the condition has something to read:
+Pass the resource's attributes on the check so the condition has something to read. Step 5's policy covers updates too, so the checks also pass an hour inside business hours:
 
 ```ts
 await engine.admin.saveRole(author)
@@ -249,14 +247,14 @@ await engine.can('user-dana', 'update', {
   type: 'post',
   id: 'post-123',
   attributes: { ownerId: 'user-dana' },
-})
+}, { hour: 12 })
 // -> true
 
 await engine.can('user-dana', 'update', {
   type: 'post',
   id: 'post-123',
   attributes: { ownerId: 'user-alice' },
-})
+}, { hour: 12 })
 // -> false
 ```
 
@@ -289,6 +287,8 @@ Alice would get `true` in both, because the `admin` role from step 4 has no scop
 ## Step 8: guard a route
 
 Every framework wrapper is built on `engine.can()`. A guard for one route takes the engine, the action and the resource type, in that order.
+
+With step 5's policy saved, a write is refused unless the check carries `hour`. A guard passes only what it reads from the request, so set the hour in a [`beforeEvaluate` hook](/duck-iam/advanced/engine/hooks#beforeevaluate) on the engine, on the business's clock, for every check that passes none. Without it, the delete routes below and the edit and delete buttons of step 9 are refused for everyone.
 
 ### Express
 
