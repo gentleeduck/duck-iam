@@ -249,7 +249,7 @@ Five key shapes. `${p}` is `keyPrefix`.
       T["STRING prefix+attrs:alice"] --> T1["attributes JSON"]
     end`} />
 
-The global keys grow with the size of your policy and role set; the per-subject keys grow with your user count, two keys each. Nothing is ever expired by the adapter (no `EXPIRE` is issued on any key), so persistence is entirely your Redis configuration's problem. Turn on AOF or RDB snapshots if you do not want the store to vanish on restart.
+The global keys grow with the size of your policy and role set; the per-subject keys grow with your user count, two keys each. Nothing is ever expired by the adapter (no `EXPIRE` is issued on any key), so what the store keeps is up to your Redis configuration, and it has to keep every key and every write it acknowledged. A key Redis evicted reads as empty, with no error. An evicted `attrs:<id>` drops a `suspended` attribute, an evicted assignments set drops a ban role, and an evicted `policies` hash drops every deny, so a banned or suspended user is let in. Set `maxmemory-policy noeviction`. A `volatile-*` policy, which evicts only keys with a TTL, works too as long as nothing sets one on the store's keys; or give the store a Redis of its own. A shared cache Redis often runs `allkeys-lru`, and a managed one may default to an evicting policy: check `CONFIG GET maxmemory-policy`. Then turn on `appendonly yes`, with `appendfsync everysec`, which can lose the last second of writes on a crash, or `always`, which loses none. RDB snapshots alone lose every write since the last snapshot when the server crashes, a revoke or a ban included, so the grant it took away is back.
 
 `listPolicies` is an `HGETALL` on `${p}policies` and one on `${p}policy-order`, sent together, so the whole policy set crosses the wire on every cold read. That is fine at the scale the engine caps you at (`maxPolicies` / `maxRoles`, both default `10_000`) and is the reason to pair this adapter with the engine's in-process LRU rather than reading through to Redis on every check.
 
@@ -500,7 +500,7 @@ Hot reads never leave the process. After the TTL expires, or after an explicit i
 
 - **Multi-instance deploys** where every node must see the same policy set without a database round trip per check.
 - **Edge and serverless** runtimes: Upstash over REST through the wrapper above, or any HTTP-shaped client wrapped to match `IamRedis.ILike`.
-- **You already run Redis.** If you do not, a SQL adapter is fewer moving parts than a new stateful dependency.
+- **You already run Redis,** and can give the store one that does not evict keys and keeps an append-only file; see [Key layout](#key-layout). A shared cache Redis that runs `allkeys-lru` can evict a ban. If you do not run Redis, a SQL adapter is fewer moving parts than a new stateful dependency.
 
 Reach for something else when the store is large: everything here is resident in RAM, and a six-figure policy set with deep rule trees is a real memory cost that a relational adapter with indexes handles better, or when a single instance is enough, where `IamMemoryAdapter` is faster and free.
 
