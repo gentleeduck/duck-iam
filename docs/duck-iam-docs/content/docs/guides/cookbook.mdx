@@ -328,7 +328,7 @@ The target keeps the policy away from everybody else, so it needs no allow rule.
 
 To let a suspended subject still read, name every other action instead: `.on('create', 'update', 'delete', 'export', 'approve', 'manage')`. An action you add to the config later then stays open to them until you add it here. A condition such as `w.check('action', 'neq', 'read')` on the `'*'` rule does not do it: once the rule's shape matches, a failed condition falls to `defaultEffect`, so the read is denied as well. Up to 6.0.0 this recipe denied only `create`, `update` and `delete`, so a suspended admin could still `export`, `approve` and `manage`.
 
-`assignRole` and `revokeRole` drop the subject's cache entry themselves. The validator warns `EMPTY_ROLE` about `suspended`, which is right, and harmless here.
+`assignRole` and `revokeRole` clear every cached subject themselves, here and on the peers, since a store whose id column ignores case may apply the write to another spelling of the id. The validator warns `EMPTY_ROLE` about `suspended`, which is right, and harmless here.
 
 <Callout tone="warning" title="If you copied this recipe before 6.0.0, replace it">
 It read `status` from the attributes and allowed every other write on `'*'`. Where no role granted the pair, that let anyone write, people without any role included.
