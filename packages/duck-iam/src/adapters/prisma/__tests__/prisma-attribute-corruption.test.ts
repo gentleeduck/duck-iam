@@ -117,12 +117,40 @@ describe('IamPrismaAdapter attribute corruption defense', () => {
     expect(stored.tier).toBe('pro')
   })
 
-  describe('setSubjectAttributes recovery (admin lockout defense)', () => {
-    it('overwrites corrupt existing data without throwing, admin can recover', async () => {
-      const { adapter, attrs } = makePrismaWithAttrs('corrupt-string')
-      await adapter.setSubjectAttributes('user-1', { tier: 'pro' })
-      const stored = attrs.get('user-1')!.data as { tier: string }
-      expect(stored.tier).toBe('pro')
+  describe('setSubjectAttributes onto a corrupt bag', () => {
+    // SECURITY: merged onto `{}`, a write of any key dropped what the corrupt bag held, a hand-edited `suspended` among
+    // it, and the deny on it lapsed. The row is repaired by SQL, or by a write that names every key the read refuses.
+    it.each<[string, unknown]>([
+      ['a string', 'corrupt-string'],
+      ['an array', ['suspended']],
+    ])('refuses a write onto %s, keeps the row, and warns', async (_label, data) => {
+      const { adapter, attrs } = makePrismaWithAttrs(data)
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+      try {
+        expect(await rejectsWithAttributesCorrupt(adapter.setSubjectAttributes('user-1', { tier: 'pro' }))).toBe(true)
+        expect({ stored: attrs.get('user-1')?.data, warned: warn.mock.calls.length }).toEqual({
+          stored: data,
+          warned: 1,
+        })
+        expect(String(warn.mock.calls[0]?.[0])).toContain('are corrupt')
+      } finally {
+        warn.mockRestore()
+      }
+    })
+
+    // A nested value 6.0.0 stored makes the read refuse the whole bag, though its other keys read as they are.
+    it('keeps the readable keys of a bag the read refuses, once the write names every key it refuses', async () => {
+      const nested = { prefs: { theme: { dark: true } }, suspended: true }
+      const { adapter, attrs } = makePrismaWithAttrs(nested)
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+      try {
+        expect(await rejectsWithAttributesCorrupt(adapter.setSubjectAttributes('user-1', { tier: 'pro' }))).toBe(true)
+        expect(attrs.get('user-1')?.data).toEqual(nested)
+        await adapter.setSubjectAttributes('user-1', { prefs: null, tier: 'pro' })
+        expect(attrs.get('user-1')?.data).toEqual({ prefs: null, suspended: true, tier: 'pro' })
+      } finally {
+        warn.mockRestore()
+      }
     })
 
     it('merges into well-formed existing data normally', async () => {
@@ -130,18 +158,6 @@ describe('IamPrismaAdapter attribute corruption defense', () => {
       await adapter.setSubjectAttributes('user-1', { verified: true })
       const stored = attrs.get('user-1')!.data as Record<string, unknown>
       expect(stored).toEqual({ tier: 'pro', verified: true })
-    })
-
-    it('warns when it overwrites a corrupt bag', async () => {
-      const { adapter } = makePrismaWithAttrs('corrupt-string')
-      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-      try {
-        await adapter.setSubjectAttributes('user-1', { tier: 'pro' })
-        expect(warn).toHaveBeenCalledTimes(1)
-        expect(String(warn.mock.calls[0]?.[0])).toContain('are corrupt')
-      } finally {
-        warn.mockRestore()
-      }
     })
 
     it('a read that failed for any other reason refuses the write and leaves the bag untouched', async () => {

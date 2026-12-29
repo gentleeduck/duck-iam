@@ -3,7 +3,7 @@ import type { AccessControl, IamAdapter, IamPrimitives, IamRequest } from '../..
 import { parsePolicyRow, parseRoleRow, validatePolicy, validateRole } from '../../core/validate'
 import { iamAssertNoAssignOptions } from '../../shared/assign-options'
 import { iamAssertRoleExists, iamUnknownRoleError } from '../../shared/assignment-target'
-import { iamAssertAttributesParam, iamNarrowAttributes } from '../../shared/attributes'
+import { iamAssertAttributesParam, iamNarrowAttributes, iamRepairableAttributes } from '../../shared/attributes'
 import { iamIsExactId, iamIsSameStoredId, iamRefuseOtherSpelling } from '../../shared/exact-id'
 import {
   iamOmitNullishField,
@@ -857,7 +857,8 @@ export class IamPrismaAdapter<
   private async _readStoredAttributes(
     subjectId: string,
   ): Promise<
-    { readonly ok: true; readonly attrs: IamPrimitives.Attributes } | { readonly ok: false; readonly got: string }
+    | { readonly ok: true; readonly attrs: IamPrimitives.Attributes }
+    | { readonly ok: false; readonly got: string; readonly stored: unknown }
   > {
     const row = await this._prisma.accessSubjectAttr.findUnique({
       where: { subjectId },
@@ -868,12 +869,19 @@ export class IamPrismaAdapter<
     // `iamNarrowAttributes` builds a fresh object, so the Prisma-managed one is never shared.
     const attrs = iamNarrowAttributes(data)
     if (attrs === null) {
-      return { ok: false, got: data === null ? 'null' : Array.isArray(data) ? 'array' : typeof data }
+      return { ok: false, got: data === null ? 'null' : Array.isArray(data) ? 'array' : typeof data, stored: data }
     }
     return { ok: true, attrs }
   }
 
-  /** Shallow-merges `attrs` into the subject's stored bag (upsert); a corrupt stored bag is warned and replaced. */
+  /**
+   * Shallow-merges `attrs` into the subject's stored bag (upsert).
+   * SECURITY: a stored bag the read refuses as corrupt is warned, and the write refused with `IAM_ATTRIBUTES_CORRUPT`,
+   * unless `attrs` names every key the read refuses: merged onto `{}`, a write of any key dropped what the bag held, a
+   * `suspended` among it. Such a write keeps every key that reads. A bag that is no object is repaired by hand.
+   * WARN: the read, merge and upsert are three steps, so two writes at once can each drop the other's keys, a
+   * subject's first bag included. Run them in a Serializable transaction and retry, as the docs show.
+   */
   async setSubjectAttributes(
     subjectId: string,
     attrs: IamPrimitives.Attributes,
@@ -882,15 +890,24 @@ export class IamPrismaAdapter<
     // Refuse a non-object `attrs`, which would spread into per-character keys.
     iamAssertAttributesParam('prisma', subjectId, attrs)
     iamAssertAttributeNumbersKept('prisma', subjectId, attrs)
-    // Only a corrupt bag is overwritten; a failed read propagates instead of replacing the bag.
+    // A failed read propagates instead of replacing the bag.
     const stored = await this._readStoredAttributes(subjectId)
-    if (!stored.ok) {
+    let existing: IamPrimitives.Attributes
+    if (stored.ok) existing = stored.attrs
+    else {
+      const kept = iamRepairableAttributes(stored.stored, attrs)
       console.warn(
         `[@gentleduck/iam:prisma] existing attributes for "${subjectId}" are corrupt ` +
-          `(expected a JSON object of scalar values, got ${stored.got}); overwriting with the attributes in this call`,
+          `(expected a JSON object of scalar values, got ${stored.got}); ` +
+          (kept === null
+            ? 'the write is refused, so repair the row'
+            : 'the write names every key the read refuses, so the rest are kept'),
       )
+      if (kept === null) {
+        throwIamError('IAM_ATTRIBUTES_CORRUPT', { adapter: 'prisma', subjectId, reason: 'not-object' })
+      }
+      existing = kept
     }
-    const existing = stored.ok ? stored.attrs : {}
     const merged = { ...existing, ...attrs }
     // A stored number is written again here, and the query engine can keep it as another, so the merge is checked too.
     iamAssertAttributeNumbersKept('prisma', subjectId, merged)

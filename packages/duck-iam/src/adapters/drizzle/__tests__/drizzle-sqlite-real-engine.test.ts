@@ -4,7 +4,7 @@
 // WARN: `node:sqlite` loads without a flag on Node 22.13+; a CI pin to 22.5-22.12 needs `--experimental-sqlite`.
 import { DatabaseSync } from 'node:sqlite'
 import { and, eq, gt, inArray, isNull, or } from 'drizzle-orm'
-import { sqliteTable, text } from 'drizzle-orm/sqlite-core'
+import { sqliteTable, text, withReplicas } from 'drizzle-orm/sqlite-core'
 import { drizzle } from 'drizzle-orm/sqlite-proxy'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { IamEngine } from '../../../core/engine'
@@ -416,23 +416,111 @@ describe('drizzle setSubjectAttributes when the read fails, against a real SQLit
     expect(errors).toEqual([])
   })
 
-  it('a corrupt row is still overwritten, so the operator is not locked out, and it is reported', async () => {
+  // SECURITY: merged onto `{}`, a write of any key dropped what the corrupt bag held, a hand-edited `suspended` among
+  // it, and the deny on it lapsed. The row is repaired by SQL, or by a write that names every key the read refuses.
+  it.each([
+    ['text that does not parse', '{"suspended": true,'],
+    ['an array', '["not","a","bag"]'],
+  ])('refuses a write onto a bag holding %s, keeps the row, and reports it', async (_label, data) => {
     const { adapter, errors, raw } = seeded()
-    raw.prepare('insert into iam_subject_attrs (subject_id, data) values (?, ?)').run('u1', '{not-json')
+    raw.prepare('insert into iam_subject_attrs (subject_id, data) values (?, ?)').run('u1', data)
 
-    await adapter.setSubjectAttributes('u1', { tier: 'silver' })
-
-    expect(JSON.parse(String(storedData(raw)?.data))).toEqual({ tier: 'silver' })
-    expect(errors.length).toBeGreaterThan(0)
+    await expect(adapter.setSubjectAttributes('u1', { tier: 'silver' })).rejects.toMatchObject({
+      code: 'IAM_ATTRIBUTES_CORRUPT',
+    })
+    expect({ errors: errors.length > 0, stored: storedData(raw)?.data }).toEqual({ errors: true, stored: data })
   })
 
-  it('a row that parses but is not a flat bag is corruption too', async () => {
+  // A nested value 6.0.0 stored makes the read refuse the whole bag, though its other keys read as they are.
+  it('keeps the readable keys of a bag the read refuses, once the write names every key it refuses', async () => {
     const { adapter, raw } = seeded()
-    raw.prepare('insert into iam_subject_attrs (subject_id, data) values (?, ?)').run('u1', '["not","a","bag"]')
-    await expect(adapter.getSubjectAttributes('u1')).rejects.toMatchObject({ code: 'IAM_ATTRIBUTES_CORRUPT' })
+    const nested = JSON.stringify({ prefs: { theme: { dark: true } }, suspended: true })
+    raw.prepare('insert into iam_subject_attrs (subject_id, data) values (?, ?)').run('u1', nested)
 
-    await adapter.setSubjectAttributes('u1', { tier: 'silver' })
-    expect(JSON.parse(String(storedData(raw)?.data))).toEqual({ tier: 'silver' })
+    await expect(adapter.setSubjectAttributes('u1', { tier: 'silver' })).rejects.toMatchObject({
+      code: 'IAM_ATTRIBUTES_CORRUPT',
+    })
+    expect(storedData(raw)?.data).toBe(nested)
+    await adapter.setSubjectAttributes('u1', { prefs: null, tier: 'silver' })
+    expect(await adapter.getSubjectAttributes('u1')).toEqual({ prefs: null, suspended: true, tier: 'silver' })
+  })
+})
+
+describe('attribute bags SQLite holds as a BLOB, against a real SQLite engine', () => {
+  // SECURITY: node:sqlite hands a BLOB over as a Uint8Array, which was read as a bag of byte indices: the suspension and
+  // the per-grant deny missed with no report, and the next write saved those indices over the bag.
+  it('refuses a BLOB bag on read and on write, and keeps it', async () => {
+    const errors: Error[] = []
+    const { db, raw } = makeEngine([])
+    const adapter = adapterFor('sqlite', db, (err) => errors.push(err))
+    const blob = new TextEncoder().encode('{"suspended":true}')
+    raw.prepare('insert into iam_subject_attrs (subject_id, data) values (?, ?)').run('u1', blob)
+
+    await expect(adapter.getSubjectAttributes('u1')).rejects.toMatchObject({ code: 'IAM_ATTRIBUTES_CORRUPT' })
+    await expect(adapter.setSubjectAttributes('u1', { plan: 'pro' })).rejects.toMatchObject({
+      code: 'IAM_ATTRIBUTES_CORRUPT',
+    })
+    expect(raw.prepare('select typeof(data) as t from iam_subject_attrs').get()).toEqual({ t: 'blob' })
+  })
+
+  it("drops a grant's BLOB bag from the scoped role, and reports it", async () => {
+    const errors: Error[] = []
+    const { db, raw } = makeEngine([])
+    const adapter = adapterFor('sqlite', db, (err) => errors.push(err))
+    await adapter.saveRole(role('editor', 'Editor'))
+    raw
+      .prepare(
+        `insert into iam_assignments (id, subject_id, role_id, scope, attributes) values ('a1', 'u1', 'editor', 'org-1', ?)`,
+      )
+      .run(new TextEncoder().encode('{"risk":90}'))
+
+    expect(await adapter.getSubjectScopedRoles('u1')).toEqual([{ role: 'editor', scope: 'org-1' }])
+    expect(errors.length).toBe(1)
+  })
+})
+
+describe('attribute writes the store cannot keep as given, against a real SQLite engine', () => {
+  // node:sqlite reads `a\u0000b` back as `a`, so the bag of another subject was read and written.
+  it('refuses a subject id a SQLite driver hands back as another', async () => {
+    const { db, raw } = makeEngine([])
+    const adapter = adapterFor('sqlite', db)
+    await expect(adapter.setSubjectAttributes('u1\u0000x', { plan: 'pro' })).rejects.toMatchObject({
+      code: 'IAM_VALIDATION_FAILED',
+    })
+    expect(raw.prepare('select count(*) as n from iam_subject_attrs').get()).toEqual({ n: 0 })
+  })
+})
+
+describe('drizzle on withReplicas, against two real SQLite engines', () => {
+  // The replica never catches up here, as one behind by any lag.
+  const replicated = () => {
+    const primary = makeEngine([])
+    const replica = makeEngine([])
+    const db = withReplicas(primary.db as never, [replica.db as never])
+    return { adapter: adapterFor('sqlite', db), primary }
+  }
+
+  // SECURITY: the write merged onto the replica's bag, which lacked the suspension the call before had written.
+  it('merges an attribute write onto the bag the primary holds', async () => {
+    const { adapter, primary } = replicated()
+    await adapter.setSubjectAttributes('u1', { suspended: true })
+    await adapter.setSubjectAttributes('u1', { plan: 'pro' })
+
+    const row = primary.raw.prepare('select data from iam_subject_attrs').get()
+    expect(JSON.parse(String(row?.data))).toEqual({ plan: 'pro', suspended: true })
+  })
+
+  // SECURITY: a grant cut short during the lag read the replica's "no grant", the insert skipped the one the primary
+  // held, and the grant stayed permanent with no error.
+  it('reads the held grant on the primary, so a grant cut short is refused', async () => {
+    const { adapter, primary } = replicated()
+    await adapter.saveRole(role('editor', 'Editor'))
+    await adapter.assignRole('u1', 'editor')
+
+    await expect(
+      adapter.assignRole('u1', 'editor', undefined, { expiresAt: new Date(Date.now() + HOUR) }),
+    ).rejects.toMatchObject({ code: 'IAM_ASSIGN_GRANT_HELD' })
+    expect(primary.raw.prepare('select expires_at from iam_assignments').all()).toEqual([{ expires_at: null }])
   })
 })
 

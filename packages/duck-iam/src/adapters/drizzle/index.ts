@@ -10,7 +10,7 @@ import type { AccessControl, IamAdapter, IamPrimitives, IamRequest } from '../..
 import { parsePolicyRow, parseRoleRow, validatePolicy, validateRole } from '../../core/validate'
 import { iamAssertValidAssignWindow } from '../../shared/assign-options'
 import { iamAssertRoleExists, iamIsForeignKeyViolation, iamUnknownRoleError } from '../../shared/assignment-target'
-import { iamAssertAttributesParam, iamNarrowAttributes } from '../../shared/attributes'
+import { iamAssertAttributesParam, iamNarrowAttributes, iamRepairableAttributes } from '../../shared/attributes'
 import { iamIsExactId, iamIsSameStoredId, iamRefuseOtherSpelling } from '../../shared/exact-id'
 import { type IamRowReportKind, iamRowErrorReporter } from '../../shared/row-error-reporter'
 import {
@@ -50,7 +50,13 @@ export namespace IamDrizzle {
      * `'mysql'` the adapter also compares the ids of the rows it reads, since MySQL's default collations fold case.
      */
     dialect?: TType
-    /** Drizzle database, or a transaction handle with the same builders. */
+    /**
+     * Drizzle database, or a transaction handle with the same builders.
+     * SECURITY: on drizzle's `withReplicas` every write, and each read it depends on, goes to `$primary`, so a write
+     * never merges onto or skips a row the replica has yet to see. Checks read the replica, as drizzle routes them,
+     * and the engine caches that answer for `cacheTTL`: a revoke still allows until the replica has it and the cache
+     * entry ends. Give the adapter the primary where that lag is not acceptable.
+     */
     db: TDb
     /** The four tables the adapter reads and writes. */
     tables: {
@@ -76,6 +82,9 @@ export namespace IamDrizzle {
     /**
      * JSON encoding: `'native'` (default) writes objects for Postgres `jsonb` / MySQL `json`; `'string'` stringifies
      * for SQLite or text columns. Reads accept both, so switching is migration-safe.
+     * On Postgres in `'native'` mode a `jsonb` or `json` column is written as its JSON text cast to the column's type, so
+     * every driver stores an object: drizzle's bun-sql driver stored a jsonb string, which a GIN containment search
+     * does not find. A subject's bag on a `jsonb` column is merged in the upsert itself.
      */
     json?: 'native' | 'string'
     /**
@@ -726,6 +735,8 @@ export class IamDrizzleAdapter<
    * PERF: two statements a kind, for every `IDS_PER_FOLD` ids, at an import only.
    */
   async idsKeptAsOne(kind: 'policy' | 'role', ids: readonly string[]): Promise<IamAdapter.IIdsKeptAsOne | undefined> {
+    const writer = this._writer()
+    if (writer !== this) return await writer.idsKeptAsOne(kind, ids)
     if (ids.length === 0) return undefined
     if (!this._exactIds)
       return await this._idsKeptAsOneByColumn(kind === 'policy' ? this._t.policies : this._t.roles, ids)
@@ -1229,9 +1240,11 @@ export class IamDrizzleAdapter<
     p: AccessControl.IPolicy<TAction, TResource, TRole>,
     opts?: IamAdapter.IActorOptions,
   ): Promise<void> {
+    const writer = this._writer()
+    if (writer !== this) return await writer.savePolicy(p, opts)
     const row = iamSavablePolicyCopy('drizzle', p)
     this.assertWritableRow('policy', row, opts)
-    const data = serializePolicy(row, this._json)
+    const data = serializePolicy(row, (name, value) => this._encodeJson(Reflect.get(this._t.policies, name), value))
     const who = provenance(opts?.actor)
     if (!this._charsetOk) await this._assertCharset()
     await this._upsert(this._t.policies, 'id', row.id, { ...data, ...who.insert }, { ...data, ...who.update })
@@ -1244,6 +1257,8 @@ export class IamDrizzleAdapter<
    * {@link IamDrizzleAdapter._selectExact}.
    */
   async deletePolicy(id: string): Promise<void> {
+    const writer = this._writer()
+    if (writer !== this) return await writer.deletePolicy(id)
     if (!this._charsetOk) await this._assertCharset()
     await this._selectExact(this._t.policies, 'id', id, 'refuse')
     const policy = await this._asListed(this._t.policies, 'id', id)
@@ -1334,9 +1349,11 @@ export class IamDrizzleAdapter<
     r: AccessControl.IRole<TAction, TResource, TRole, TScope>,
     opts?: IamAdapter.IActorOptions,
   ): Promise<void> {
+    const writer = this._writer()
+    if (writer !== this) return await writer.saveRole(r, opts)
     const row = iamSavableRoleCopy('drizzle', r)
     this.assertWritableRow('role', row, opts)
-    const data = serializeRole(row, this._json)
+    const data = serializeRole(row, (name, value) => this._encodeJson(Reflect.get(this._t.roles, name), value))
     const who = provenance(opts?.actor)
     if (!this._charsetOk) await this._assertCharset()
     await this._upsert(this._t.roles, 'id', row.id, { ...data, ...who.insert }, { ...data, ...who.update })
@@ -1355,6 +1372,8 @@ export class IamDrizzleAdapter<
    * that name it.
    */
   async deleteRole(id: string): Promise<void> {
+    const writer = this._writer()
+    if (writer !== this) return await writer.deleteRole(id)
     if (!this._charsetOk) await this._assertCharset()
     await this._selectExact(this._t.roles, 'id', id, 'refuse')
     const role = await this._asListed(this._t.roles, 'id', id)
@@ -1480,7 +1499,7 @@ export class IamDrizzleAdapter<
       }
       await this._db
         .update(roles)
-        .set({ inherits: encodeJson(stripped.inherits ?? [], this._json) })
+        .set({ inherits: this._encodeJson(roles.inherits, stripped.inherits ?? []) })
         .where(this._and(this._eq(roles.id, row.id), this._inheritsTextIs(text)))
       compared = text
       current = (await this._readRolesForRewrite(row.id))[0]
@@ -1635,6 +1654,8 @@ export class IamDrizzleAdapter<
    * is deleted first.
    */
   async assignRole(subjectId: string, roleId: TRole, scope?: TScope, opts?: IamAdapter.IAssignOptions): Promise<void> {
+    const writer = this._writer()
+    if (writer !== this) return await writer.assignRole(subjectId, roleId, scope, opts)
     iamAssertAssignableScope('drizzle', scope)
     iamAssertValidAssignWindow('drizzle', opts)
     this._assertGrantFits(subjectId, roleId, scope, opts)
@@ -1659,7 +1680,7 @@ export class IamDrizzleAdapter<
         scope: scope ?? null,
         startsAt: opts?.startsAt ?? null,
         expiresAt: opts?.expiresAt ?? null,
-        attributes: opts?.attributes ? encodeJson(opts.attributes, this._json) : null,
+        attributes: opts?.attributes ? this._encodeJson(this._t.assignments.attributes, opts.attributes) : null,
         // Spread rather than written as null, so a table without the column is untouched unless an actor is named.
         ...(opts?.actor !== undefined && { createdBy: opts.actor }),
       })
@@ -1762,6 +1783,8 @@ export class IamDrizzleAdapter<
 
   /** Removes the subject's assignment of `roleId`; with no `scope`, removes it in every scope. */
   async revokeRole(subjectId: string, roleId: TRole, scope?: TScope): Promise<void> {
+    const writer = this._writer()
+    if (writer !== this) return await writer.revokeRole(subjectId, roleId, scope)
     iamAssertAssignableScope('drizzle', scope, 'lookup')
     if (!this._charsetOk) await this._assertCharset()
     await this._db.delete(this._t.assignments).where(await this._grantAsListed(subjectId, roleId, scope))
@@ -1807,6 +1830,8 @@ export class IamDrizzleAdapter<
    * @returns Indices of rows this call inserted (read via `RETURNING`), or `null` on MySQL.
    */
   async assignRoleMany(rows: readonly IamAdapter.IAssignRow<TRole, TScope>[]): Promise<readonly number[] | null> {
+    const writer = this._writer()
+    if (writer !== this) return await writer.assignRoleMany(rows)
     for (const r of rows) {
       iamAssertAssignableScope('drizzle', r.scope)
       iamAssertValidAssignWindow('drizzle', r.opts)
@@ -1858,7 +1883,7 @@ export class IamDrizzleAdapter<
       scope: r.scope ?? null,
       startsAt: r.opts?.startsAt ?? null,
       expiresAt: r.opts?.expiresAt ?? null,
-      attributes: r.opts?.attributes ? encodeJson(r.opts.attributes, this._json) : null,
+      attributes: r.opts?.attributes ? this._encodeJson(this._t.assignments.attributes, r.opts.attributes) : null,
       ...(anyActor && { createdBy: r.opts?.actor ?? null }),
     }))
     // SECURITY: one statement over SQLite's 32,766 bound parameters, or the 65,535 of Postgres and MySQL, failed with
@@ -1961,6 +1986,8 @@ export class IamDrizzleAdapter<
    * @returns Indices of rows that removed a grant (read via `RETURNING`), or `null` on MySQL.
    */
   async revokeRoleMany(rows: readonly IamAdapter.ITripleRow<TRole, TScope>[]): Promise<readonly number[] | null> {
+    const writer = this._writer()
+    if (writer !== this) return await writer.revokeRoleMany(rows)
     for (const r of rows) iamAssertAssignableScope('drizzle', r.scope, 'lookup')
     if (rows.length === 0) return []
     if (!this._charsetOk) await this._assertCharset()
@@ -2056,6 +2083,8 @@ export class IamDrizzleAdapter<
     toScope: TScope | undefined,
     actor?: string,
   ): Promise<boolean> {
+    const writer = this._writer()
+    if (writer !== this) return await writer.updateAssignmentScope(subjectId, roleId, fromScope, toScope, actor)
     iamAssertAssignableScope('drizzle', fromScope, 'lookup')
     iamAssertAssignableScope('drizzle', toScope)
     assertWellFormedId('toScope', toScope)
@@ -2251,11 +2280,7 @@ export class IamDrizzleAdapter<
   }
 
   /** Reads and narrows the stored bag: a failed query rejects, a corrupt row resolves `{ ok: false }`. */
-  private async _readStoredAttributes(
-    subjectId: string,
-  ): Promise<
-    { readonly ok: true; readonly attrs: IamPrimitives.Attributes } | { readonly ok: false; readonly error: Error }
-  > {
+  private async _readStoredAttributes(subjectId: string): Promise<IStoredBag> {
     // A bag stored only under another spelling throws, so a check fails closed. The write refuses it on its own read.
     // WARN: so until the migration runs, a bag of another spelling denies this subject every check, RBAC-only ones too,
     // and its own writes, and another user can store one. Reading none instead could skip a deny.
@@ -2286,10 +2311,7 @@ export class IamDrizzleAdapter<
     return this._narrowStoredAttributes(data ?? null, subjectId)
   }
 
-  private _narrowStoredAttributes(
-    value: unknown,
-    subjectId: string,
-  ): { readonly ok: true; readonly attrs: IamPrimitives.Attributes } | { readonly ok: false; readonly error: Error } {
+  private _narrowStoredAttributes(value: unknown, subjectId: string): IStoredBag {
     const attrs = iamNarrowAttributes(value)
     if (attrs === null) {
       const got = value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value
@@ -2298,34 +2320,68 @@ export class IamDrizzleAdapter<
         subjectId,
       )
       return {
-        ok: false,
         error: fail('IAM_ATTRIBUTES_CORRUPT', { adapter: 'drizzle', subjectId, reason: 'not-object' }),
+        ok: false,
+        stored: value,
       }
     }
     return { ok: true, attrs }
   }
 
-  /** Shallow-merges `attrs` into the subject's stored bag (upsert); a corrupt stored bag is reported and replaced. */
+  /**
+   * Shallow-merges `attrs` into the subject's stored bag (upsert).
+   * SECURITY: a stored bag the read refuses as corrupt is reported, and the write refused with its
+   * `IAM_ATTRIBUTES_CORRUPT`, unless `attrs` names every key the read refuses: merged onto `{}`, a write of any key
+   * dropped what the bag held, a `suspended` among it. Such a write keeps every key that reads. A bag that does not
+   * parse, or is no object, is repaired by hand.
+   * SECURITY: on drizzle's `withReplicas` the read goes to `$primary`, as every read a write depends on does: merged
+   * onto the replica's bag, a write dropped the suspension the call before had written.
+   * SECURITY: on Postgres with a `jsonb` column and `json: 'native'`, the merge runs in the upsert itself, `data || the
+   * new keys`, so a write racing this one, a subject's first bag included, keeps its keys.
+   */
   async setSubjectAttributes(
     subjectId: string,
     attrs: IamPrimitives.Attributes,
     opts?: IamAdapter.IActorOptions,
   ): Promise<void> {
+    const writer = this._writer()
+    if (writer !== this) return await writer.setSubjectAttributes(subjectId, attrs, opts)
     // Refuse a non-object `attrs`, which would spread into per-character keys.
     iamAssertAttributesParam('drizzle', subjectId, attrs)
+    assertWellFormedId('subjectId', subjectId)
     if (this._keepsMysqlJson(this._t.attrs.data)) iamAssertAttributeNumbersKept('drizzle', subjectId, attrs)
     this._assertFits(this._t.attrs.subjectId, 'subjectId', subjectId)
     this._assertActorFits(this._t.attrs, opts?.actor)
-    // Only a corrupt bag is overwritten; a failed read propagates instead of replacing the bag.
+    // A failed read propagates instead of replacing the bag.
     if (!this._charsetOk) await this._assertCharset()
     const stored = await this._readStoredAttributes(subjectId)
-    if (!stored.ok) this._reportPolicyError(stored.error, subjectId)
-    const existing = stored.ok ? stored.attrs : {}
+    let existing: IamPrimitives.Attributes
+    if (stored.ok) existing = stored.attrs
+    else {
+      this._reportPolicyError(stored.error, subjectId)
+      const kept = iamRepairableAttributes(stored.stored, attrs)
+      if (kept === null) throw stored.error
+      existing = kept
+    }
     const mergedObj = { ...existing, ...attrs }
     // A stored number MySQL keeps as another is written again here, so the merged bag is checked too.
     if (this._keepsMysqlJson(this._t.attrs.data)) iamAssertAttributeNumbersKept('drizzle', subjectId, mergedObj)
-    const merged = this._json === 'string' ? JSON.stringify(mergedObj) : mergedObj
     const who = provenance(opts?.actor)
+    const column = this._t.attrs.data
+    if (stored.ok && this._dialect === 'pg' && this._json === 'native' && isJsonbColumn(column)) {
+      // A bag kept as a jsonb string, as bun-sql stores one, is read as the object it holds.
+      const held = sql`(case jsonb_typeof(${column}) when 'string' then (${column} #>> '{}')::jsonb else ${column} end)`
+      const patch = this._encodeJson(column, attrs)
+      await this._db
+        .insert(this._t.attrs)
+        .values({ subjectId, data: patch, ...who.insert })
+        .onConflictDoUpdate({
+          set: { data: sql`${held} || excluded.${sql.identifier(column.name)}`, ...who.update },
+          target: this._t.attrs.subjectId,
+        })
+      return
+    }
+    const merged = this._encodeJson(column, mergedObj)
     await this._upsert(
       this._t.attrs,
       'subjectId',
@@ -2334,36 +2390,72 @@ export class IamDrizzleAdapter<
       { data: merged, ...who.update },
     )
   }
+
+  /**
+   * `value` as a JSON column of this adapter takes it: text in `json: 'string'` mode; on Postgres, for a `jsonb` or
+   * `json` column, the JSON text cast to the column's type; else the value, for drizzle to encode.
+   * SECURITY: bun-sql stored every value drizzle handed it for a `jsonb` column as a jsonb string, which a GIN
+   * containment search, and the `||` merge of a bag, take as no object.
+   */
+  private _encodeJson(column: unknown, value: unknown): unknown {
+    if (this._json === 'string') return JSON.stringify(value)
+    if (this._dialect !== 'pg') return value
+    if (isJsonbColumn(column)) return sql`${JSON.stringify(value)}::jsonb`
+    if (isJsonColumn(column)) return sql`${JSON.stringify(value)}::json`
+    return value
+  }
+
+  /** This adapter on `$primary`, the db drizzle's `withReplicas` writes to, if `db` has one; else this adapter. */
+  private _writer(): IamDrizzleAdapter<TAction, TResource, TRole, TScope, TDb, TType> {
+    if (this._onPrimary !== undefined) return this._onPrimary
+    const primary: unknown = Reflect.get(this._db, '$primary')
+    this._onPrimary =
+      primary === undefined || primary === null || primary === this._db ? this : this.withClient(primary)
+    return this._onPrimary
+  }
+
+  /** See {@link IamDrizzleAdapter._writer}. */
+  private _onPrimary: IamDrizzleAdapter<TAction, TResource, TRole, TScope, TDb, TType> | undefined
 }
 
-/** Encodes JSON for storage: stringified in `'string'` mode, untouched in `'native'` mode (`jsonb`/`json`). */
-function encodeJson(value: unknown, mode: 'native' | 'string'): unknown {
-  return mode === 'string' ? JSON.stringify(value) : value
+/** A stored attribute bag as read: the bag, or the error a check throws for it and, when it parsed, what it holds. */
+type IStoredBag =
+  | { readonly ok: true; readonly attrs: IamPrimitives.Attributes }
+  | { readonly ok: false; readonly error: Error; readonly stored?: unknown }
+
+/** Whether a Drizzle column is a `jsonb` one. */
+function isJsonbColumn(column: unknown): boolean {
+  if (typeof column !== 'object' || column === null) return false
+  const getSQLType: unknown = Reflect.get(column, 'getSQLType')
+  return typeof getSQLType === 'function' && /^jsonb$/i.test(String(Reflect.apply(getSQLType, column, [])))
 }
 
-/** Converts a Policy object into a flat record for storage under the given JSON mode. */
-function serializePolicy(p: AccessControl.IPolicy, json: 'native' | 'string'): Record<string, unknown> {
+/** Encodes a value for the JSON column of the table named `column`, as {@link IamDrizzleAdapter._encodeJson} does. */
+type JsonEncoder = (column: string, value: unknown) => unknown
+
+/** Converts a Policy object into a flat record for storage, its JSON columns through `json`. */
+function serializePolicy(p: AccessControl.IPolicy, json: JsonEncoder): Record<string, unknown> {
   return {
     id: p.id,
     name: p.name,
     description: p.description ?? null,
     version: p.version ?? 1,
     algorithm: p.algorithm,
-    rules: encodeJson(p.rules, json),
-    targets: p.targets ? encodeJson(p.targets, json) : null,
+    rules: json('rules', p.rules),
+    targets: p.targets ? json('targets', p.targets) : null,
   }
 }
 
-/** Converts a Role object into a flat record for storage under the given JSON mode. */
-function serializeRole(r: AccessControl.IRole, json: 'native' | 'string'): Record<string, unknown> {
+/** Converts a Role object into a flat record for storage, its JSON columns through `json`. */
+function serializeRole(r: AccessControl.IRole, json: JsonEncoder): Record<string, unknown> {
   return {
     id: r.id,
     name: r.name,
     description: r.description ?? null,
-    permissions: encodeJson(r.permissions, json),
-    inherits: encodeJson(r.inherits ?? [], json),
+    permissions: json('permissions', r.permissions),
+    inherits: json('inherits', r.inherits ?? []),
     scope: r.scope ?? null,
-    metadata: r.metadata ? encodeJson(r.metadata, json) : null,
+    metadata: r.metadata ? json('metadata', r.metadata) : null,
   }
 }
 

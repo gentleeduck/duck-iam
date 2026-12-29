@@ -1,5 +1,8 @@
+import { and, eq, isNull, or } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/pg-proxy'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { type IamDrizzle, IamDrizzleAdapter } from '../index'
+import { iamAssignments, iamPolicies, iamRoles, iamSubjectAttrs } from '../pg'
 
 type TestConfig = IamDrizzle.IConfig<IamDrizzle.AnyDrizzleDb, 'pg'>
 
@@ -167,5 +170,75 @@ describe('IamDrizzleAdapter native JSONB shape validation', () => {
       const msg = (err as Error).message
       expect(msg).not.toContain(secret)
     }
+  })
+})
+
+describe('JSON columns on Postgres with the shipped jsonb tables, through the driver', () => {
+  /** A Postgres stand-in: logs each statement, finds one role, no grant and no bag, and echoes what a write returns. */
+  const postgres = () => {
+    const statements: { params: unknown[]; query: string }[] = []
+    const stored: Record<string, unknown> = {
+      id: 'editor',
+      inherits: [],
+      name: 'Editor',
+      permissions: [{ action: 'read', resource: 'post' }],
+      role_id: 'editor',
+      scope: 'org-1',
+      subject_id: 'u1',
+    }
+    const columnsOf = (list: string) => list.split(', ').map((c) => c.replace(/^.*"(\w+)"$/, '$1'))
+    const db = drizzle(async (query, params) => {
+      statements.push({ params, query })
+      const select = /^select (.*?) from "(\w+)"/.exec(query)
+      if (select) return { rows: select[2] === 'iam_roles' ? [columnsOf(select[1] ?? '').map((c) => stored[c])] : [] }
+      const returning = / returning (.*)$/.exec(query)?.[1]
+      return { rows: returning === undefined ? [] : [columnsOf(returning).map((c) => stored[c] ?? null)] }
+    })
+    const adapter = new IamDrizzleAdapter({
+      db,
+      dialect: 'pg',
+      ops: { and, eq, isNull, or },
+      tables: { assignments: iamAssignments, attrs: iamSubjectAttrs, policies: iamPolicies, roles: iamRoles },
+    })
+    return { adapter, statements }
+  }
+
+  // SECURITY: drizzle's bun-sql driver stored each object handed to a jsonb column as a jsonb string, which a GIN
+  // containment search over the rows, and the `||` merge of a bag, take as no object.
+  it('writes every JSON value as its JSON text cast to jsonb', async () => {
+    const pg = postgres()
+    await pg.adapter.savePolicy({
+      algorithm: 'deny-overrides',
+      id: 'p1',
+      name: 'P1',
+      rules: [],
+      targets: { actions: ['read'] },
+    })
+    await pg.adapter.saveRole({ id: 'editor', inherits: [], metadata: { tier: 1 }, name: 'Editor', permissions: [] })
+    await pg.adapter.assignRole('u1', 'editor', 'org-1', { attributes: { risk: 1 } })
+    await pg.adapter.setSubjectAttributes('u1', { suspended: true })
+
+    // The policy and the role bind each column twice, in the insert and in its `on conflict` update.
+    const written = pg.statements.filter(({ query }) => /^insert/.test(query))
+    const cast = written.map(({ params, query }) =>
+      [...query.matchAll(/\$(\d+)::jsonb/g)].map((m) => params[Number(m[1]) - 1]),
+    )
+    expect(cast.map((values) => values.length)).toEqual([4, 6, 1, 1])
+    expect(new Set(cast.flat())).toEqual(
+      new Set(['[]', '{"actions":["read"]}', '{"tier":1}', '{"risk":1}', '{"suspended":true}']),
+    )
+  })
+
+  // SECURITY: the read, merge and upsert lost a suspension written at the same moment as a subject's first bag: both
+  // read no row, and the later upsert wrote its own keys over the other's. No lock reaches a row not yet there.
+  it('merges an attribute write in the upsert itself, so a write racing it keeps its keys', async () => {
+    const pg = postgres()
+    await pg.adapter.setSubjectAttributes('u1', { suspended: true })
+
+    const write = pg.statements.find(({ query }) => /^insert/.test(query))
+    expect(write?.query).toMatch(
+      / on conflict \("subject_id"\) do update set "data" = \(case jsonb_typeof\("iam_subject_attrs"\."data"\) when 'string' then \("iam_subject_attrs"\."data" #>> '\{\}'\)::jsonb else "iam_subject_attrs"\."data" end\) \|\| excluded\."data"/,
+    )
+    expect(write?.params).toContain('{"suspended":true}')
   })
 })

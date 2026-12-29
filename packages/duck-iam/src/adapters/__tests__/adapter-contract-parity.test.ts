@@ -74,6 +74,27 @@ describe('setSubjectAttributes rejects a non-object payload', () => {
   it('control: a plain object passes', () => {
     expect(() => iamAssertAttributesParam('prisma', 'u1', { tier: 'gold' })).not.toThrow()
   })
+
+  // SECURITY: Postgres refuses U+0000 in text and in jsonb, and MySQL half of a surrogate pair, with raw driver text,
+  // so the whole write failed, a suspension sent in the same call with it; node:sqlite cut the text at U+0000.
+  it.each([
+    ['U+0000 in a value', { note: 'a\u0000b', suspended: true }, 'note'],
+    ['half a surrogate pair in a value', { note: 'a\uD800', suspended: true }, 'note'],
+    ['U+0000 in a key', { 'a\u0000b': 1, suspended: true }, 'a\u0000b'],
+    ['half a surrogate pair in a list', { suspended: true, tags: ['ok', '\uDC00'] }, 'tags'],
+    ['U+0000 in a key of a record', { prefs: { 'x\u0000': 1 }, suspended: true }, 'prefs'],
+    ['U+0000 in a value of a record', { prefs: { theme: 'x\u0000' }, suspended: true }, 'prefs'],
+  ])('refuses %s on every adapter, naming the key', (_label, attrs, key) => {
+    for (const adapter of ['prisma', 'drizzle', 'memory', 'file', 'redis', 'http']) {
+      let meta: unknown
+      try {
+        iamAssertAttributesParam(adapter, 'u1', attrs)
+      } catch (err) {
+        meta = (err as { meta?: unknown }).meta
+      }
+      expect(meta).toEqual({ adapter, key, reason: 'not-storable', subjectId: 'u1' })
+    }
+  })
 })
 
 // An empty-string scope is refused at the shared boundary, so every backend gives the same answer.

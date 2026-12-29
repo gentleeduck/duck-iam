@@ -935,10 +935,13 @@ describe('IamDrizzleAdapter', () => {
       await expect(adapter.getSubjectAttributes('corrupt')).rejects.toMatchObject({ code: 'IAM_ATTRIBUTES_CORRUPT' })
     })
 
-    it('setSubjectAttributes recovers from corrupt existing blob', async () => {
+    // SECURITY: merged onto `{}`, the write dropped whatever the corrupt bag held, a `suspended` among it.
+    it('setSubjectAttributes refuses to write onto a corrupt existing blob, and keeps it', async () => {
       mock.tables.attrs.push({ subjectId: 'corrupt', data: '{not-json' })
-      await adapter.setSubjectAttributes('corrupt', { team: 'A' })
-      expect(await adapter.getSubjectAttributes('corrupt')).toEqual({ team: 'A' })
+      await expect(adapter.setSubjectAttributes('corrupt', { team: 'A' })).rejects.toMatchObject({
+        code: 'IAM_ATTRIBUTES_CORRUPT',
+      })
+      expect(mock.tables.attrs).toEqual([{ subjectId: 'corrupt', data: '{not-json' }])
     })
   })
 
@@ -1860,7 +1863,7 @@ describe('IamDrizzleAdapter', () => {
         dialect: 'pg',
         read: '"inherits"::text as "iam_inherits_text"',
         update:
-          'update "iam_roles" set "inherits" = $1, "updated_at" = $2 where ("iam_roles"."id" = $3 and ' +
+          'update "iam_roles" set "inherits" = $1::jsonb, "updated_at" = $2 where ("iam_roles"."id" = $3 and ' +
           '"iam_roles"."inherits"::text collate "C" = $4)',
       },
       {
