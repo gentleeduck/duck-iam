@@ -280,7 +280,7 @@ export default function PostPage({ params }: { params: Promise<{ id: string }> }
 }
 ```
 
-**Under Cache Components** (`cacheComponents: true` in `next.config`), a component that reads the session's cookies has to sit inside `<Suspense>`, or the build fails with "uncached or runtime data during prerendering". The check reads the session, so it goes in there too, as above; without Cache Components the `<Suspense>` changes nothing. Next's error also offers `"use cache"`. Do not take that way for the session or the check: `"use cache"` and `unstable_cache` keep the answer for their cache life, so after a revoke the page keeps showing the buttons until it ends, whatever the engine answers. Up to 6.0.1 these samples did not build under Cache Components.
+**Under Cache Components** (`cacheComponents: true` in `next.config`), a component that reads the session's cookies has to sit inside `<Suspense>`, or the build fails with "uncached or runtime data during prerendering". The check reads the session, so it goes in there too, as above; without Cache Components the `<Suspense>` changes nothing. Next's error also offers `"use cache"`. Do not take that way for the session or the check: `"use cache"` and `unstable_cache` keep the answer for their cache life, so after a revoke the page keeps showing the buttons until it ends, whatever the engine answers. Up to 6.0.0 these samples did not build under Cache Components.
 
 When a rule reads the request or the record, pass both:
 

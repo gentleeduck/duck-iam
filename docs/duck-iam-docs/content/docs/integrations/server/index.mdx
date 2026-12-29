@@ -276,6 +276,24 @@ const staticFileOf = (req: Request) => {
 app.use('/files', iamGuard(engine, 'read', 'file', { getResourceId: staticFileOf }), express.static(FILES_DIR))
 ```
 
+On Hono, `serveStatic` joins the whole path, `/files` included, to its `root`, so name the file from `c.req.path`:
+
+```ts
+import path from 'node:path'
+import { serveStatic } from '@hono/node-server/serve-static'
+import type { HonoContext } from '@gentleduck/iam/server/hono'
+
+/** The file serveStatic({ root: './' }) sends for this request, as one id, such as `/files/report.pdf`. */
+const staticFileOf = (c: HonoContext) => {
+  const decoded = decodeURIComponent(c.req.path)
+  const file = decoded.endsWith('/') ? `${decoded}index.html` : decoded
+  // Lower case, as the file system below folds case. Leave it out on one that tells cases apart.
+  return path.posix.normalize(file).toLowerCase()
+}
+
+app.use('/files/*', iamGuard(engine, 'read', 'file', { getResourceId: staticFileOf }), serveStatic({ root: './' }))
+```
+
 A path that names a file in more than one way through its slashes and dots is refused: one with an empty, `.` or `..` segment, or with a `\`, such as `secret/`, `/secret` or `x/../secret`. A deny on `secret` would not cover those, while `path.join` opens the same file for them. The same goes for a route's `:id`, since Express, Nest and Hono decode a `%2F` in it into a `/`. The guard answers such a request through `onError`, with `IAM_VALIDATION_FAILED`.
 
 If the parameter has another name, read it through `iamResourceIdOf`, which joins the list and refuses such a path as the guards do. If you call the engine yourself, join the list first. What your own `getResourceId` returns is passed on as it is, and the engine denies a request whose id is a list, because no rule could match it. That includes a query parameter or a body field that the caller sent twice.
