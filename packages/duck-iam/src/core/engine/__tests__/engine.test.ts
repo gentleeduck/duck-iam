@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
 import { withoutInPlaceUpdate } from '../../../test/adapter-capabilities'
-import { hasIamErrorCode } from '../../errors'
+import { hasIamErrorCode, type IamError, metaOf } from '../../errors'
 import type { AccessControl, IamClient, IamRequest } from '../../types'
 import { IamEngine, iamFlushSharedCaches } from '../engine'
 import { _resetFailOpenWarning } from '../engine.config'
@@ -1958,5 +1958,51 @@ describe('Engine.preload() (N4)', () => {
       algorithm: 'deny-overrides',
       rules: [],
     } as never)
+  })
+})
+
+// PERF: past 16,383 characters Node files every key of a `permissions()` map in one hash bucket, so one batch of checks
+// with a long scope cost seconds of CPU. A check's text is held to 1,024 characters, as a request's scope and id are.
+describe('permissions() refuses a check whose text is too long', () => {
+  const adapter = new IamMemoryAdapter({
+    assignments: { u1: ['viewer'] },
+    roles: [{ id: 'viewer', name: 'Viewer', permissions: [{ action: 'read', resource: 'post' }] }],
+  })
+  const long = 'x'.repeat(1025)
+  it.each([
+    ['action', { action: long, resource: 'post' }],
+    ['resource', { action: 'read', resource: long }],
+    ['resourceId', { action: 'read', resource: 'post', resourceId: long }],
+    ['scope', { action: 'read', resource: 'post', scope: long }],
+  ] as const)('%s', async (field, check) => {
+    const engine = new IamEngine<string, string, string, string>({ adapter })
+    const refused = await engine.permissions('u1', [{ action: 'read', resource: 'post' }, check]).catch((e) => e)
+    expect(hasIamErrorCode(refused, 'IAM_VALIDATION_FAILED')).toBe(true)
+    expect(JSON.stringify(metaOf(refused as IamError<'IAM_VALIDATION_FAILED'>, 'IAM_VALIDATION_FAILED'))).toContain(
+      `checks[1].${field}`,
+    )
+  })
+
+  it('takes 1,024 characters', async () => {
+    const engine = new IamEngine<string, string, string, string>({ adapter })
+    const at = 'x'.repeat(1024)
+    const map = await engine.permissions('u1', [{ action: 'read', resource: 'post', resourceId: at, scope: at }])
+    expect(Object.values(map)).toEqual([true])
+  })
+
+  it('reads each check once, so a getter cannot hand the key a longer text than was checked', async () => {
+    const engine = new IamEngine<string, string, string, string>({ adapter })
+    let reads = 0
+    const check = {
+      action: 'read',
+      resource: 'post',
+      get scope() {
+        reads++
+        return reads === 1 ? 'org-1' : long
+      },
+    }
+    const map = await engine.permissions('u1', [check]).catch((e) => e)
+    expect(reads).toBe(1)
+    expect(Object.keys(map)).toEqual(['@org-1:read:post'])
   })
 })

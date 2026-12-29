@@ -1790,8 +1790,8 @@ export class IamEngine<
    * Evaluates many checks for one subject, loading its data once; each check gets the same hooks as `authorize()`.
    * Keyed by `[@scope:]action:resource[:resourceId]` (see `iamBuildPermissionKey`); a load failure denies them all.
    *
-   * @throws When `subjectId` is invalid, `checks` exceeds 1024 or one of them holds something else where text belongs: a
-   * caller bug, not a deny.
+   * @throws When `subjectId` is invalid, `checks` exceeds 1024 or one of them holds something else where text belongs,
+   * or text longer than 1,024 characters: a caller bug, not a deny.
    */
   async permissions(
     subjectId: string,
@@ -1804,7 +1804,6 @@ export class IamEngine<
     if (checks.length > 1024) {
       throwIamError('IAM_ENGINE_BATCH_TOO_LARGE', { count: checks.length, limit: 1024 })
     }
-    assertReadableChecks(checks)
     // PERF: `telemetry: false` skips the per-check `onMetrics`, about a tenth of a batch when that hook is wired.
     // Use it to keep a hot UI gate out of telemetry, not for speed.
     const telemetry = opts.telemetry !== false
@@ -1820,6 +1819,8 @@ export class IamEngine<
     // or every check when the environment cannot be, is denied and reported on its own, as an evaluation error.
     const batch = batchOf(checks, environment)
     const reads = batch.reads
+    // The checks as read, so what is keyed is what was checked.
+    assertReadableChecks(reads)
     // Outer try synthesises all-deny on subject/policy load failure.
     let subject: IamRequest.ISubject
     try {

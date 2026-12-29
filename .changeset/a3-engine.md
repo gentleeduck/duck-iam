@@ -78,3 +78,10 @@ as `''`. No app needs to change.
 edge middleware of Next 14.0.0 to 14.1.2 has none, so an engine with `afterEvaluate`, `onDeny` or `onMetrics` wired
 threw on every check there: production answered with an error and development denied. The engine now falls back to
 `Date.now()`. No app needs to change.
+
+**`permissions()` refuses a check whose action, resource, resource id or scope is longer than 1,024 characters.** This
+is a weakness that 6.0.0 has. The answer map is keyed by that text, and past 16,383 characters Node files every such
+key in one hash bucket, so one request of about 500 checks with a long scope cost seconds of CPU and held up every
+other request. Such a batch now throws `IAM_VALIDATION_FAILED`, which names the check, as a request's scope and id are
+held to 1,024 characters. Each check is read once, so the text keyed is the text checked. An app that passes longer
+text must shorten it.

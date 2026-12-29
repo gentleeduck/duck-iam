@@ -12,6 +12,7 @@ import { appliedRows, batchResult, loopFallback } from '../batch'
 import { leafAlwaysHolds, leafNeverHolds, matchesUnconditionally } from '../conditions/conditions'
 import { MAX_CONDITION_DEPTH } from '../conditions/conditions.libs'
 import { fail, hasIamErrorCode, throwIamError, throwIamValidationFailed } from '../errors'
+import { MAX_REQUEST_TEXT_LENGTH } from '../evaluate/evaluate.libs'
 import type { Explain } from '../explain/explain.types'
 import { BLOCKED_SEGMENTS, hasEmptySegment, isPlain, matchesScope, readField } from '../resolve/resolve'
 import type { AccessControl, IamAdapter, IamClient, IamPrimitives, IamRequest } from '../types'
@@ -1453,11 +1454,29 @@ function unreadableField(check: IamClient.IPermissionCheck<string, string, strin
   return undefined
 }
 
-/** Throws for a batch entry that cannot be read: each answer is kept under the text of its check. */
+/** The first text field of a batch entry longer than {@link MAX_REQUEST_TEXT_LENGTH} characters, if any. */
+function longField(check: IamClient.IPermissionCheck<string, string, string>): string | undefined {
+  if (check.action.length > MAX_REQUEST_TEXT_LENGTH) return 'action'
+  if (check.resource.length > MAX_REQUEST_TEXT_LENGTH) return 'resource'
+  if (check.resourceId != null && check.resourceId.length > MAX_REQUEST_TEXT_LENGTH) return 'resourceId'
+  if (check.scope != null && check.scope.length > MAX_REQUEST_TEXT_LENGTH) return 'scope'
+  return undefined
+}
+
+/**
+ * Throws for a batch entry that cannot be read: each answer is kept under the text of its check.
+ * PERF: and for one whose text is longer than {@link MAX_REQUEST_TEXT_LENGTH} characters, as a request's scope and
+ * resource id are. Past 16,383 characters Node files every key of the map in one hash bucket, so one batch of long
+ * scopes cost seconds of CPU.
+ */
 export function assertReadableChecks(checks: readonly IamClient.IPermissionCheck<string, string, string>[]): void {
   for (const [i, check] of checks.entries()) {
     const field = unreadableField(check)
     if (field !== undefined) refuseProblem(`\`checks[${i}].${field}\` is not a string`)
+    const long = longField(check)
+    if (long !== undefined) {
+      refuseProblem(`\`checks[${i}].${long}\` is longer than ${MAX_REQUEST_TEXT_LENGTH} characters`)
+    }
   }
 }
 
