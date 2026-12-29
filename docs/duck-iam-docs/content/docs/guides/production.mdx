@@ -381,9 +381,12 @@ import { iamCreateMetricsAggregator } from '@gentleduck/iam/observability/metric
 const metrics = iamCreateMetricsAggregator({ sampleSize: 1000 })
 const engine = new IamEngine({ adapter, mode: 'production', hooks: { onMetrics: metrics.record } })
 
-app.get('/metrics', (_, res) => res.json(metrics.snapshot()))
+// `requireAdmin`: the gate in front of the rest of your admin surface.
+app.get('/metrics', requireAdmin, (_, res) => res.json(metrics.snapshot()))
 // -> { total, allow, deny, failOpen, p50, p95, p99, max, samples }
 ```
+
+Keep the route behind the gate: the snapshot shows your request volume, your deny ratio and how many checks failed open, which tells an attacker whether your policy set is broken right now.
 
 `sampleSize` must be a positive integer and defaults to `1000`; anything else throws `IAM_METRICS_SAMPLE_SIZE_INVALID` (`meta: { got }`). The buffer is a fixed-size `Float64Array` ring - memory does not grow with traffic, and percentiles are computed over the most recent `sampleSize` durations. Push the snapshot into your Prometheus or OTel pipeline at your scrape interval.
 
@@ -480,7 +483,7 @@ Each item links to the section or page that explains it.
 - [ ] [File adapter `rootDir` set](/duck-iam/integrations/adapters/file) if any path is request-derived
 - [ ] [`maxConcurrentSubjectLoads` set](#bounding-the-cold-start-herd) if cold-start bursts are possible
 - [ ] [`/healthz` returns `engine.healthCheck()`](#health-check-probe), and `PUBSUB NUMSUB <channel>` is monitored separately - the probe stays green on a node that receives no invalidations
-- [ ] [`/metrics` returns the aggregator snapshot](#metrics-aggregation)
+- [ ] [`/metrics` returns the aggregator snapshot](#metrics-aggregation), behind the admin gate
 - [ ] [`engine.preload()` at startup](#cold-start-warmup) and `engine.dispose()` on shutdown
 - [ ] [One engine and one store per tenant](#one-engine-per-tenant) if tenants write their own policies, and a write endpoint that holds each tenant to its own id prefix
 - [ ] [Policies and roles bounded under `maxPolicies` / `maxRoles`](#engine-configuration-reference)
