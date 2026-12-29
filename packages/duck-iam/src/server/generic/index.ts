@@ -7,6 +7,10 @@ import { isThenable } from '../../shared/hook-answer'
 import { normalizePathname, pathIsAmbiguous, resourceOfPath } from '../../shared/request-path'
 import { IAM_RESERVED_REFUSAL } from '../../shared/reserved'
 import { resourceIdOf } from '../../shared/resource-id'
+import { iamNormalizeIp } from './ip'
+import { type IamKnownOptions, iamAssertBooleanOption, iamAssertKnownOptions } from './known-options'
+
+export { iamNormalizeIp } from './ip'
 
 /**
  * Audit types for the admin routers: `onAdminMutation` fires once per mutation (never on GET), on success or failure.
@@ -930,9 +934,17 @@ export function createIamSubjectCan<
 /**
  * Extracts `{ ip, userAgent, timestamp }` from common request shapes.
  * SECURITY: `ip` is `undefined` without `trustProxy`; forwarding headers are client-set unless a proxy overwrites them.
+ * SECURITY: under `trustProxy`, a request that has an `ip` field, as Express's, Nest's and Fastify's have, is read from
+ * that field alone, even when it is `undefined`, as Express's is once the client has gone or on a Unix socket: read from
+ * `X-Forwarded-For` then, the client picked the address an IP rule saw. Only a request with no `ip` field at all, such as
+ * a fetch `Request`, is read from the leftmost `X-Forwarded-For` hop, then `X-Real-IP`.
+ * SECURITY: the address is given in one spelling, see {@link iamNormalizeIp}, so a rule on `1.2.3.4` also sees the
+ * client reported as `::ffff:1.2.3.4` or `1.2.3.4:5678`. Text that names no address gives `undefined`.
  *
  * @param req - Any request-like object with `ip` and/or `headers`.
- * @param opts - `trustProxy` reads `req.ip`, then the leftmost `x-forwarded-for` hop, then `x-real-ip`. Off by default.
+ * @param opts - `trustProxy: true` reads the client address, as above. Off by default.
+ * @throws `IAM_SERVER_OPTION_INVALID` for options that are not an object, a key other than `trustProxy`, or a
+ *   `trustProxy` that is not a boolean, such as the text `'true'` an env file gives.
  * @example
  * ```ts
  * // Behind exactly one trusted proxy that appends the peer address:
@@ -950,6 +962,14 @@ export function iamExtractEnvironment(
   },
   opts?: { trustProxy?: boolean },
 ): IamRequest.IEnvironment {
+  if (opts !== undefined) {
+    iamAssertKnownOptions(opts, ENVIRONMENT_OPTIONS, {
+      fn: 'iamExtractEnvironment',
+      framework: 'generic',
+      methodsAreOptions: false,
+    })
+    iamAssertBooleanOption(opts.trustProxy, 'trustProxy', { fn: 'iamExtractEnvironment', framework: 'generic' })
+  }
   const getHeader = (name: string): string | undefined => {
     if (!req.headers) return undefined
     if (req.headers instanceof Headers) return req.headers.get(name) ?? undefined
@@ -961,15 +981,17 @@ export function iamExtractEnvironment(
     // The leftmost XFF hop is the original client. `req.ip` is normalised too: an integration may fill it from a
     // platform header, and `ip` flows into `matches` conditions.
     ip:
-      opts?.trustProxy === true
-        ? (normalizeForwardedFor(req.ip) ??
-          normalizeForwardedFor(getHeader('x-forwarded-for')) ??
-          normalizeForwardedFor(getHeader('x-real-ip')))
-        : undefined,
+      opts?.trustProxy !== true
+        ? undefined
+        : 'ip' in req
+          ? normalizeForwardedFor(req.ip)
+          : (normalizeForwardedFor(getHeader('x-forwarded-for')) ?? normalizeForwardedFor(getHeader('x-real-ip'))),
     userAgent: normalizeUserAgent(getHeader('user-agent')),
     timestamp: Date.now(),
   }
 }
+
+const ENVIRONMENT_OPTIONS: IamKnownOptions<{ trustProxy?: boolean }> = { trustProxy: true }
 
 /**
  * Drops an empty or oversized `User-Agent`.
@@ -984,8 +1006,8 @@ function normalizeUserAgent(raw: string | undefined): string | undefined {
 const MAX_USER_AGENT_LENGTH = 2048
 
 /**
- * Extract the leftmost client IP from an `X-Forwarded-For` / `X-Real-IP`
- * header. Returns undefined for missing, empty, or oversized input.
+ * The leftmost client address of an `X-Forwarded-For` / `X-Real-IP` header or a framework's `ip`, in the one spelling
+ * {@link iamNormalizeIp} gives. Returns undefined for missing, empty, oversized input, or text that names no address.
  */
 function normalizeForwardedFor(raw: string | undefined): string | undefined {
   if (typeof raw !== 'string') return undefined
@@ -995,7 +1017,7 @@ function normalizeForwardedFor(raw: string | undefined): string | undefined {
   const trimmed = first.trim()
   if (trimmed.length === 0) return undefined
   if (trimmed.length > 256) return undefined
-  return trimmed
+  return iamNormalizeIp(trimmed)
 }
 
 /**

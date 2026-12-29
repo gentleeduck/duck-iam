@@ -56,3 +56,26 @@ export function iamAssertKnownOptions(opts: unknown, known: object, where: IWher
     reason: 'unknown-option',
   })
 }
+
+/**
+ * Refuses an option that is present and not a boolean.
+ * SECURITY: a flag read as `=== true` takes the text `'true'` an env file gives, or `1`, as off, so trust or a check
+ * the app meant to turn on stays off without a word; one read as truthy takes `'false'` as on.
+ *
+ * @throws `IAM_SERVER_OPTION_INVALID` with `reason: 'not-a-boolean'` and the option as `option`.
+ */
+export function iamAssertBooleanOption(
+  value: unknown,
+  option: string,
+  where: { readonly fn: string; readonly framework: Framework },
+): void {
+  if (value === undefined || typeof value === 'boolean') return
+  const shown = value === null ? 'null' : typeof value === 'string' ? JSON.stringify(value) : `a ${typeof value}`
+  throwIamError('IAM_SERVER_OPTION_INVALID', {
+    detail: `${option} ${shown}: pass true or false, or leave it out`,
+    fn: where.fn,
+    framework: where.framework,
+    option,
+    reason: 'not-a-boolean',
+  })
+}

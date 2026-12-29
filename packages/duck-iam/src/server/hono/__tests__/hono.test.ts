@@ -216,13 +216,34 @@ describe('iamAccessMiddleware (hono)', () => {
     can.mockRestore()
   })
 
-  it('falls back to x-forwarded-for once trustCloudflareHeaders is set', async () => {
+  // SECURITY: `cf-connecting-ip` missing means the request did not come through Cloudflare, and the client wrote any
+  // `X-Forwarded-For` it carries. Read as the fallback, the client picked the address an IP rule saw.
+  it.each([
+    ['x-forwarded-for', { 'x-forwarded-for': '5.6.7.8' }],
+    ['x-real-ip', { 'x-real-ip': '5.6.7.8' }],
+  ])('reads no %s once trustCloudflareHeaders is set and cf-connecting-ip is missing', async (_name, headers) => {
+    const can = vi.spyOn(engine, 'can').mockResolvedValue(true)
+    for (const mw of [
+      iamAccessMiddleware(engine, { getUserId: () => 'u', trustCloudflareHeaders: true }),
+      iamGuard(engine, 'read', 'post', { getUserId: () => 'u', trustCloudflareHeaders: true }),
+    ]) {
+      const { ctx } = makeContext({ headers, method: 'GET', path: '/post' })
+      await mw(
+        ctx,
+        vi.fn(async () => undefined),
+      )
+    }
+    expect(can.mock.calls.map((call) => call[3]?.ip)).toEqual([undefined, undefined])
+    can.mockRestore()
+  })
+
+  it('gives cf-connecting-ip in the one spelling of its address', async () => {
     const can = vi.spyOn(engine, 'can').mockResolvedValue(true)
     const mw = iamAccessMiddleware(engine, { getUserId: () => 'u', trustCloudflareHeaders: true })
     const { ctx } = makeContext({
       method: 'GET',
       path: '/post',
-      headers: { 'x-forwarded-for': '5.6.7.8' },
+      headers: { 'cf-connecting-ip': '::FFFF:5.6.7.8' },
     })
     await mw(
       ctx,
@@ -232,20 +253,40 @@ describe('iamAccessMiddleware (hono)', () => {
     can.mockRestore()
   })
 
-  it('takes the leftmost hop from a multi-value x-forwarded-for', async () => {
-    const can = vi.spyOn(engine, 'can').mockResolvedValue(true)
-    const mw = iamAccessMiddleware(engine, { getUserId: () => 'u', trustCloudflareHeaders: true })
-    const { ctx } = makeContext({
-      method: 'GET',
-      path: '/post',
-      headers: { 'x-forwarded-for': ' 5.6.7.8 , 10.0.0.1' },
-    })
-    await mw(
-      ctx,
-      vi.fn(async () => undefined),
-    )
-    expect(can.mock.calls[0]?.[3]?.ip).toBe('5.6.7.8')
-    can.mockRestore()
+  // SECURITY: anything but `true` read as off, so `'true'` from an env file gave no ip and an IP deny never fired.
+  it.each([['true'], [1], [null]])('refuses trustCloudflareHeaders %j at setup', (value) => {
+    for (const setup of [
+      () => iamAccessMiddleware(engine, { getUserId: () => 'u', trustCloudflareHeaders: value as never }),
+      () => iamGuard(engine, 'read', 'post', { getUserId: () => 'u', trustCloudflareHeaders: value as never }),
+    ]) {
+      expect(setup).toThrow(
+        expect.objectContaining({
+          code: 'IAM_SERVER_OPTION_INVALID',
+          meta: expect.objectContaining({ option: 'trustCloudflareHeaders', reason: 'not-a-boolean' }),
+        }),
+      )
+    }
+  })
+
+  // SECURITY: the option is read only by the default `getEnvironment`, so beside an app's own it did nothing, and the IP
+  // the app's function gives, often none, is what an IP rule saw.
+  it('refuses trustCloudflareHeaders: true beside a getEnvironment of the app', () => {
+    const getEnvironment = () => ({})
+    for (const setup of [
+      () => iamAccessMiddleware(engine, { getEnvironment, getUserId: () => 'u', trustCloudflareHeaders: true }),
+      () => iamGuard(engine, 'read', 'post', { getEnvironment, getUserId: () => 'u', trustCloudflareHeaders: true }),
+    ]) {
+      expect(setup).toThrow(
+        expect.objectContaining({
+          code: 'IAM_SERVER_OPTION_INVALID',
+          meta: expect.objectContaining({ option: 'trustCloudflareHeaders', reason: 'ignored-beside-getEnvironment' }),
+        }),
+      )
+    }
+    // Control: false beside it says nothing either way, and is taken.
+    expect(() =>
+      iamAccessMiddleware(engine, { getEnvironment, getUserId: () => 'u', trustCloudflareHeaders: false }),
+    ).not.toThrow()
   })
 
   it('onError handles engine throw', async () => {

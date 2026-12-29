@@ -35,7 +35,7 @@ import {
 } from '../generic'
 import { iamSettledAdminActorOptions } from '../generic/admin-actor'
 import { iamAdminClientErrorOf } from '../generic/admin-client-error'
-import { type IamKnownOptions, iamAssertKnownOptions } from '../generic/known-options'
+import { type IamKnownOptions, iamAssertBooleanOption, iamAssertKnownOptions } from '../generic/known-options'
 
 /** Minimal Hono context shape. */
 export interface HonoContext {
@@ -104,7 +104,9 @@ export namespace IamHono {
     /** Handles thrown errors during evaluation (defaults to 500 JSON). */
     onError?: OnErrorHandler
     /**
-     * Reads `cf-connecting-ip` as the client IP. Off by default.
+     * Reads `cf-connecting-ip` as the client IP. Off by default. A request without it gets no IP: its
+     * `X-Forwarded-For` is not read in its place. Read only by the default `getEnvironment`, so `true` beside your own
+     * `getEnvironment` is refused at setup, as is a value that is not a boolean.
      * SECURITY: trust it only when Cloudflare is the sole ingress; on a directly exposed app any client can set it.
      */
     trustCloudflareHeaders?: boolean
@@ -176,22 +178,39 @@ async function respondToAccessResult(
 
 /**
  * Extracts the environment from a Hono context; apps behind their own proxy supply `ip` via `getEnvironment`.
- * SECURITY: `ip` is `undefined` unless `trustCloudflareHeaders` is set, since forwarding headers are client-set.
+ * SECURITY: `ip` is `undefined` unless `trustCloudflareHeaders` is set, since forwarding headers are client-set. With
+ * it, `ip` is `cf-connecting-ip` alone: a request that lacks it did not come through Cloudflare, and the client wrote
+ * any `X-Forwarded-For` or `X-Real-IP` it carries, so neither is read in its place.
  */
 function defaultEnv(c: HonoContext, trustCloudflareHeaders = false): IamRequest.IEnvironment {
   return iamExtractEnvironment(
     {
       ip: trustCloudflareHeaders ? c.req.header('cf-connecting-ip') : undefined,
-      headers: {
-        'x-forwarded-for': c.req.header('x-forwarded-for'),
-        'x-real-ip': c.req.header('x-real-ip'),
-        'user-agent': c.req.header('user-agent'),
-      },
+      headers: { 'user-agent': c.req.header('user-agent') },
       method: c.req.method,
       url: c.req.url,
     },
     { trustProxy: trustCloudflareHeaders },
   )
+}
+
+/**
+ * Refuses a `trustCloudflareHeaders` that is not a boolean, and `true` beside a `getEnvironment` of the app's own.
+ * SECURITY: anything but `true` read as off, so `'true'` from an env file gave no ip and an IP deny never fired. The
+ * option is read only by the default `getEnvironment`, so beside the app's own it did nothing, without a word.
+ */
+function assertCloudflareOption(opts: { trustCloudflareHeaders?: unknown; getEnvironment?: unknown }, fn: string) {
+  iamAssertBooleanOption(opts.trustCloudflareHeaders, 'trustCloudflareHeaders', { fn, framework: 'hono' })
+  if (opts.trustCloudflareHeaders !== true || opts.getEnvironment === undefined) return
+  throwIamError('IAM_SERVER_OPTION_INVALID', {
+    detail:
+      'trustCloudflareHeaders is read only by the default getEnvironment, so it does nothing beside your own: ' +
+      "read c.req.header('cf-connecting-ip') in your getEnvironment, or leave getEnvironment out",
+    fn,
+    framework: 'hono',
+    option: 'trustCloudflareHeaders',
+    reason: 'ignored-beside-getEnvironment',
+  })
 }
 
 /** A route as Hono registers it: its method, its pattern, and the base path of the app it was added to. */
@@ -605,6 +624,7 @@ export function iamAccessMiddleware<
   opts: IamHono.IOptions<NoInfer<TScope>, NoInfer<TAction>, NoInfer<TResource>> = {},
 ): HonoMiddleware {
   iamAssertKnownOptions(opts, ACCESS_OPTIONS, { fn: 'iamAccessMiddleware', framework: 'hono' })
+  assertCloudflareOption(opts, 'iamAccessMiddleware')
   const {
     // Read only from upstream-set `c.get('userId')`; never trust client headers.
     getUserId = (c) => (c.get('userId') as string | undefined) ?? null,
@@ -922,6 +942,7 @@ export function iamGuard<
   } = {},
 ): HonoMiddleware {
   iamAssertKnownOptions(opts, GUARD_OPTIONS, { fn: 'iamGuard', framework: 'hono' })
+  assertCloudflareOption(opts, 'iamGuard')
   const {
     // Read only from upstream-set `c.get('userId')`; never trust client headers.
     getUserId = (c) => (c.get('userId') as string | undefined) ?? null,
