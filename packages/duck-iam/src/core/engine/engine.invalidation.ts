@@ -270,49 +270,90 @@ type IInboundEvent<TRole extends string> =
   | { readonly ok: false; readonly reason: string }
 
 /**
- * Classifies an inbound value. Total by construction: the value crossed a transport an operator supplies, so a
- * hostile getter or a revoked proxy has to come back as a reason rather than as a throw into that transport.
+ * Classifies an inbound value, reading `kind` and the id it carries once each into an event of the engine's own.
+ * Total by construction: the value crossed a transport an operator supplies, so a hostile getter or a revoked proxy has
+ * to come back as a reason rather than as a throw into that transport.
+ * SECURITY: the value is the sender's, and its fields may be getters. Read once to check it and again to apply it, a
+ * `kind` that answered another kind the second time was applied as nothing, though an event that cannot be placed
+ * drops every cache.
  */
 function classifyInbound<TRole extends string>(ev: unknown): IInboundEvent<TRole> {
   try {
-    if (isApplicableEvent<TRole>(ev)) return { event: ev, ok: true }
-    return { ok: false, reason: unapplicableReason(ev) }
+    if (typeof ev !== 'object' || ev === null || Array.isArray(ev)) {
+      const got = ev === null ? 'null' : Array.isArray(ev) ? 'array' : typeof ev
+      return { ok: false, reason: `not an event object (${got})` }
+    }
+    const kind: unknown = Reflect.get(ev, 'kind')
+    if (kind === 'all' || kind === 'policies') return { event: { kind }, ok: true }
+    if (kind === 'roles') {
+      const roleId: unknown = Reflect.get(ev, 'roleId')
+      if (roleId === undefined) return { event: { kind }, ok: true }
+      if (typeof roleId === 'string' && roleId.length > 0) {
+        return { event: { kind, roleId: iamAsRoleLiteral<TRole>(roleId) }, ok: true }
+      }
+      return { ok: false, reason: 'kind "roles" with an unusable id' }
+    }
+    if (kind === 'subject') {
+      const subjectId: unknown = Reflect.get(ev, 'subjectId')
+      if (typeof subjectId === 'string' && subjectId.length > 0) return { event: { kind, subjectId }, ok: true }
+      return { ok: false, reason: 'kind "subject" with an unusable id' }
+    }
+    return { ok: false, reason: `unrecognised kind ${senderText(kind)}` }
   } catch (err) {
-    return { ok: false, reason: `could not be read (${toErrorMessage(err)})` }
+    return { ok: false, reason: `could not be read (${cutShort(toErrorMessage(err))})` }
   }
 }
 
-/** Names why an event that failed {@link isApplicableEvent} failed it, for the warning. */
-function unapplicableReason(ev: unknown): string {
-  if (typeof ev !== 'object' || ev === null || Array.isArray(ev)) {
-    return `not an event object (${ev === null ? 'null' : Array.isArray(ev) ? 'array' : typeof ev})`
+/** The most characters of a sender's text a reason quotes. */
+const SENDER_TEXT_LIMIT = 64
+
+/** `value`, which a sender wrote, as a reason quotes it: as JSON, cut short. */
+function senderText(value: unknown): string {
+  try {
+    return cutShort(String(JSON.stringify(value)))
+  } catch {
+    return typeof value
   }
-  const kind = Reflect.get(ev, 'kind')
-  if (kind === 'roles' || kind === 'subject') return `kind ${JSON.stringify(kind)} with an unusable id`
-  return `unrecognised kind ${JSON.stringify(kind)}`
 }
 
+/** `text`, cut to {@link SENDER_TEXT_LIMIT} characters. */
+function cutShort(text: string): string {
+  return text.length > SENDER_TEXT_LIMIT ? `${text.slice(0, SENDER_TEXT_LIMIT)}...` : text
+}
+
+/** The most distinct reasons reported; see {@link reportUnapplicableEvent}. */
+const MAX_INBOUND_REASONS = 64
+
+/** The reasons reported so far, and once there are {@link MAX_INBOUND_REASONS}, the line that says the rest are not. */
 const reportedInboundReasons = new Set<string>()
 
 /**
  * Fail closed: something changed that this engine cannot place, so it drops everything rather than guess.
- * Local only, so a peer that sends nonsense cannot amplify it across the fleet.
+ * Local only, so a peer that sends nonsense cannot amplify it across the fleet. Each reason is reported once, up to
+ * {@link MAX_INBOUND_REASONS} of them, and one line then says the rest are not.
+ * SECURITY: a reason names the kind the sender wrote, so a set of every reason seen grew for good with each kind a
+ * sender made up. The caches are still dropped for each event, reported or not.
  */
 function reportUnapplicableEvent(reason: string): void {
-  if (reportedInboundReasons.has(reason)) return
-  reportedInboundReasons.add(reason)
+  if (reportedInboundReasons.size > MAX_INBOUND_REASONS || reportedInboundReasons.has(reason)) return
+  const last = reportedInboundReasons.size === MAX_INBOUND_REASONS
+  reportedInboundReasons.add(last ? '' : reason)
   try {
     console.warn(
-      `[@gentleduck/iam:engine] invalidator delivered an event this engine cannot apply: ${reason}. ` +
-        'Every local cache was dropped rather than serve an answer the sender says is stale. ' +
-        'Reported once per distinct reason.',
+      last
+        ? `[@gentleduck/iam:engine] invalidators delivered events for ${MAX_INBOUND_REASONS} reasons this engine cannot ` +
+            'apply. Further reasons are not reported; every local cache is still dropped for each such event.'
+        : `[@gentleduck/iam:engine] invalidator delivered an event this engine cannot apply: ${reason}. ` +
+            'Every local cache was dropped rather than serve an answer the sender says is stale. ' +
+            'Reported once per distinct reason.',
     )
   } catch {}
 }
 
 /**
  * Applies an invalidation received from another engine instance, and returns the kind it actually applied.
- * The value crossed a transport an operator supplies, so it is checked here rather than trusted from its type.
+ * The value crossed a transport an operator supplies, so it is checked here rather than trusted from its type, and
+ * applied as it was read then.
  * NOTE: every branch passes `broadcast: false`; echoing peers' events would grow traffic with the fleet squared.
  */
 export function applyInvalidateEvent<TRole extends string>(
@@ -325,19 +366,21 @@ export function applyInvalidateEvent<TRole extends string>(
     invalidateAll(bag, { broadcast: false })
     return 'all'
   }
-  switch (inbound.event.kind) {
-    case 'all':
-      invalidateAll(bag, { broadcast: false })
-      return 'all'
+  const read = inbound.event
+  switch (read.kind) {
     case 'policies':
       invalidatePolicies(bag, { broadcast: false })
       return 'policies'
     case 'roles':
-      invalidateRoles(bag, inbound.event.roleId, { broadcast: false })
+      invalidateRoles(bag, read.roleId, { broadcast: false })
       return 'roles'
     case 'subject':
-      invalidateSubject(bag, inbound.event.subjectId, { broadcast: false })
+      invalidateSubject(bag, read.subjectId, { broadcast: false })
       return 'subject'
+    default:
+      // `all`, and, should a kind be added above without a case here, everything.
+      invalidateAll(bag, { broadcast: false })
+      return 'all'
   }
 }
 

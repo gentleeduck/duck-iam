@@ -159,3 +159,71 @@ describe('an inbound invalidation the engine cannot apply', () => {
     }).toEqual({ first: 1, nonObject: 1, other: 1, repeat: 0 })
   })
 })
+
+// An event a transport hands over is the sender's object, and its fields may be getters. The kind was read once to check
+// the event and again to apply it, so one that answered another kind the second time was applied as nothing at all.
+describe('an inbound invalidation whose kind changes between reads', () => {
+  /** An event whose `kind` answers `first` on its first read and `then` on every later one. */
+  function flipping(first: string, then: string, fields: Record<string, unknown> = {}) {
+    let reads = 0
+    return {
+      ...fields,
+      get kind(): string {
+        return reads++ === 0 ? first : then
+      },
+    }
+  }
+
+  it.each([
+    ['subject, then an unknown kind', flipping('subject', 'attributes', { subjectId: 'u1' })],
+    ['roles, then subject with no id', flipping('roles', 'subject')],
+    ['subject, then roles', flipping('subject', 'roles', { subjectId: 'u1' })],
+  ])('is applied as read once: %s', async (_label, event) => {
+    const { adapter, deliver, engine } = wire()
+    expect(await engine.can('u1', 'delete', POST)).toBe(true)
+    await adapter.revokeRole('u1', 'writer')
+    expect(await engine.can('u1', 'delete', POST)).toBe(true)
+
+    const { threw } = deliverWatched(deliver, event)
+
+    expect(threw).toBe('')
+    expect(await engine.can('u1', 'delete', POST)).toBe(false)
+  })
+
+  it('reads each field of the event once', () => {
+    const { deliver } = wire()
+    const reads: string[] = []
+    const event = new Proxy(
+      { kind: 'roles', roleId: 'writer' },
+      {
+        get(target, key, receiver) {
+          reads.push(String(key))
+          return Reflect.get(target, key, receiver)
+        },
+      },
+    )
+    deliverWatched(deliver, event)
+    expect(reads.sort()).toEqual(['kind', 'roleId'])
+  })
+})
+
+// A reason names the kind the sender wrote, so each distinct kind was kept in a process-wide set for good, and a sender
+// that wrote a new kind each time grew it without bound.
+describe('the reasons an inbound invalidation is reported for', () => {
+  it('are kept up to a bound, past which one line says the rest go unreported', () => {
+    const { deliver } = wire()
+    const lines: string[] = []
+    for (let i = 0; i < 200; i++) lines.push(...deliverWatched(deliver, { kind: `junk-${i}` }).warnings)
+    expect(lines.length).toBe(65)
+    expect(lines[64]).toContain('not reported')
+    // The caches are still dropped for each one.
+    expect(deliverWatched(deliver, { kind: 'junk-500' }).warnings).toEqual([])
+  })
+
+  it('name the sender kind cut short', () => {
+    const { deliver } = wire()
+    const { warnings } = deliverWatched(deliver, { kind: 'x'.repeat(10_000) })
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]?.length).toBeLessThan(600)
+  })
+})
