@@ -260,3 +260,65 @@ describe('IamFileAdapter store saved with a byte-order mark', () => {
     expect(errors.join('\n')).toMatch(/a BOM or UTF-16/)
   })
 })
+
+// JSON.parse keeps the later of two equal keys, so a grant appended below an old suspension lifted it with no report,
+// and the next write erased the lost entry from disk.
+describe('IamFileAdapter store with a duplicate key', () => {
+  const role = '{"id":"viewer","name":"Viewer","permissions":[]}'
+  const open = (raw: string) => {
+    const errors: string[] = []
+    const adapter = new IamFileAdapter({
+      fs: makeFs(raw),
+      onPolicyError: (err) => {
+        errors.push(err.message)
+      },
+      path: '/store.json',
+      rootDir: '/',
+    })
+    return { adapter, errors }
+  }
+  const corrupt = async (raw: string, key: string) => {
+    const { adapter, errors } = open(raw)
+    const err = await adapter.getSubjectAttributes('alice').then(
+      () => undefined,
+      (e: unknown) => e,
+    )
+    expect(hasIamErrorCode(err, 'IAM_FILE_STORE_CORRUPT') && err.meta).toEqual({
+      got: 'duplicate key',
+      path: '/store.json',
+      reason: 'parse-failed',
+    })
+    expect(errors.join('\n')).toContain(`duplicate key ${JSON.stringify(key)}`)
+  }
+
+  it('refuses a subject listed twice in attributes, the later one lifting a suspension', async () => {
+    await corrupt('{"attributes":{"alice":{"suspended":true},"alice":{"tier":"gold"}}}', 'alice')
+  })
+
+  it('refuses a subject listed twice in assignments', async () => {
+    await corrupt(`{"roles":{"viewer":${role}},"assignments":{"alice":[],"alice":[{"role":"viewer"}]}}`, 'alice')
+  })
+
+  it('refuses a key twice inside a row', async () => {
+    await corrupt(
+      '{"policies":{"p":{"id":"p","name":"p","algorithm":"deny-overrides","rules":[{"id":"r","effect":"deny","effect":"allow","priority":1,"actions":["read"],"resources":["post"],"conditions":{"all":[]}}]}}}',
+      'effect',
+    )
+  })
+
+  it('refuses a top-level key twice', async () => {
+    await corrupt(`{"roles":{"viewer":${role}},"roles":{}}`, 'roles')
+  })
+
+  it('refuses a key spelt with an escape the second time', async () => {
+    await corrupt('{"attributes":{"alice":{"suspended":true},"\\u0061lice":{}}}', 'alice')
+  })
+
+  it('CONTROL: reads the same key in two different objects', async () => {
+    const { adapter } = open(
+      `{"roles":{"viewer":${role},"editor":{"id":"editor","name":"Editor","permissions":[]}},"attributes":{"alice":{"id":"a"},"bob":{"id":"b"}}}`,
+    )
+    expect(await adapter.getSubjectAttributes('alice')).toEqual({ id: 'a' })
+    expect((await adapter.listRoles()).map((r) => r.id).sort()).toEqual(['editor', 'viewer'])
+  })
+})

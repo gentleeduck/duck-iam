@@ -8,6 +8,8 @@ import { iamAssertRoleExists } from '../../shared/assignment-target'
 import { iamAssertAttributesParam, iamNarrowAttributes } from '../../shared/attributes'
 import { type IamRowReportKind, iamRowErrorReporter } from '../../shared/row-error-reporter'
 import {
+  iamDuplicateJsonKey,
+  iamDuplicateKeyReport,
   iamRoleWithoutInherit,
   iamSavablePolicyCopy,
   iamSavableRoleCopy,
@@ -222,6 +224,14 @@ export class IamRedisAdapter<
       this._reportPolicyError(detail, rowId)
       throw iamUnreadablePolicy('redis', rowId, detail.message)
     }
+    // SECURITY: up to 6.0.0 the later of two equal keys won with no report, so a deny's `effect` given twice could read
+    // as an allow.
+    const twice = iamDuplicateJsonKey(raw)
+    if (twice !== null) {
+      const detail = iamDuplicateKeyReport(twice)
+      this._reportPolicyError(new Error(`Invalid policy "${rowId}": ${detail}`), rowId)
+      throw iamUnreadablePolicy('redis', rowId, detail)
+    }
     const policy = parsePolicyRow<TAction, TResource, TRole>(parsed)
     if (policy === null) {
       const issues = validatePolicy(parsed)
@@ -240,6 +250,12 @@ export class IamRedisAdapter<
     } catch (err) {
       this._reportPolicyError(toError(err), rowId)
       throw iamUnreadableRole('redis', rowId, toErrorMessage(err))
+    }
+    const twice = iamDuplicateJsonKey(raw)
+    if (twice !== null) {
+      const detail = iamDuplicateKeyReport(twice)
+      this._reportPolicyError(new Error(`Invalid role "${rowId}": ${detail}`), rowId)
+      throw iamUnreadableRole('redis', rowId, detail)
     }
     const role = parseRoleRow<TAction, TResource, TRole, TScope>(parsed)
     if (role === null) {
@@ -1245,6 +1261,16 @@ return 1`
     } catch (err) {
       // SECURITY: corrupt is not empty; returning {} would strip the subject's attributes from every decision.
       this._reportPolicyError(toError(err), subjectId)
+      throwIamError('IAM_ATTRIBUTES_CORRUPT', { adapter: 'redis', subjectId, reason: 'parse-failed' })
+    }
+    // SECURITY: up to 6.0.0 the later of two equal keys won with no report, so `{"banned":true,"banned":false}` read
+    // as not banned.
+    const twice = iamDuplicateJsonKey(value)
+    if (twice !== null) {
+      this._reportPolicyError(
+        new Error(`Attributes for "${subjectId}" have a ${iamDuplicateKeyReport(twice)}`),
+        subjectId,
+      )
       throwIamError('IAM_ATTRIBUTES_CORRUPT', { adapter: 'redis', subjectId, reason: 'parse-failed' })
     }
     const attrs = iamNarrowAttributes(parsed)

@@ -142,3 +142,71 @@ describe('IamRedisAdapter options', () => {
     expect(await client.get('tenant-a:attrs:u')).toBe('{"suspended":true}')
   })
 })
+
+// JSON.parse keeps the later of two equal keys, so a row a foreign writer or a hand edit gave a key twice was read
+// as its last copy with no report: a deny's effect, or a subject's suspension, could be lifted that way.
+describe('a stored Redis row with a duplicate key', () => {
+  function rawRedis(hash: Record<string, Record<string, string>>, strings: Record<string, string>): IamRedis.ILike {
+    const unused = async () => {
+      throw new Error('not exercised')
+    }
+    return {
+      get: async (k) => strings[k] ?? null,
+      set: unused,
+      del: unused,
+      hset: unused,
+      hget: async (k, f) => hash[k]?.[f] ?? null,
+      hdel: unused,
+      hkeys: unused,
+      hvals: unused,
+      hgetall: unused,
+      sadd: unused,
+      srem: unused,
+      smembers: unused,
+    }
+  }
+  const caught = (p: Promise<unknown>) =>
+    p.then(
+      () => undefined,
+      (e: unknown) => e as { code?: string; meta?: Record<string, unknown> },
+    )
+  const policy =
+    '{"id":"p","name":"p","algorithm":"deny-overrides","rules":[{"id":"r","effect":"deny","effect":"allow","priority":1,"actions":["read"],"resources":["post"],"conditions":{"all":[]}}]}'
+  const role = '{"id":"viewer","name":"Viewer","name":"Admin","permissions":[]}'
+
+  const setup = () => {
+    const errors: string[] = []
+    const adapter = new IamRedisAdapter<string, string, string, string>({
+      client: rawRedis(
+        { policies: { p: policy }, roles: { viewer: role } },
+        { 'attrs:alice': '{"banned":true,"banned":false}' },
+      ),
+      onPolicyError: (err) => {
+        errors.push(err.message)
+      },
+    })
+    return { adapter, errors }
+  }
+
+  it('refuses a policy with a key twice', async () => {
+    const { adapter, errors } = setup()
+    expect((await caught(adapter.getPolicy('p')))?.code).toBe('IAM_UNREADABLE_POLICY')
+    expect(errors.join('\n')).toContain('duplicate key "effect"')
+  })
+
+  it('refuses a role with a key twice', async () => {
+    const { adapter, errors } = setup()
+    expect((await caught(adapter.getRole('viewer')))?.code).toBe('IAM_UNREADABLE_ROLE')
+    expect(errors.join('\n')).toContain('duplicate key "name"')
+  })
+
+  it('refuses attributes with a key twice', async () => {
+    const { adapter, errors } = setup()
+    const err = await caught(adapter.getSubjectAttributes('alice'))
+    expect({ code: err?.code, reason: err?.meta?.reason }).toEqual({
+      code: 'IAM_ATTRIBUTES_CORRUPT',
+      reason: 'parse-failed',
+    })
+    expect(errors.join('\n')).toContain('duplicate key "banned"')
+  })
+})

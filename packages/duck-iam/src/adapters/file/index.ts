@@ -17,6 +17,8 @@ import { iamAssertAttributesParam, iamCopyAttributes, iamNarrowAttributes } from
 import { iamRowErrorReporter } from '../../shared/row-error-reporter'
 import {
   iamCloneRow,
+  iamDuplicateJsonKey,
+  iamDuplicateKeyReport,
   iamRoleWithoutInherit,
   iamSavablePolicyCopy,
   iamSavableRoleCopy,
@@ -754,6 +756,12 @@ export class IamFileAdapter<
         this._path,
       )
       throwIamError('IAM_FILE_STORE_CORRUPT', { path: this._path, reason: 'parse-failed' })
+    }
+    // SECURITY: up to 6.0.0 the later of two equal keys won with no report, in the top-level maps and in every row.
+    const twice = iamDuplicateJsonKey(raw)
+    if (twice !== null) {
+      this._reportPolicyError(new Error(`store has a ${iamDuplicateKeyReport(twice)}`), this._path)
+      throwIamError('IAM_FILE_STORE_CORRUPT', { got: 'duplicate key', path: this._path, reason: 'parse-failed' })
     }
 
     if (!isPlainObject(parsedRaw)) {

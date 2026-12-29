@@ -186,3 +186,54 @@ export function iamRoleWithoutInherit<
   // An absent `inherits` is how every writer spells "inherits nothing"; an empty array is not the same row.
   return kept.length === 0 ? rest : { ...rest, inherits: kept }
 }
+
+/**
+ * The first key `text` gives twice in one object, decoded, or `null` when none is. `text` must be JSON that
+ * `JSON.parse` has read, so this only finds keys and never checks the syntax.
+ * SECURITY: `JSON.parse` keeps the later of two equal keys with no word, so a stored row a hand edit or a foreign writer
+ * gave a key twice read as its last copy: a grant appended below a subject's suspension lifted it, and the next write
+ * erased the lost one. A store refuses such a row as it refuses one it cannot parse.
+ * PERF: one pass over the text, with a set of keys for each object open at the time; run only where a row is read.
+ */
+export function iamDuplicateJsonKey(text: string): string | null {
+  // One entry for each object or array open at the point reached: an object's keys so far, or `null` for an array.
+  const open: (Set<string> | null)[] = []
+  let atKey = false
+  for (let i = 0; i < text.length; i++) {
+    const unit = text.charCodeAt(i)
+    if (unit === 0x22) {
+      const start = i
+      let escaped = false
+      for (i++; text.charCodeAt(i) !== 0x22; i++) {
+        if (text.charCodeAt(i) === 0x5c) {
+          escaped = true
+          i++
+        }
+      }
+      if (!atKey) continue
+      atKey = false
+      const keys = open[open.length - 1]
+      if (keys === null || keys === undefined) continue
+      const key = escaped ? (JSON.parse(text.slice(start, i + 1)) as string) : text.slice(start + 1, i)
+      if (keys.has(key)) return key
+      keys.add(key)
+    } else if (unit === 0x7b) {
+      open.push(new Set())
+      atKey = true
+    } else if (unit === 0x5b) {
+      open.push(null)
+    } else if (unit === 0x7d || unit === 0x5d) {
+      open.pop()
+    } else if (unit === 0x2c) {
+      // A comma in an object comes before a key; in an array, before a value.
+      atKey = open.length > 0 && open[open.length - 1] !== null
+    }
+  }
+  return null
+}
+
+/** How a report names a key {@link iamDuplicateJsonKey} found: quoted, and cut at 200 characters. */
+export function iamDuplicateKeyReport(key: string): string {
+  const quoted = JSON.stringify(key)
+  return `duplicate key ${quoted.length > 200 ? `${quoted.slice(0, 200)}...` : quoted}`
+}
