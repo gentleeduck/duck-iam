@@ -366,7 +366,7 @@ console.log(trace.summary)
 | --- | --- | --- |
 | `scopedRolesApplied` empty | The scope argument never reached the engine | Pass it as the 5th argument to `can` / `check`, or as `scope` on the batch check |
 | `scopedRolesApplied` empty, scope passed | No scoped row for that subject and scope | `adapter.assignRole(id, role, scope)`, or check the seeding promise was awaited |
-| Ancestor grant ignored | Engine is in the default `flat` mode | Set `scopeMode: 'hierarchical'` |
+| Ancestor grant ignored | Engine is in the default `flat` mode | Set `scopeMode: 'hierarchical'`. A rule pinned with `forScope('acme')` or `When.scope('acme')` still matches `acme` alone, so a hold written that way stops short of `acme.design` while the grant reaches it. Write such a hold as `scope eq 'acme'` or `scope starts_with 'acme.'`, with `whenAny` |
 | Nothing scoped ever resolves | The adapter does not implement `getSubjectScopedRoles` | It is optional on `IamAdapter.ISubjectStore`; all six adapters in the package implement it, your own may not |
 
 `explain()` is development-mode only and throws in production mode. See [explain](/duck-iam/advanced/explain).
