@@ -51,7 +51,7 @@ Every change to who a session is, or how strongly it was proven, mints a new row
 | `signin`, `re-auth`, `sign-up` | `flows.signIn`, `flows.completeSignUp` | revoked |
 | `step-up` | `flows.completeStepUp` | kept, marked not fresh |
 | `step-down`, `drift` | your code, the hijack `'rotate'` reaction | revoked |
-| `credential-change` | a password reset or change | every session of the identity revoked |
+| `credential-change` | a password reset or change | every session of the identity revoked, and every impersonation it holds as an operator ended |
 | `guest-promotion` | `sessions.promoteGuest` | revoked |
 | `impersonate-start`, `impersonate-release` | `flows.impersonate`, `flows.releaseImpersonation` | revoked |
 
@@ -69,9 +69,11 @@ await auth.sessions.revokeAllForIdentity(identity.id) // every device
 
 `revoke` and `revokeByHash` throw `AUTH_SESSION_REVOKED` for a session already gone; `.orNull()` reads a repeat as a no-op. `revokeAllExcept` revokes everything when `currentSid` matches nothing, rather than keep a session you did not mean to.
 
+`revokeAllForIdentity` and `revokeAllExcept` also end the impersonations the identity holds as an operator, in the same tenant context, with `session.revoked` and `identity.impersonation.ended`; `revokeAllForIdentities` ends them in every tenant. An impersonation's row belongs to the person acted as, so before this an operator signed out everywhere kept acting until the window closed. Each signs the identity out of its own sessions before it ends the impersonations, so one started meanwhile does not outlive it, and a store that fails to list them still leaves the identity signed out before the error is thrown.
+
 In a multi-tenant deployment pass the tenant (`{ tenantId }`) to `listForIdentity`, `revokeAllExcept` and `revokeAllForIdentity`; without it they reach only the sessions with no tenant, and [`ALL_TENANTS`](/duck-auth/advanced/multi-tenancy#every-tenant-at-once) every tenant's.
 
-On the Drizzle stores, a session minted just before `revokeAllForIdentity` runs but written just after it survives. The window is a few milliseconds. The memory and Redis stores refuse that write with `AUTH_STALE_WRITE`.
+On the Drizzle stores, a session minted just before `revokeAllForIdentity` runs but written just after it survives. The window is a few milliseconds. The memory and Redis stores refuse that write with `AUTH_STALE_WRITE`, and an impersonation row minted before its operator's last sign-out too. On every store, `impersonate-start` reads the operator's session again once its row is written, and removes the row and throws `AUTH_UNAUTHENTICATED` if a sign-out took that session meanwhile.
 
 ## Minting by hand
 

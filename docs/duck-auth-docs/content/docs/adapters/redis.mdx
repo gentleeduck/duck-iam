@@ -74,6 +74,18 @@ Production refuses the in-process version of every row above, `strict()` at boot
 
 Session updates are a compare-and-swap in Lua, so give the client `eval`. Without it, two concurrent writes to one session can lose the first.
 
+The session store writes these keys under its `prefix`:
+
+| Key | Holds |
+| --- | --- |
+| `<prefix>:sess:<sessionId>` | the session row |
+| `<prefix>:idx:identity:<identityId>` | a set of the identity's own sessions |
+| `<prefix>:idx:acting:<realIdentityId>` | a set of the sessions an operator acts in as someone else, expiring with `maxTtlSec` |
+| `<prefix>:exp` | a sorted set of the sessions by expiry |
+| `<prefix>:gc:lease` | the expiry sweep's lease |
+
+Signing an operator out reads `idx:acting` to end the impersonations they hold. The set may hold stale ids, which the reader skips. An impersonation opened before the upgrade that added the set joins it on its next write, such as the touch its next request makes.
+
 ## Idempotency
 
 `redisIdempotency` and `valkeyIdempotency` from `@gentleduck/auth/core/idempotency` replay a response for a repeated `Idempotency-Key`. The engine holds none; your route calls it:

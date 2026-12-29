@@ -111,7 +111,7 @@ errorToHttp(new AuthError('AUTH_RATE_LIMITED', { retryAfter: 30 }))
 | `AUTH_TENANT_SCOPE_VIOLATION` | 500 | A store answered a row from another tenant. |
 | `AUTH_INVALID_PARAMETERS` | 400 | A value a parser or store refused. |
 | `AUTH_NOT_ENOUGH_PARAMETERS` | 500 | A store call missing what it needs. |
-| `AUTH_MISCONFIGURED` | 500 | A config problem, found at boot or on first use. `meta.detail`. |
+| `AUTH_MISCONFIGURED` | 500 | A config problem, found at boot or on first use, such as a session store without `listActingBy` asked to open an impersonation. `meta.detail`. |
 | `AUTH_ADAPTER_FAILED` | 500 | The store's driver failed; the driver error is on `cause`. |
 | `AUTH_ADAPTER_UNAVAILABLE` | 503 | The store could not be reached. |
 
