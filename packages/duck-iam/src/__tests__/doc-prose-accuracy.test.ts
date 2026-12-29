@@ -828,6 +828,24 @@ describe('impersonation samples name the target and refuse an acting session at 
     expect(page).toContain('A gate that is not a rule sees none of this.')
   })
 
+  // SECURITY: the impersonation allow was the only vote on a pair no role granted, so every signed-in user could act as
+  // a member. The start was checked once, so a revoke, a ban in one org or a promoted target left the session running,
+  // and an acting session that stepped itself up to AAL 2 passed both delete rules.
+  it('grants impersonate to a support role, asks for it in the allow, and asks about the operator on each request', () => {
+    const page = read('docs/duck-iam-docs/content/docs/guides/auth-bridge.mdx')
+    expect(page).toContain("access.defineRole('support').grant('impersonate', 'user').build()")
+    const policy = codeBlocks(page).find((code) => code.includes("definePolicy('impersonation')")) ?? ''
+    expect(policy).toContain(".role('support')")
+    const handler = codeBlocks(page).find((code) => code.includes("app.delete('/api/orgs/:orgId/posts/:id'")) ?? ''
+    expect(handler).toContain('if (session.actingAs && !(await operatorMayAct(session, identity.id, post.orgId))) {')
+    expect(handler).toContain('await auth.sessions.revokeByHash(session.id).orNull()')
+    const helper = codeBlocks(page).find((code) => code.includes('async function operatorMayAct(')) ?? ''
+    expect(helper).toContain('auth.orgs.resolveMembership(scope, operatorId, ctx)')
+    expect(helper).toMatch(/action: 'impersonate',[\s\S]*\n {4}scope,\n/)
+    const highRisk = codeBlocks(page).find((code) => code.includes("definePolicy('high-risk')")) ?? ''
+    expect(highRisk.match(/\.attr\('impersonating', 'eq', false\)/g)?.length).toBe(2)
+  })
+
   it('every role-checking admin authorize refuses a session with actingAs', () => {
     const bad: string[] = []
     for (const page of ['express', 'nest', 'next']) {
