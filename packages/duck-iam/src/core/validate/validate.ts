@@ -547,6 +547,20 @@ export function validateRole(input: unknown): IamValidate.IResult {
   return withPatternBudget(() => checkRole(input))
 }
 
+/** Keys an {@link AccessControl.IRole} holds. */
+const ROLE_KEYS: ReadonlySet<string> = new Set([
+  'id',
+  'name',
+  'description',
+  'permissions',
+  'inherits',
+  'scope',
+  'metadata',
+])
+
+/** Keys an {@link AccessControl.IPermission} holds. */
+const PERMISSION_KEYS: ReadonlySet<string> = new Set(['action', 'resource', 'scope', 'conditions'])
+
 /** {@link validateRole}, inside the pattern budget of one role. */
 function checkRole(input: unknown): IamValidate.IResult {
   const issues: IamValidate.IIssue[] = []
@@ -557,6 +571,9 @@ function checkRole(input: unknown): IamValidate.IResult {
   }
 
   const r = input
+  // SECURITY: a key the engine does not read is a restriction never applied. `scopes` or `inherit` misspelt made a
+  // scoped role global, and `effect: 'deny'` on a permission granted it.
+  checkKnownKeys(r, ROLE_KEYS, '', issues)
 
   if (typeof r.id !== 'string' || !r.id) {
     issues.push({
@@ -618,6 +635,7 @@ function checkRole(input: unknown): IamValidate.IResult {
         })
         continue
       }
+      checkKnownKeys(perm, PERMISSION_KEYS, `permissions[${i}]`, issues)
       for (const field of ['action', 'resource'] as const) {
         const value = perm[field]
         if (typeof value !== 'string' || value === '') {

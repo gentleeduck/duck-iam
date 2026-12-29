@@ -5,7 +5,7 @@ import { PolicyBuilder } from '../../builder'
 import { evalConditionGroup } from '../../conditions/conditions'
 import { hasIamErrorCode } from '../../errors'
 import type { IamRequest } from '../../types'
-import { parsePolicyRow, validatePolicy } from '../validate'
+import { parsePolicyRow, parseRoleRow, validatePolicy, validateRole } from '../validate'
 
 function basePolicy(): Record<string, unknown> {
   return {
@@ -215,3 +215,39 @@ function firstRule(): Record<string, unknown> {
   const [rule] = basePolicy().rules as Record<string, unknown>[]
   return { ...rule }
 }
+
+// A role key the engine does not read is a restriction never applied: `effect: 'deny'` on a permission granted it,
+// a misspelt `conditions` made it unconditional and a misspelt `scope` made it global.
+describe('validateRole() refuses a key a role or a permission does not have', () => {
+  const grant = { action: 'delete', resource: 'post' }
+  it.each([
+    ['a permission effect', { permissions: [{ ...grant, effect: 'deny' }] }, 'permissions[0].effect'],
+    [
+      'a misspelt permission condition',
+      { permissions: [{ ...grant, condition: { all: [] } }] },
+      'permissions[0].condition',
+    ],
+    ['a misspelt permission scope', { permissions: [{ ...grant, scopes: ['org-1'] }] }, 'permissions[0].scopes'],
+    ['a misspelt role scope', { permissions: [grant], scopes: 'org-1' }, 'scopes'],
+    ['a misspelt role inherits', { inherit: ['viewer'], permissions: [grant] }, 'inherit'],
+  ])('%s', (_, fields, path) => {
+    const row = { id: 'moderator', name: 'Moderator', ...fields }
+    expect(validateRole(row).issues).toContainEqual(
+      expect.objectContaining({ code: 'UNKNOWN_FIELD', path, type: 'error' }),
+    )
+    expect(parseRoleRow(row)).toBeNull()
+  })
+
+  it('takes every key a role and a permission have', () => {
+    const row = {
+      description: 'd',
+      id: 'moderator',
+      inherits: ['viewer'],
+      metadata: { team: 'x' },
+      name: 'Moderator',
+      permissions: [{ action: 'delete', conditions: { all: [] }, resource: 'post', scope: 'org-1' }],
+      scope: 'org-1',
+    }
+    expect(validateRole(row)).toEqual({ issues: [], valid: true })
+  })
+})
