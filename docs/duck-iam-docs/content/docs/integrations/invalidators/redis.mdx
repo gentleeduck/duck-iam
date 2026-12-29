@@ -390,6 +390,8 @@ until a retry succeeds.
 </Callout>
 
 <Callout tone="warning" title="No subscription on Cloudflare Workers">
+The module imports `node:crypto`, so on Workers it loads only with the
+`nodejs_compat` compatibility flag set in your Wrangler config.
 On Workers no subscription outlives the request that opened it, so an isolate
 cannot hear a revoke made elsewhere. There the invalidator does not subscribe,
 warns once per channel, and `healthCheck()` reports `subscribed: false`. It
