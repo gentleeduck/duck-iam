@@ -17,12 +17,16 @@ should read it as `subject.grants.0.attributes.risk`. With more than one grant h
 the store's order, so a condition that must see every grant held there needs one condition per place it allows.
 
 **What a caller or a hook puts in `subject.grants` is replaced.** The engine sets it from the grants the check reads,
-also on a subject handed to `authorize()` and on one `beforeEvaluate` returns, so it cannot be forged. A grant the
-hook returns in `subject.scopedRoles` is read as it returned it, with its attributes and in its order, so a hook that
-marks a grant suspended is read the same way through both lists; a grant given is paired with the first the hook
-returned of its role and scope. A grant a hook adds merges no role, so it is not in `subject.grants`; one it leaves out
-while it keeps the role is merged, so it is, after the others. An app that kept a field of its own named `grants` on
-the subject should move it into `subject.attributes`. Hooks now see the extra field on the subject they are handed.
+also on a subject handed to `authorize()` and on one `beforeEvaluate` returns, so it cannot be forged. When
+`beforeEvaluate` returns `subject.scopedRoles`, each grant held keeps its place in `subject.grants` and takes the
+attributes of the grant the hook returned of the same role and scope, so a hook that marks a grant suspended is read
+the same way through both lists. The hook must return each grant held at the scope once, changed or not: one more or
+one fewer of a role and scope held there, or attributes nobody can read, is refused with `IAM_VALIDATION_FAILED`, so
+a hook 6.0.0 ran may now be refused: it should map the list it was handed, one grant for one. A grant it adds of a
+role and scope not held there merges no role, so it is not in `subject.grants`. All of a role and scope it leaves out,
+while it keeps the role, are still merged, so they are listed as given. An app that kept a field of its own named
+`grants` on the subject should move it into `subject.attributes`. Hooks now see the extra field on the subject they
+are handed.
 
 **What `afterEvaluate` writes to a grant it is handed reaches no later check.** 6.0.0 does not have this; it came with
 the change in this release that keeps the grants `beforeEvaluate` leaves out. When the hook returned a subject without

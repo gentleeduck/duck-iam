@@ -1015,9 +1015,9 @@ export interface IHandedRoles {
  * - For a subject with another id, nothing the engine added for the one handed over stays, unless the hook made a
  *   new list of roles, and the scoped roles merged are the ones it returns.
  * - `subject.grants` is set again, to the grants whose roles are merged at `scope`, as {@link grantsAt} reads them;
- *   what the hook left there is not read. Each is read as the `subject.scopedRoles` it returned holds it, with the
- *   attributes it returned, and in that order; see heldAsReturned. A grant it added there merges no role, so it is not
- *   among them, and one it left out whose role it kept still merges it, so it is, after the others.
+ *   what the hook left there is not read. Each has the attributes of the grant the `subject.scopedRoles` it returned
+ *   pairs it with. A grant it added there of a role and scope not held merges no role and is not among them. One more
+ *   or one fewer of a role and scope held there is refused, and none keeps them as given; see heldAsReturned.
  * The scoped roles are closed whether or not there is a scope, as {@link resolveSubject} and {@link closedSubject} close
  * them.
  * SECURITY: closed before the hook, against the rows read then, the roles kept an `inherits` edge a write removed
@@ -1089,14 +1089,15 @@ export function rederivedSubject(
   // hooks after it are handed this request as it is, and the grants of a subject this engine loaded are those it
   // holds for its next check: what `afterEvaluate` wrote to one applied to every later check.
   let scopedRoles = hooked && subject.scopedRoles !== undefined ? subject.scopedRoles : scoped
-  // SECURITY: `subject.grants` is the grants whose roles are merged above, whatever the hook left there: a grant it
-  // added to `subject.scopedRoles` is not held, and one it left out whose role it kept is. Each it returned is read as
-  // it returned it, so the two lists never tell one check two things about one grant: read as given, a grant the hook
-  // marked suspended was still read as active through `subject.grants`.
+  // SECURITY: `subject.grants` is the grants whose roles are merged above, whatever the hook left there, each with the
+  // attributes it returned in `subject.scopedRoles`, so the two lists never tell one check two things about one grant;
+  // see heldAsReturned. For a subject of another id the grants held are the ones it returned.
   let atScopeHeld: readonly IamRequest.IScopedRole[] = atScope ?? NO_GRANTS
   if (hooked) {
     if (scopedRoles === scoped && scoped !== undefined) scopedRoles = plainCopy(scoped)
-    else if (atScope !== undefined && Array.isArray(scopedRoles)) atScope = heldAsReturned(atScope, scopedRoles)
+    else if (atScope !== undefined && Array.isArray(scopedRoles) && subject.id === inputs.id) {
+      atScope = heldAsReturned(atScope, scopedRoles)
+    }
     atScopeHeld = atScope === undefined ? [] : plainCopy(atScope)
   }
   if (scopedRoles === undefined || scopedRoles === subject.scopedRoles) return withGrants(subject, final, atScopeHeld)
@@ -1107,44 +1108,120 @@ export function rederivedSubject(
  * Of `grants`, the scoped roles given, those `returned`, the list `beforeEvaluate` left in `subject.scopedRoles`, still
  * holds by role and scope, and with `held`, those whose role it is.
  */
+/** A grant of the `subject.scopedRoles` a hook returned, its fields read once. */
+interface IReturnedGrant {
+  readonly attributes: unknown
+  readonly role: unknown
+  readonly scope: unknown
+}
+
 /**
- * `held`, the grants merged at the scope, each as `returned`, the `subject.scopedRoles` a hook returned, holds it: the
- * grant there of its role and scope, paired by occurrence, in the order of `returned`. A grant of `returned` that pairs
- * with none of `held` is one the hook added, and is left out. One of `held` that pairs with none of `returned`, as the
- * hook left it out while it kept its role, comes after them, as it was given. See {@link rederivedSubject}.
+ * `held`, the grants merged at the scope, each with the attributes of the grant `returned`, the `subject.scopedRoles` a
+ * hook returned, pairs it with, in the order of `held`. A grant of `returned` of a role and scope none of `held` has is
+ * one the hook added, and is left out. See {@link rederivedSubject}.
+ * For each role and scope `held` has, `returned` must hold as many grants, or none: one more, which the hook added, or
+ * one fewer, cannot be paired, so the check is refused. With as many, a grant pairs first with one whose attributes are
+ * the same, then with the others in order, so a hook that only reorders them changes nothing. With none, the hook left
+ * them out while it kept the role, which keeps them, so they stay as given, as the merge reads them.
+ * SECURITY: read as given, a grant the hook marked suspended was read as active here while `subject.scopedRoles` read
+ * it suspended. Paired by occurrence alone, a copy the hook added of a held grant took its place. The attributes it
+ * returned are refused as the store's are, when nobody can read them.
+ * @throws `IAM_VALIDATION_FAILED` for a role and scope held whose grants cannot be paired, or attributes it returned
+ * that nobody can read.
  */
 function heldAsReturned(
   held: readonly IamRequest.IScopedRole[],
   returned: readonly unknown[],
 ): IamRequest.IScopedRole[] {
-  const waiting = new Map<unknown, Map<unknown, IamRequest.IScopedRole[]>>()
+  const byKey = new Map<unknown, Map<unknown, { held: number[]; returned: IReturnedGrant[] }>>()
   for (let i = 0; i < held.length; i++) {
     const grant = held[i] as IamRequest.IScopedRole
-    let byScope = waiting.get(grant.role)
+    let byScope = byKey.get(grant.role)
     if (byScope === undefined) {
       byScope = new Map()
-      waiting.set(grant.role, byScope)
+      byKey.set(grant.role, byScope)
     }
-    const queue = byScope.get(grant.scope)
-    if (queue === undefined) byScope.set(grant.scope, [grant])
-    else queue.push(grant)
+    const pairs = byScope.get(grant.scope)
+    if (pairs === undefined) byScope.set(grant.scope, { held: [i], returned: [] })
+    else pairs.held.push(i)
   }
-  const paired = new Set<IamRequest.IScopedRole>()
-  const out: IamRequest.IScopedRole[] = []
   for (let i = 0; i < returned.length; i++) {
     const grant = returned[i]
     if (typeof grant !== 'object' || grant === null) continue
-    const { role, scope } = grant as { role?: unknown; scope?: unknown }
-    const given = waiting.get(role)?.get(scope)?.shift()
-    if (given === undefined) continue
-    paired.add(given)
-    out.push(grant as IamRequest.IScopedRole)
+    const { attributes, role, scope } = grant as Partial<IReturnedGrant>
+    const pairs = byKey.get(role)?.get(scope)
+    if (pairs === undefined) continue
+    const bag = bagProblem(`subject.scopedRoles[${i}].attributes`, attributes)
+    if (bag !== undefined) refuseHookGrants(`\`beforeEvaluate\` returned a grant held at the scope whose ${bag}`)
+    pairs.returned.push({ attributes, role, scope })
   }
-  for (let i = 0; i < held.length; i++) {
-    const grant = held[i] as IamRequest.IScopedRole
-    if (!paired.has(grant)) out.push(grant)
+  const out: IamRequest.IScopedRole[] = held.slice()
+  for (const [role, byScope] of byKey) {
+    for (const [scope, pairs] of byScope) {
+      // None returned: the hook left them out while it kept the role, which keeps them, as given.
+      if (pairs.returned.length === 0) continue
+      if (pairs.returned.length !== pairs.held.length) {
+        refuseHookGrants(
+          `\`beforeEvaluate\` returned ${pairs.returned.length} of the ${pairs.held.length} grant(s) of ${quoted(role)} at ` +
+            `${quoted(scope)} the subject holds there in \`subject.scopedRoles\`; return each once, changed or not`,
+        )
+      }
+      const free = pairs.returned.slice()
+      const open: number[] = []
+      // Those whose attributes it left as they were first, so a hook that only reorders them changes nothing.
+      for (const at of pairs.held) {
+        const same = free.findIndex((grant) =>
+          sameValue(grant.attributes, (held[at] as IamRequest.IScopedRole).attributes, 0),
+        )
+        if (same === -1) open.push(at)
+        else out[at] = rowOf(free.splice(same, 1)[0] as IReturnedGrant)
+      }
+      for (let k = 0; k < open.length; k++) out[open[k] as number] = rowOf(free[k] as IReturnedGrant)
+    }
   }
   return out
+}
+
+/** A grant of the field read as `grant`, one a hook returned, holds it. */
+function rowOf(grant: IReturnedGrant): IamRequest.IScopedRole {
+  const { attributes, role, scope } = grant as IamRequest.IScopedRole
+  return attributes === undefined ? { role, scope } : { attributes, role, scope }
+}
+
+/** Throws `IAM_VALIDATION_FAILED` for the grants a hook returned, for `issue`. */
+function refuseHookGrants(issue: string): never {
+  return throwIamError('IAM_VALIDATION_FAILED', { issues: [issue], kind: 'request' })
+}
+
+/** The deepest {@link sameValue} compares two values before it calls them different. */
+const MAX_SAME_DEPTH = 64
+
+/**
+ * Whether `a` and `b`, attributes of two grants, hold the same: the same value, or lists or plain objects of the same
+ * keys whose values are the same, `depth` levels down. An object of a class is the same only as itself.
+ */
+function sameValue(a: unknown, b: unknown, depth: number): boolean {
+  if (Object.is(a, b)) return true
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null || depth > MAX_SAME_DEPTH) return false
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false
+    for (let i = 0; i < a.length; i++) if (!sameValue(a[i], b[i], depth + 1)) return false
+    return true
+  }
+  if (Array.isArray(b) || !isPlainBag(a) || !isPlainBag(b)) return false
+  const keys = Object.keys(a)
+  if (keys.length !== Object.keys(b).length) return false
+  for (const key of keys) {
+    if (!Object.hasOwn(b, key)) return false
+    if (!sameValue((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key], depth + 1)) return false
+  }
+  return true
+}
+
+/** Whether `value` is a plain object, of this realm's `Object.prototype` or none. */
+function isPlainBag(value: object): boolean {
+  const proto = Object.getPrototypeOf(value)
+  return proto === Object.prototype || proto === null
 }
 
 function grantsStillHeld(

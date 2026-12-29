@@ -51,10 +51,13 @@ export namespace IamRequest {
      * Set by the engine on every check before the conditions run, from the `scopedRoles` the check reads, after
      * `beforeEvaluate`: what a caller or a hook puts here is replaced. A condition reads a grant here by its place, as
      * `subject.grants.0.attributes.risk`.
-     * When `beforeEvaluate` returns `scopedRoles`, each grant held is read as it returned it: with the attributes it
-     * returned and in its order, a grant given paired with the first it returned of that role and scope. A grant it
-     * adds merges no role, so it is not listed. One it leaves out while it keeps the role in `roles` still merges it,
-     * so it is listed, after the others, as given.
+     * When `beforeEvaluate` returns `scopedRoles`, each grant held keeps its place here and takes the attributes of
+     * the grant it returned of the same role and scope, one whose attributes it left as they were first, so the two
+     * lists never tell a check two things about one grant. It must return each grant held at the scope once, changed
+     * or not: one more or one fewer of a role and scope held there is refused with `IAM_VALIDATION_FAILED`, as are
+     * attributes nobody can read. A grant it adds of a role and scope not held merges no role, so it is not listed.
+     * All of a role and scope it leaves out, while it keeps the role in `roles`, still merge it, so they are listed
+     * as given.
      */
     readonly grants?: readonly IScopedRole<TRole, TScope>[]
     /** Subject attributes available to conditions. */
