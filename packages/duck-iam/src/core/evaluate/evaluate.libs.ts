@@ -62,7 +62,9 @@ export function assertOwnRequest(request: IamRequest.IAccessRequest): void {
  * What is wrong with a bag of attributes a request hands over, if anything. Left out, or `null`, it is none. An
  * instance of a class is read as an object.
  * SECURITY: a condition reads an attribute by its key. A promise, a `Map`, a `Set`, a list, text or a function holds
- * no such key, so a deny on one was skipped while an allow on the type still applied.
+ * no such key, so a deny on one was skipped while an allow on the type still applied. A bag is told by its brand, not
+ * by its realm: a `Map` from a worker or `node:vm`, a `Date`, a boxed `Boolean`, `URLSearchParams` and a typed array
+ * hold no such key either, and `instanceof` knows none of them.
  */
 export function bagProblem(name: string, bag: unknown): string | undefined {
   if (bag == null) return undefined
@@ -73,7 +75,20 @@ export function bagProblem(name: string, bag: unknown): string | undefined {
   // PERF: `in` first, which runs no getter either. It runs for each bag of every check, and on Node it costs about 2 ns
   // where a prototype read costs 7.
   if ('then' in bag && isPromiseLike(bag)) return `\`${name}\` is a promise: await it first`
-  return undefined
+  // PERF: a bag of this realm's `Object.prototype` is plain, so only another one has its brand read.
+  if (isPlain(bag)) return undefined
+  const brand = brandOf(bag)
+  return brand === undefined ? undefined : `\`${name}\` is a ${brand}, not an object`
+}
+
+/**
+ * The brand of an object that holds no attributes, as `Map` or `Date`, or `undefined` for one read as an object: a
+ * plain object of any realm, one with no prototype, or an instance of a class.
+ * NOTE: the brand `Object.prototype.toString` reads, which a class's own `Symbol.toStringTag` changes too.
+ */
+function brandOf(bag: object): string | undefined {
+  const tag: string = Object.prototype.toString.call(bag)
+  return tag === '[object Object]' ? undefined : tag.slice(8, -1)
 }
 
 /**
@@ -441,12 +456,20 @@ const TARGET_KEYS: ReadonlySet<string> = new Set(['actions', 'resources', 'roles
  * of `null`. A key whose value is `undefined` is left out.
  * SECURITY: either was read as "no targets", so `{ role: ['admin'] }` or `{ roles: null }` applied the policy to
  * everyone. Refused at load, it would deny every check, so the evaluators read such a policy as Indeterminate, after
- * the tests that make it NotApplicable: `validatePolicy` refuses it on the write path.
+ * the tests that make it NotApplicable: `validatePolicy` refuses it on the write path. So is `targets` that is no plain
+ * object: a `Map`, an instance of a class whose getters name the lists, or `Object.create` of an object. It holds no
+ * key of its own to be refused for, while `targets.actions` is read through its prototype, or is not there at all.
+ * A plain object of another realm is read, as a test runner's `structuredClone` makes one.
+ * NOTE: a key made not enumerable with `Object.defineProperty` is not seen; no store, JSON or builder makes one.
  * PERF: no allocation; a policy with no `targets` costs one test.
  */
 export function targetsProblem(policy: AccessControl.IPolicy): string | undefined {
   const targets: unknown = policy.targets
   if (typeof targets !== 'object' || targets === null) return undefined
+  const proto: unknown = Object.getPrototypeOf(targets)
+  if (proto !== Object.prototype && proto !== null && !isObjectPrototypeOfAnotherRealm(proto)) {
+    return Array.isArray(targets) ? '`targets` is a list, not an object' : '`targets` is not a plain object'
+  }
   for (const key in targets) {
     if (!Object.hasOwn(targets, key)) continue
     const value: unknown = (targets as Record<string, unknown>)[key]
@@ -455,6 +478,19 @@ export function targetsProblem(policy: AccessControl.IPolicy): string | undefine
     if (value === null) return `\`targets.${key}\` is null`
   }
   return undefined
+}
+
+/**
+ * Whether `proto` is the `Object.prototype` of another realm: it has no prototype, and `isPrototypeOf` of its own. An
+ * object made with `Object.create(null)` to be a prototype holds no such method.
+ */
+function isObjectPrototypeOfAnotherRealm(proto: unknown): boolean {
+  return (
+    typeof proto === 'object' &&
+    proto !== null &&
+    Object.getPrototypeOf(proto) === null &&
+    Object.hasOwn(proto, 'isPrototypeOf')
+  )
 }
 
 /** Throws `IAM_EVALUATE_POLICY_TARGETS_UNREADABLE` for a policy whose `targets` cannot be read; see {@link targetsProblem}. */

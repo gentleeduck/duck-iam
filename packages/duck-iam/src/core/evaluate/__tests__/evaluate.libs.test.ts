@@ -1,6 +1,16 @@
+import vm from 'node:vm'
 import { describe, expect, it } from 'vitest'
 import type { AccessControl, IamRequest } from '../../types'
-import { combiners, policyApplies, policyTargetsActionResource, ruleApplies, ruleTargetsMatch } from '../evaluate.libs'
+import {
+  bagProblem,
+  combiners,
+  policyApplies,
+  policyTargetsActionResource,
+  ruleApplies,
+  ruleTargetsMatch,
+  targetsProblem,
+} from '../evaluate.libs'
+import { iamEvaluate, iamEvaluatePolicyFast } from '../evaluate.public'
 
 function makeReq(overrides: Partial<IamRequest.IAccessRequest> = {}): IamRequest.IAccessRequest {
   return {
@@ -147,5 +157,112 @@ describe('combiners', () => {
       expect(res.rule).toBeUndefined()
       expect(combiners[algo]([], 'allow').effect).toBe('allow')
     }
+  })
+})
+
+describe('bagProblem()', () => {
+  // Made in another realm, as a value from a worker, an iframe or `node:vm` is: `instanceof` knows none of them.
+  const foreign = vm.runInNewContext(
+    '({ map: new Map([["lockdown", true]]), set: new Set(["lockdown"]), plain: { lockdown: true } })',
+  )
+
+  it('refuses a bag that holds no keys a condition reads, from any realm', () => {
+    const bags: [string, unknown][] = [
+      ['a Map of another realm', foreign.map],
+      ['a Set of another realm', foreign.set],
+      ['a Boolean object', new Boolean(true)],
+      ['a Date', new Date(0)],
+      ['URLSearchParams', new URLSearchParams('lockdown=true')],
+      ['a typed array', new Uint8Array(1)],
+      ['a Number object', new Number(1)],
+      ['a String object', new String('lockdown')],
+    ]
+    for (const [name, bag] of bags) expect(bagProblem('environment', bag), name).toMatch(/^`environment` is a/)
+  })
+
+  it('reads a plain object of any realm, one with no prototype, and an instance of a class', () => {
+    class Session {
+      lockdown = true
+    }
+    const bags: [string, unknown][] = [
+      ['a plain object', { lockdown: true }],
+      ['a plain object of another realm', foreign.plain],
+      ['an object with no prototype', Object.assign(Object.create(null), { lockdown: true })],
+      ['an instance of a class', new Session()],
+    ]
+    for (const [name, bag] of bags) expect(bagProblem('environment', bag), name).toBeUndefined()
+  })
+
+  it('denies with a deny on the bag, where the bag from another realm skipped it', () => {
+    const lockdown: AccessControl.IPolicy = {
+      algorithm: 'deny-overrides',
+      id: 'lockdown',
+      name: 'lockdown',
+      rules: [
+        makeRule({
+          actions: ['*'],
+          conditions: { all: [{ field: 'environment.lockdown', operator: 'eq', value: true }] },
+          effect: 'deny',
+          id: 'd',
+          resources: ['*'],
+        }),
+        makeRule({ actions: ['*'], id: 'a', resources: ['*'] }),
+      ],
+    }
+    for (const environment of [foreign.map, new Boolean(true), new URLSearchParams('lockdown=true')]) {
+      expect(() => iamEvaluate([lockdown], makeReq({ environment }))).toThrow(
+        expect.objectContaining({ code: 'IAM_VALIDATION_FAILED' }),
+      )
+    }
+    expect(iamEvaluate([lockdown], makeReq({ environment: { lockdown: true } })).allowed).toBe(false)
+  })
+})
+
+describe('targetsProblem() refuses targets that are no plain object', () => {
+  const adminsOnly = (targets: unknown): AccessControl.IPolicy => ({
+    algorithm: 'deny-overrides',
+    id: 'admins',
+    name: 'Admins',
+    rules: [makeRule({ actions: ['*'], resources: ['*'] })],
+    targets: targets as never,
+  })
+  class Targets {
+    get roles() {
+      return ['admin']
+    }
+  }
+  const NOT_PLAIN: [string, () => unknown][] = [
+    ['a Map', () => new Map([['roles', ['admin']]])],
+    ['an instance of a class whose getter names the roles', () => new Targets()],
+    ['Object.create of an object', () => Object.create({ roles: ['admin'] })],
+    ['a list', () => [['admin']]],
+    [
+      'Object.create of an object with no prototype',
+      () => Object.create(Object.assign(Object.create(null), { role: ['admin'] })),
+    ],
+  ]
+
+  it.each(NOT_PLAIN)('%s', (_, targets) => {
+    expect(targetsProblem(adminsOnly(targets()))).toMatch(/^`targets` is/)
+  })
+
+  it.each(NOT_PLAIN)('so an editor is not let through by it: %s', (_, targets) => {
+    const allowed = () => {
+      try {
+        return iamEvaluate([adminsOnly(targets())], makeReq()).allowed
+      } catch {
+        return 'refused'
+      }
+    }
+    expect(allowed()).not.toBe(true)
+  })
+
+  it('reads a plain object, one with no prototype, and a plain object of another realm', () => {
+    expect(targetsProblem(adminsOnly({ roles: ['admin'] }))).toBeUndefined()
+    expect(targetsProblem(adminsOnly(vm.runInNewContext('({ roles: ["admin"] })')))).toBeUndefined()
+    // Read, the policy is about admins only, so not applicable to an editor; refused, it would throw.
+    expect(iamEvaluatePolicyFast(adminsOnly(vm.runInNewContext('({ roles: ["admin"] })')), makeReq())).toBeNull()
+    expect(targetsProblem(adminsOnly(Object.assign(Object.create(null), { roles: ['admin'] })))).toBeUndefined()
+    expect(iamEvaluate([adminsOnly({ roles: ['editor'] })], makeReq()).allowed).toBe(true)
   })
 })
