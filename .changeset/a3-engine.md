@@ -52,3 +52,9 @@ role where they answered, nor the assigned role where they came back, so a deny 
 permission was allowed. Both are now held there. This grants nothing more, as each role of the cycle carries the
 other's permissions already. `getEffectiveRoles()` now lists both roles of such a cycle at those scopes. No app needs to
 change.
+
+**A scoped grant whose roles reach one another only past 32 levels of `inherits` is refused.** This is a security
+weakness that 6.0.0 does not have. A role inherits the permissions of the roles at most 32 levels below it alone, but
+the engine held a role further down wherever a role above it was held, and that role then granted there by its own
+rules. Such a grant is now refused with `IAM_INHERITANCE_TOO_DEEP`, so its checks are denied, as for a grant of a role
+whose own chain is too deep. An app with such a catalog must shorten the chain.

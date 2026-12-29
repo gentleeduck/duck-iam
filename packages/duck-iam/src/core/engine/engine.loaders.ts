@@ -7,7 +7,7 @@ import { hasIamErrorCode, throwIamError } from '../errors'
 import { toErrorMessage } from '../errors/normalize'
 import { assertReadableRows, bagProblem } from '../evaluate/evaluate.libs'
 import { resolveEffectiveRoles, rolesToPolicy } from '../rbac'
-import { namedScope } from '../rbac/rbac.libs'
+import { MAX_INHERITANCE_DEPTH, namedScope, roleOutOfReach } from '../rbac/rbac.libs'
 import type { AccessControl, IamAdapter, IamPrimitives, IamRequest } from '../types'
 import type { IEngineInFlightBag, ISingleFlightSlot } from './engine.invalidation'
 import {
@@ -473,7 +473,8 @@ function inheritedPlaces(
  * and it are held where those answer. Holding a role there grants nothing more, since each permission of the role below
  * is one of the role above already, gated alike.
  * NOTE: the assigned role keeps the scope it was assigned at, as in 6.0.0, and is held elsewhere only where its own
- * permissions come back to it.
+ * permissions come back to it. Every role a role above reaches is within {@link MAX_INHERITANCE_DEPTH} of it, or the
+ * grant is refused with `IAM_INHERITANCE_TOO_DEEP`, so each permission it passes on is one of the role above.
  */
 function placesOf(
   deps: IClosingDeps,
@@ -516,6 +517,11 @@ function placesOf(
     const at = tags.get(above)
     // A grant at `''` or at none is held nowhere, so nothing reaches anything through it.
     if (typeof at !== 'string' || at === '') continue
+    // SECURITY: `rolesToPolicy` gives a role the permissions of the roles at most MAX_INHERITANCE_DEPTH levels below it
+    // alone. One met further down was held where a permission it does not pass on reached, and granted there by its
+    // own rules. So it is refused, as `resolveEffectiveRoles` refuses one too deep below the assigned role.
+    const tooFar = roleOutOfReach([above], byId)
+    if (tooFar !== undefined) throwIamError('IAM_INHERITANCE_TOO_DEEP', { ...tooFar, limit: MAX_INHERITANCE_DEPTH })
     const visited = new Set([above])
     const next = [...inheritsOf(byId, above)]
     for (let below = next.pop(); below !== undefined; below = next.pop()) {

@@ -142,3 +142,48 @@ it('lets the person back in once the chain is shorter', async () => {
   await engine.admin.saveRole({ id: 'step-1', name: 'step-1', permissions: [] })
   expect(await engine.can('u1', 'read', POST)).toBe(true)
 })
+
+// SECURITY: `rolesToPolicy` gives a role the permissions of the roles at most 32 levels below it alone. A role reached
+// from another role of a scoped grant's closure only past that was held where a permission it does not pass on reached,
+// and granted there by its own rules. Here `chain-0` declares org-x and reaches `chain-34` 34 levels down; `lead`
+// inherits every link directly, so its own closure is within reach.
+describe('a scoped grant whose roles reach one another past the limit', () => {
+  const LINKS = 34
+  const link = (level: number) => `chain-${level}`
+  const roles: AccessControl.IRole[] = [
+    ...Array.from({ length: LINKS + 1 }, (_, level) => ({
+      id: link(level),
+      name: link(level),
+      permissions: level === LINKS ? [{ action: 'read', resource: 'doc' }] : [],
+      ...(level === 0 && { scope: 'org-x' }),
+      ...(level < LINKS && { inherits: [link(level + 1)] }),
+    })),
+    {
+      id: 'lead',
+      inherits: Array.from({ length: LINKS + 1 }, (_, level) => link(level)),
+      name: 'Lead',
+      permissions: [],
+    },
+  ]
+
+  it.each(['flat', 'hierarchical'] as const)('is refused, so it grants nowhere, %s', async (scopeMode) => {
+    const errors: unknown[] = []
+    const adapter = new IamMemoryAdapter({ roles })
+    await adapter.assignRole('alice', 'lead', 'org-a')
+    const engine = new IamEngine({ adapter, hooks: { onError: (err) => void errors.push(err) }, scopeMode })
+    const doc = { attributes: {}, type: 'doc' }
+    expect(await engine.can('alice', 'read', doc, undefined, 'org-x')).toBe(false)
+    expect(await engine.can('alice', 'read', doc, undefined, 'org-a')).toBe(false)
+    const subject = { attributes: {}, id: 'alice', roles: [], scopedRoles: [{ role: 'lead', scope: 'org-a' }] }
+    expect(await engine.authorize({ action: 'read', resource: doc, scope: 'org-x', subject })).toBe(false)
+    expect(errors.length).toBeGreaterThan(0)
+    expect(errors.every((err) => hasIamErrorCode(err, 'IAM_INHERITANCE_TOO_DEEP'))).toBe(true)
+  })
+
+  it('as a grant of the role everywhere, is not refused, and grants where its rules reach', async () => {
+    const adapter = new IamMemoryAdapter({ assignments: { alice: ['lead'] }, roles })
+    const engine = new IamEngine({ adapter })
+    const doc = { attributes: {}, type: 'doc' }
+    expect(await engine.can('alice', 'read', doc, undefined, 'org-a')).toBe(true)
+  })
+})
