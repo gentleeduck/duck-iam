@@ -2,6 +2,8 @@ import type { AccessControl, IamPrimitives, IamRequest } from '.'
 /**
  * The storage contract every adapter implements, plus the types its methods exchange. Type-only.
  * Optional members are capabilities: the engine falls back when an adapter omits one.
+ * SECURITY: every write throws when the store fails it. The engine takes a write that resolves as done: it clears its
+ * caches and sends the mutation event, so a revoke that swallowed the error reported a grant gone that still granted.
  */
 export namespace IamAdapter {
   /**
@@ -25,7 +27,11 @@ export namespace IamAdapter {
     readonly scope?: TScope
   }
 
-  /** A triple plus the per-grant extras {@link ISubjectStore.assignRole} accepts. */
+  /**
+   * A triple plus the per-grant extras {@link ISubjectStore.assignRole} accepts.
+   * NOTE: the window and the attributes go under `opts`. Beside the triple, as a row read from a grants table holds
+   * them, no adapter reads them, and the grant is written permanent and with no attributes.
+   */
   export interface IAssignRow<TRole extends string = string, TScope extends string = string>
     extends ITripleRow<TRole, TScope> {
     readonly opts?: IAssignOptions
@@ -53,10 +59,6 @@ export namespace IamAdapter {
   }
 
   /**
-   * Names who is performing a write; fills `created_by` / `updated_by` where the schema has them.
-   * Adapters without those columns ignore it, since the mutation event carries the actor anyway.
-   */
-  /**
    * Of the ids handed to {@link IAdapter.idsKeptAsOne}, the first one the store keeps as one with another: `with` is the
    * index of an earlier one of them, or `'stored'` for a row stored under another spelling of it.
    */
@@ -65,6 +67,10 @@ export namespace IamAdapter {
     readonly with: number | 'stored'
   }
 
+  /**
+   * Names who is performing a write; fills `created_by` / `updated_by` where the schema has them.
+   * Adapters without those columns ignore it, since the mutation event carries the actor anyway.
+   */
   export interface IActorOptions {
     readonly actor?: string
   }
@@ -84,11 +90,17 @@ export namespace IamAdapter {
     TResource extends string = string,
     TRole extends string = string,
   > {
-    /** Returns all stored policies. Called by the engine on cache miss. */
+    /**
+     * Returns every stored policy. Called by the engine on cache miss.
+     * SECURITY: every one, read past any page or row cap of the driver, such as the 1,000 rows PostgREST answers by
+     * default. A policy left out is a deny dropped, with no error.
+     */
     listPolicies(opts?: IReadOptions): Promise<AccessControl.IPolicy<TAction, TResource, TRole>[]>
     /** Returns a single policy by ID, or `null` if not found. */
     getPolicy(id: string, opts?: IReadOptions): Promise<AccessControl.IPolicy<TAction, TResource, TRole> | null>
     /**
+     * Upsert keyed on `policy.id`: a second save replaces the whole row, its rules too, so a rule the new row leaves out
+     * is gone. A rule id is the policy's own, and two policies may hold the same one.
      * Engine invalidates its policy cache after this call.
      * `opts.actor` fills `created_by` on first write and `updated_by` after, where the schema has them.
      */
@@ -111,15 +123,23 @@ export namespace IamAdapter {
     TRole extends string = string,
     TScope extends string = string,
   > {
-    /** Returns all stored roles. Called by the engine on cache miss. */
+    /**
+     * Returns every stored role, read past any page or row cap of the driver, as {@link IPolicyStore.listPolicies}
+     * does; a deleted role is listed no more. Called by the engine on cache miss.
+     */
     listRoles(opts?: IReadOptions): Promise<AccessControl.IRole<TAction, TResource, TRole, TScope>[]>
     /** Returns a single role by ID, or `null` if not found. */
     getRole(id: string, opts?: IReadOptions): Promise<AccessControl.IRole<TAction, TResource, TRole, TScope> | null>
-    /** Engine invalidates its role cache after this call. */
+    /**
+     * Upsert keyed on `role.id`: a second save replaces the whole row, its permissions and `inherits` too.
+     * Engine invalidates its role cache after this call.
+     */
     saveRole(role: AccessControl.IRole<TAction, TResource, TRole, TScope>, opts?: IActorOptions): Promise<void>
     /**
-     * Removes the role and every grant that named it. Engine invalidates its role cache after this call.
-     * SECURITY: the cascade is contract; a leftover grant comes back to life if a role is recreated under the same id.
+     * Removes the role, every grant that named it at every scope, and its id from every other role's `inherits`. Engine
+     * invalidates its role cache after this call.
+     * SECURITY: the cascade is contract, and the grants are deleted, not only left out of the reads, as a join on the
+     * roles table would. A leftover grant comes back to life if a role is saved again under the same id.
      */
     deleteRole(id: string): Promise<void>
   }
@@ -132,22 +152,41 @@ export namespace IamAdapter {
    */
   export interface ISubjectStore<TRole extends string = string, TScope extends string = string> {
     /**
-     * Returns the subject's GLOBAL (unscoped) role IDs.
+     * Returns the subject's GLOBAL (unscoped) role IDs, of the grants live at a clock read before the query: from
+     * `startsAt`, inclusive, to `expiresAt`, exclusive.
      * SECURITY: never collapse scoped assignments into this list; surface them via {@link IamAdapter.ISubjectStore.getSubjectScopedRoles}.
      */
     getSubjectRoles(subjectId: string, opts?: IReadOptions): Promise<TRole[]>
-    /** Scoped role assignments. Optional - only when multi-tenant scoped roles are in use. */
+    /**
+     * Scoped role assignments, each with the attributes stored on its grant. Optional - only when multi-tenant scoped
+     * roles are in use.
+     * SECURITY: only the grants live at a clock read before the query, as {@link ISubjectStore.getSubjectRoles}
+     * answers. The engine reads no window off an entry, so an ended scoped grant answered here keeps granting.
+     */
     getSubjectScopedRoles?(subjectId: string, opts?: IReadOptions): Promise<IamRequest.IScopedRole<TRole, TScope>[]>
     /**
      * Assigns a role to a subject, optionally within a scope.
      * SECURITY: throws if `opts` cannot be stored (a bounded grant must not become permanent) or the role is unknown.
      */
     assignRole(subjectId: string, roleId: TRole, scope?: TScope, opts?: IAssignOptions): Promise<void>
-    /** Revokes a role, optionally within a scope. `opts.actor` is advisory; see {@link IRevokeOptions}. */
+    /**
+     * Revokes a role at `scope`, or with no `scope` at every scope. `opts.actor` is advisory; see {@link IRevokeOptions}.
+     * SECURITY: with no `scope`, every grant of the role goes, the scoped ones too, not the unscoped grant alone. The
+     * admin router's revoke and an offboarding pass no scope to mean everywhere, and an adapter that took only the
+     * unscoped row left every org grant granting. No form removes the unscoped grant alone. It resolves with nothing, so
+     * it cannot say whether a grant was there; {@link ISubjectStore.revokeRoleMany} reports which rows it removed.
+     */
     revokeRole(subjectId: string, roleId: TRole, scope?: TScope, opts?: IRevokeOptions): Promise<void>
     /**
-     * Moves a `(subjectId, roleId, fromScope)` assignment to `toScope` in one write. Returns `false` when none matches,
-     * and the engine then writes nothing. An adapter with no in-place update omits it: the engine revokes and assigns.
+     * Moves a `(subjectId, roleId, fromScope)` assignment to `toScope` in one write, keeping its `startsAt`, `expiresAt`
+     * and attributes. An adapter with no in-place update omits it: the engine revokes and assigns.
+     * When the subject already holds the role at `toScope` on the same terms, the source row goes and the held one
+     * stays; on other terms, it throws `IAM_ASSIGN_GRANT_HELD` and writes nothing. `''` and `'*'` as `toScope` throw
+     * `IAM_SCOPE_INVALID`.
+     * SECURITY: `false` means no row was moved or deleted, judged by what the write touched, not by a read before it,
+     * and the engine then writes nothing and sends no event. An adapter that cannot find the row, such as one that
+     * cannot tell an unscoped row from a scoped one, throws: `false` there tells the engine the grant is not held, and
+     * the move is reported applied while the grant stays where it was.
      */
     updateAssignmentScope?(
       subjectId: string,
@@ -162,7 +201,12 @@ export namespace IamAdapter {
      * NOTE: take indices from `RETURNING`, never an extra read; credit each write once, as `creditWrites` does.
      */
     assignRoleMany?(rows: readonly IAssignRow<TRole, TScope>[]): Promise<readonly number[] | null>
-    /** Set-based revoke. See {@link IamAdapter.ISubjectStore.assignRoleMany}. */
+    /**
+     * Set-based revoke; returns the indices of the rows that removed a grant, as
+     * {@link IamAdapter.ISubjectStore.assignRoleMany} does.
+     * SECURITY: a row with no `scope` removes the role at every scope, as {@link ISubjectStore.revokeRole} does. A
+     * delete that matched the row's scope as a value took the unscoped grant alone and left every org grant.
+     */
     revokeRoleMany?(rows: readonly IRevokeRow<TRole, TScope>[]): Promise<readonly number[] | null>
     /**
      * `false` declares that no grant this store holds has a `startsAt` or an `expiresAt`. With no
@@ -171,14 +215,18 @@ export namespace IamAdapter {
      */
     readonly storesGrantWindows?: boolean
     /**
-     * Epoch ms of the earliest future `startsAt` / `expiresAt` among the subject's grants, or `null` when none.
-     * SECURITY: the engine caps the subject's cache entry there, so a grant stops granting when it expires.
+     * Epoch ms of the earliest `startsAt` / `expiresAt` among the subject's grants that is ahead of a clock read before
+     * the query, or one that passed shortly before it (Drizzle names one up to a second old), or `null` when none. The
+     * roles read runs beside this one, and a grant that ended between the two clocks was live to that read.
+     * SECURITY: the engine caps the subject's cache entry there, so a grant stops granting when it expires. A bound
+     * already past caches nothing.
      */
     getSubjectGrantBoundary?(subjectId: string, opts?: IReadOptions): Promise<number | null>
     /** Returns the attribute bag for a subject. */
     getSubjectAttributes(subjectId: string, opts?: IReadOptions): Promise<IamPrimitives.Attributes>
     /**
-     * Shallow-merges `attrs` into the subject's bag: `null` clears a key, keys absent from `attrs` must be kept.
+     * Shallow-merges `attrs` into the subject's bag: each key's value replaces the stored one whole, a list or a record
+     * too, `null` clears a key, and keys absent from `attrs` must be kept.
      * `opts.actor` fills the provenance columns where the schema has them.
      */
     setSubjectAttributes(subjectId: string, attrs: IamPrimitives.Attributes, opts?: IActorOptions): Promise<void>
