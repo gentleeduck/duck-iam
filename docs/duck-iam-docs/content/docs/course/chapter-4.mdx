@@ -352,7 +352,7 @@ Each `IPolicyTrace` carries `policyId`, `policyName`, `algorithm`, `targetMatch`
 await engine.admin.savePolicy(policy)          // invalidates the policy cache
 await engine.admin.deletePolicy('old-policy')  // invalidates the policy cache
 await engine.admin.saveRole(role)              // invalidates roles + subjects holding role.id
-await engine.admin.deleteRole('reviewer')      // invalidates roles + subjects holding that ID
+await engine.admin.deleteRole('reviewer')      // revokes every grant of it, invalidates roles + subjects holding that ID
 await engine.admin.assignRole('alice', 'editor')          // invalidates alice
 await engine.admin.revokeRole('alice', 'editor')          // invalidates alice
 await engine.admin.assignRole('alice', 'admin', 'team-acme')  // scoped, chapter 5
@@ -375,7 +375,7 @@ const result = await engine.admin.import(snapshot, { mode: 'merge' })
 // { policiesAdded, policiesDeleted, rolesAdded, rolesDeleted }
 ```
 
-`export()` is a *configuration* snapshot: policies and roles only. Subjects and assignments are user data, vary per environment, and most adapters cannot enumerate them cheaply. `mode: 'merge'` (the default) upserts; `mode: 'replace'` first deletes everything not in the snapshot. A `schemaVersion` mismatch throws before any write.
+`export()` is a *configuration* snapshot: policies and roles only. Subjects and assignments are user data, vary per environment, and most adapters cannot enumerate them cheaply. `mode: 'merge'` (the default) upserts: it overwrites every stored row whose ID the snapshot holds and leaves the rest alone. `mode: 'replace'` does the same and also deletes every stored policy and role the snapshot does not hold, in the [order the admin page gives](/duck-iam/advanced/engine/admin#import): what can only take access away first, what can only add it last. A role it deletes is taken from everyone who held it, for good: saving the role again, or importing a snapshot that holds it, gives it to nobody. `deleteRole` does the same. A `schemaVersion` mismatch throws before any write.
 
 <Callout tone="warning" title="Guard the admin surface">
 `engine.admin` performs no authorization of its own. Anything that reaches `savePolicy` or `assignRole` can rewrite your entire authorization model. Put your own check in front of every admin route.
