@@ -2485,43 +2485,64 @@ describe('an admin write the request was answered during', () => {
 // SECURITY: a write that failed after a timeout answered went to onError on a response already sent, with no guard on
 // a late answer. An onError that answers from a timer then wrote to the sent response, and Node's throw reached no
 // one, which can stop the process. The late answer is dropped and logged, as a hook's is.
-describe('an onError that answers late, after the request was answered during a failed write', () => {
-  it('is dropped and logged, and nothing throws', async () => {
+describe('an onError on an admin write that failed', () => {
+  /**
+   * Runs an assign whose write answers through `res` with `answer`, then throws, and hands the error to `onError`.
+   * Resolves once the router has answered.
+   */
+  async function failedWrite(
+    res: ExpressLikeResponse,
+    answer: (r: ExpressLikeResponse) => void,
+    onError?: (err: Error, req: unknown, r: ExpressLikeResponse) => unknown,
+  ): Promise<void> {
+    const engine = makeEngine()
+    const handlers: Record<string, (req: never, res: never) => Promise<void>> = {}
+    const record = (verb: string) => (path: string, h: (req: never, res: never) => Promise<void>) => {
+      handlers[`${verb} ${path}`] = h
+    }
+    iamAdminRouter(engine, { authorize: () => true, ...(onError ? { onError: onError as never } : {}) })(
+      () => ({ delete: record('DELETE'), get: record('GET'), post: record('POST'), put: record('PUT') }) as never,
+    )
+    vi.spyOn(engine.admin, 'assignRole').mockImplementation(async () => {
+      answer(res)
+      throw new Error('connection reset')
+    })
+    await handlers['POST /subjects/:id/roles']!(
+      {
+        body: { roleId: 'editor' },
+        headers: JSON_TYPE,
+        method: 'POST',
+        params: { id: 'user-1' },
+        path: '/subjects/user-1/roles',
+      } as never,
+      res as never,
+    )
+  }
+
+  const timedOut = (r: ExpressLikeResponse): void => {
+    r.status(503).json({ error: 'timeout' })
+  }
+
+  /** A handler that streams a body and fails halfway through it. */
+  const halfStreamed = (r: ExpressLikeResponse): void => {
+    r.writeHead(200, { 'content-type': 'text/plain' })
+    r.write('the first half')
+  }
+
+  it('one that answers late, after the request was answered, is dropped and logged, and nothing throws', async () => {
     const warned = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     try {
-      const engine = makeEngine()
-      const handlers: Record<string, (req: never, res: never) => Promise<void>> = {}
-      const record = (verb: string) => (path: string, h: (req: never, res: never) => Promise<void>) => {
-        handlers[`${verb} ${path}`] = h
-      }
       const res = new ExpressLikeResponse()
       let answeredLate!: () => void
       const late = new Promise<void>((resolve) => {
         answeredLate = resolve
       })
-      iamAdminRouter(engine, {
-        authorize: () => true,
-        onError: (_err, _req, r) => {
-          setTimeout(() => {
-            ;(r as unknown as ExpressLikeResponse).late(() => r.status(500).json({ error: 'late' }))
-            answeredLate()
-          }, 5)
-        },
-      })(() => ({ delete: record('DELETE'), get: record('GET'), post: record('POST'), put: record('PUT') }) as never)
-      vi.spyOn(engine.admin, 'assignRole').mockImplementation(async () => {
-        res.status(503).json({ error: 'timeout' })
-        throw new Error('connection reset')
+      await failedWrite(res, timedOut, (_err, _req, r) => {
+        setTimeout(() => {
+          r.late(() => r.status(500).json({ error: 'late' }))
+          answeredLate()
+        }, 5)
       })
-      await handlers['POST /subjects/:id/roles']!(
-        {
-          body: { roleId: 'editor' },
-          headers: JSON_TYPE,
-          method: 'POST',
-          params: { id: 'user-1' },
-          path: '/subjects/user-1/roles',
-        } as never,
-        res as never,
-      )
       await late
       expect(res.refused).toEqual([])
       expect(await res.sent()).toEqual({ body: '{"error":"timeout"}', status: 503 })
@@ -2529,5 +2550,97 @@ describe('an onError that answers late, after the request was answered during a 
     } finally {
       warned.mockRestore()
     }
+  })
+
+  it('one that stays silent and answers after the default 500 is dropped and logged', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      const res = new ExpressLikeResponse()
+      const done = failedWrite(
+        res,
+        () => undefined,
+        (_err, _req, r) => {
+          setTimeout(() => r.late(() => r.status(418).json({ error: 'late' })), GRACE_MS + 500)
+        },
+      )
+      await vi.advanceTimersByTimeAsync(GRACE_MS)
+      await done
+      await vi.advanceTimersByTimeAsync(500)
+      expect(res.refused).toEqual([])
+      expect((await res.sent()).status).toBe(500)
+      expect(warned.mock.calls.map((c) => String(c[0])).join('\n')).toContain('dropped a late')
+    } finally {
+      warned.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it('one that answers within its time and again later has the second answer dropped and logged', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      const res = new ExpressLikeResponse()
+      const done = failedWrite(
+        res,
+        () => undefined,
+        (_err, _req, r) => {
+          setTimeout(() => r.late(() => r.status(502).json({ error: 'first' })), 10)
+          setTimeout(() => r.late(() => r.status(418).json({ error: 'second' })), GRACE_MS + 500)
+        },
+      )
+      await vi.advanceTimersByTimeAsync(10)
+      await done
+      await vi.advanceTimersByTimeAsync(GRACE_MS + 500)
+      expect(res.refused).toEqual([])
+      expect(await res.sent()).toEqual({ body: '{"error":"first"}', status: 502 })
+      expect(warned.mock.calls.map((c) => String(c[0])).join('\n')).toContain('dropped a late')
+    } finally {
+      warned.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  // A response that started and did not end is no answer yet. Its body is cut off, so the client sees it fail, and is
+  // never ended as if it were complete.
+  it('the default on a body streamed halfway cuts the response off', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    try {
+      const res = new ExpressLikeResponse()
+      const done = failedWrite(res, halfStreamed)
+      await vi.advanceTimersByTimeAsync(GRACE_MS)
+      await done
+      expect(res.destroyed).toBe(true)
+      expect(res.writableEnded).toBe(false)
+    } finally {
+      logged.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it('one that sets a header on a body streamed halfway, then ends it, has the response cut off', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    try {
+      const res = new ExpressLikeResponse()
+      await failedWrite(res, halfStreamed, (_err, _req, r) => {
+        r.setHeader('x-error', 'write failed')
+        r.end()
+      })
+      expect(res.destroyed).toBe(true)
+      expect(res.writableEnded).toBe(false)
+    } finally {
+      logged.mockRestore()
+    }
+  })
+
+  it('control: one that ends a body streamed halfway itself is left to do so', async () => {
+    const res = new ExpressLikeResponse()
+    await failedWrite(res, halfStreamed, (_err, _req, r) => {
+      r.end(' and an error note')
+    })
+    expect(res.destroyed).toBe(false)
+    expect(await res.sent()).toMatchObject({ status: 200 })
+    expect(res.writableEnded).toBe(true)
   })
 })

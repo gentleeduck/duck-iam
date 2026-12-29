@@ -402,14 +402,45 @@ function noteDeferredAnswers(res: Res): void {
  * NOTE: its callers run {@link noteDeferredAnswers} before the hook.
  */
 async function answerIfSilent(res: Res, fallback: (res: Res) => void, hook: string): Promise<void> {
-  if (!awaitingAnswer(res)) return
+  if (!awaitingAnswer(res)) return dropOnceAnswered(res, hook)
   await lateAnswer(res)
   // Sent the default while the file or the view is looked up, Express would refuse the file, or hand on a missing view,
   // and close the connection.
   if (answeringLater.has(res) && awaitingAnswer(res)) await lateAnswer(res)
-  if (!awaitingAnswer(res)) return
+  if (!awaitingAnswer(res)) return dropOnceAnswered(res, hook)
   dropLateAnswers(res, hook)
   fallback(res)
+}
+
+/**
+ * After a hook that answered, in time or late: a second answer it sends from a timer is dropped.
+ * SECURITY: without it, that answer wrote to a sent response, and Node's throw reached no one.
+ */
+function dropOnceAnswered(res: Res, hook: string): void {
+  if (headersSent(res)) dropLateAnswers(res, hook)
+}
+
+/** Whether the headers went out and the body has not ended: a response that is still being written. */
+function unfinished(res: Res): boolean {
+  return headersSent(res) && Reflect.get(res, 'writableEnded') === false
+}
+
+/**
+ * After `onError` returned on a response whose body had started and not ended, as a handler streaming one leaves it
+ * when it fails: the hook may end it, in its time; else it is cut off, so the client sees the answer fail.
+ * SECURITY: never ended for it, which would pass the half-written body off as a complete answer.
+ */
+async function endedOrCutOff(res: Res, hook: string): Promise<void> {
+  if (unfinished(res)) await lateAnswer(res)
+  dropLateAnswers(res, hook)
+  if (!unfinished(res) || Reflect.get(res, 'destroyed') === true) return
+  logHook('warn', `${hook} did not end a response that had started - the response was cut off`)
+  try {
+    const destroy: unknown = Reflect.get(res, 'destroy')
+    if (typeof destroy === 'function') Reflect.apply(destroy, res, [])
+  } catch {
+    // The connection is gone already.
+  }
 }
 
 /**
@@ -457,11 +488,16 @@ function answeredBeforeFailing(res: Res, hook: string, err: Error): void {
  */
 async function answerError(err: Error, req: Req, res: Res, onError: IamExpress.OnErrorHandler): Promise<void> {
   noteDeferredAnswers(res)
-  // SECURITY: an answer already sent, as a request timeout sends it, leaves `onError` nothing to answer. One that
-  // answers from a timer would write to the sent response, and Node's throw would reach no one, which stops the process.
-  if (headersSent(res)) dropLateAnswers(res, 'onError')
+  // SECURITY: an answer sent in full already, as a request timeout sends it, leaves `onError` nothing to answer. One
+  // that answers from a timer would write to the sent response, and Node's throw would reach no one, which stops the
+  // process. A body still being written is not wrapped first: the hook may end it, and a header it sets must still
+  // throw, so that the response is cut off rather than ended short.
+  const started = unfinished(res)
+  if (headersSent(res) && !started) dropLateAnswers(res, 'onError')
   const failed = await hookFailure(() => onError(err, req, res))
-  if (failed === undefined) return answerIfSilent(res, internalError, 'onError')
+  if (failed === undefined) {
+    return started ? endedOrCutOff(res, 'onError') : answerIfSilent(res, internalError, 'onError')
+  }
   // The failed hook may still answer from a timer it set, after the 500 below.
   dropLateAnswers(res, 'onError')
   if (headersSent(res)) return answeredBeforeFailing(res, 'onError', failed.error)
