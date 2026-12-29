@@ -75,6 +75,11 @@ export interface NestExecutionContext {
   getHandler(): object
   /** The controller class. Nest's context always has it; `infer: true` reads the controller's path from it. */
   getClass?(): object
+  /**
+   * The transport: `'http'`, `'rpc'`, `'ws'` or `'graphql'`. Nest's context always has it; one without it is read as
+   * HTTP. The guard is for HTTP routes, and refuses a decorated handler on any other.
+   */
+  getType?(): string
 }
 
 /**
@@ -567,7 +572,8 @@ const TWO_REQUIREMENTS_META: IHandlerMeta = { meta: undefined, present: true, re
 
 /**
  * Builds a NestJS `canActivate` that reads {@link IamAuthorize} metadata off the handler and runs `engine.can(...)`.
- * Handlers without metadata are allowed.
+ * Handlers without metadata are allowed. It is for HTTP routes: a decorated handler on a microservice, gateway or
+ * GraphQL context is refused, whatever `onError` answers.
  *
  * SECURITY: a rule reading `resource.attributes.*` sees only what `getResourceAttributes` returns. Without it a
  * condition that needs a value is false, and a negated one (`neq`, `nin`, `not_contains`, `not_exists`) is true.
@@ -666,6 +672,11 @@ export function iamNestAccessGuard<
     const { meta, present } = handlerMeta
 
     if (!present) return true // No @IamAuthorize decorator: allow.
+    // SECURITY: on any other transport `switchToHttp().getRequest()` is not a request. On a microservice message it is
+    // the message's own data, so the sender picked its subject; on a gateway it is the socket, whose `params` hold no
+    // message id; on a GraphQL field resolver it is the parent row, whose `user` field was taken for the caller.
+    const type: unknown = typeof context.getType === 'function' ? context.getType() : 'http'
+    if (type !== 'http') return refuses(new Error(notHttpMessage(type)), request)
     // SECURITY: decorated but unreadable is a check that cannot run, so it is refused, whatever `onError` answers.
     if (meta === undefined) return refuses(new Error(handlerMeta.refusal ?? UNREADABLE_META), request)
 
@@ -751,6 +762,15 @@ export function iamNestAccessGuard<
   // `@IamAuthorize` route ran unchecked. With a `canActivate` that is itself, it is a guard in every one of those places,
   // and still the body a guard class assigns to its own `canActivate`.
   return Object.assign(guard, { canActivate: guard })
+}
+
+/** What the guard reports for a decorated handler that runs on a transport other than HTTP. */
+function notHttpMessage(type: unknown): string {
+  return (
+    `[@gentleduck/iam:nest] @IamAuthorize on a ${typeof type === 'string' ? JSON.stringify(type) : 'non-HTTP'} ` +
+    'handler: the guard reads the request of an HTTP route, and checks no other transport. Call engine.can in the ' +
+    'handler; denying.'
+  )
 }
 
 /** What the guard reports for a handler whose `@IamAuthorize` metadata it cannot read. */

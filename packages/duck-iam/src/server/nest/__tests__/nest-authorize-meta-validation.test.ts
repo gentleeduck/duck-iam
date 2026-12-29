@@ -676,3 +676,46 @@ describe('a recovered requirement the guard cannot tell from another is refused'
     expect(await iamNestAccessGuard(makeEngine())(ctxOf(Posts, handler))).toBe(answer)
   })
 })
+
+// SECURITY: the guard read every context as HTTP. On a microservice message, `switchToHttp().getRequest()` is the
+// message's own data, so the sender picked its subject; on a gateway it is the socket, and on a GraphQL field resolver
+// the parent row, whose `user` field was taken for the caller.
+describe('a decorated handler outside HTTP is refused', () => {
+  function ctxOf(type: string, request: unknown) {
+    return {
+      getHandler: () => handlerWith({ action: 'read', resource: 'post' }),
+      getType: () => type,
+      switchToHttp: () => ({ getRequest: () => request }),
+    }
+  }
+
+  it.each([
+    ['rpc', { user: { id: 'u1' } }],
+    ['ws', { user: { id: 'u1' } }],
+    ['graphql', { user: { id: 'u1' } }],
+    ['rpc', 'a message that is text'],
+    ['rpc', null],
+  ])('a %s context is refused, whatever onError answers, naming the type', async (type, request) => {
+    const engine = makeEngine()
+    const can = vi.spyOn(engine, 'can')
+    const onError = vi.fn((_err: Error, _request: unknown) => true)
+    expect(await iamNestAccessGuard(engine, { onError })(ctxOf(type, request) as never)).toBe(false)
+    expect(onError).toHaveBeenCalledOnce()
+    expect(String(onError.mock.calls[0]?.[0])).toContain(type)
+    expect(can).not.toHaveBeenCalled()
+  })
+
+  it('control: an http context is checked on its merits', async () => {
+    const ctx = ctxOf('http', { headers: {}, method: 'GET', params: {}, path: '/posts', user: { id: 'u1' } })
+    expect(await iamNestAccessGuard(makeEngine())(ctx as never)).toBe(true)
+  })
+
+  it('control: an undecorated handler outside HTTP passes, as every undecorated one does', async () => {
+    const ctx = {
+      getHandler: () => function bare() {},
+      getType: () => 'rpc',
+      switchToHttp: () => ({ getRequest: () => ({ user: { id: 'u1' } }) }),
+    }
+    expect(await iamNestAccessGuard(makeEngine())(ctx as never)).toBe(true)
+  })
+})
