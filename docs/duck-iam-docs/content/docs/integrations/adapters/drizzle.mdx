@@ -246,7 +246,7 @@ const adapter = new IamDrizzleAdapter({
 })
 ```
 
-`dialect: 'sqlite'` and `dialect: 'pg'` take identical code paths today: every runtime branch in the adapter is a `=== 'mysql'` test. Pass `'sqlite'` anyway; it is what makes the config type match the tables, and it is the field a future divergence would branch on.
+`dialect` must name the database the tables live in. `'pg'` writes SQL only Postgres runs: each JSON value cast to `jsonb` or `json`, and text compared under `collate "C"`. `'sqlite'` decides how a revoke or a delete matches text that holds half a surrogate pair, as 6.0.0 stored it on `bun:sqlite`, and that a scope move opens no transaction. An adapter built with `'pg'` over SQLite leaves such a row in place on revoke. `'sqlite'` is also what makes the config type match the tables, so pass it.
 
 ### `infinity` is the divergence that matters
 
