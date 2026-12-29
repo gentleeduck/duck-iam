@@ -1404,14 +1404,17 @@ export class IamEngine<
       reason: allowed
         ? 'Allowed (production mode; compiled table does not retain policy identity)'
         : 'Denied (production mode; compiled table does not retain policy identity)',
-      duration: performance.now() - t0,
+      duration: iamSteadyNow() - t0,
       timestamp: Date.now(),
     }
   }
 
-  /** Whether any hook wants the evaluation clock; `0` keeps `performance.now()` off a path nobody observes. */
+  /**
+   * Whether any hook wants the evaluation clock; `0` keeps the clock off a path nobody observes.
+   * NOTE: `iamSteadyNow`, as a runtime such as the edge middleware of Next 14.0 to 14.1.2 has no `performance`.
+   */
   private _observerT0(): number {
-    return this._hooks.onMetrics || this._hooks.afterEvaluate || this._hooks.onDeny ? performance.now() : 0
+    return this._hooks.onMetrics || this._hooks.afterEvaluate || this._hooks.onDeny ? iamSteadyNow() : 0
   }
 
   /**
@@ -1431,7 +1434,7 @@ export class IamEngine<
         effect: 'deny',
         failure,
         reason: UNEVALUATED_DENY_REASON[failure],
-        duration: performance.now() - t0,
+        duration: iamSteadyNow() - t0,
         timestamp: Date.now(),
       }
       await this._safeHookCall(() => this._hooks.afterEvaluate?.(req, d), 'afterEvaluate')
@@ -1584,7 +1587,7 @@ export class IamEngine<
     }
   }
 
-  /** Fires `onMetrics`, if set, with the caller's `t0` (`0` when no hook needed `performance.now()`). */
+  /** Fires `onMetrics`, if set, with the caller's `t0` (`0` when no hook needed the clock). */
   private _emitMetrics(
     req: IamRequest.IAccessRequest<TAction, TResource, TScope>,
     allowed: boolean,
@@ -1860,7 +1863,7 @@ export class IamEngine<
       const { resource, resourceId, scope } = read
       const key = iamBuildPermissionKey(read.action, resource, resourceId, scope)
       const t0 =
-        (telemetry && this._hooks.onMetrics) || this._hooks.afterEvaluate || this._hooks.onDeny ? performance.now() : 0
+        (telemetry && this._hooks.onMetrics) || this._hooks.afterEvaluate || this._hooks.onDeny ? iamSteadyNow() : 0
 
       const signals = checkSignals<TAction, TResource, TScope>(subject)
       let req: IamRequest.IAccessRequest<TAction, TResource, TScope>

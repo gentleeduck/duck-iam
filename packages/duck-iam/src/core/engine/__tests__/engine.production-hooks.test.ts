@@ -1121,3 +1121,45 @@ describe('a request nested too deep for the hooks to copy', () => {
     ).toBe(true)
   })
 })
+
+// Next 14.0 to 14.1.2 runs middleware with no `performance` global. The engine timed its hooks with
+// `performance.now()`, so with `afterEvaluate`, `onDeny` or `onMetrics` wired every check threw: production answered
+// with a thrown error, and development denied it as an evaluation error.
+describe('the hooks are timed where the runtime has no performance global', () => {
+  it.each(['production', 'development'] as const)('and the checks still decide, %s', async (mode) => {
+    // The engine imports this when a check first needs it. The test runner needs the clock to fetch a module it has not
+    // seen, so it is fetched once before the clock goes.
+    await import('../compiled/compiled.compile')
+    vi.stubGlobal('performance', undefined)
+    vi.resetModules()
+    try {
+      const { IamEngine: Fresh } = await import('../engine')
+      const { IamMemoryAdapter: FreshAdapter } = await import('../../../adapters/memory')
+      const durations: number[] = []
+      const after: boolean[] = []
+      const engine = new Fresh<string, string, string, string, AccessControl.Mode>({
+        adapter: new FreshAdapter({
+          assignments: { alice: ['viewer'] },
+          roles: [{ id: 'viewer', name: 'Viewer', permissions: [{ action: 'read', resource: 'post' }] }],
+        }),
+        hooks: {
+          afterEvaluate: (_req, decision) => void after.push(decision.allowed),
+          onDeny: () => {},
+          onMetrics: (m) => void durations.push(m.durationMs),
+        },
+        mode,
+      })
+      const post = { attributes: {}, type: 'post' }
+      expect(await engine.can('alice', 'read', post)).toBe(true)
+      expect(await engine.can('alice', 'delete', post)).toBe(false)
+      const subject = { attributes: {}, id: 'alice', roles: ['viewer'] }
+      const answer = await engine.authorize({ action: 'read', resource: post, subject })
+      expect(typeof answer === 'boolean' ? answer : answer.allowed).toBe(true)
+      expect(after).toEqual([true, false, true])
+      expect(durations.length).toBe(3)
+      for (const ms of durations) expect(Number.isFinite(ms)).toBe(true)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+})

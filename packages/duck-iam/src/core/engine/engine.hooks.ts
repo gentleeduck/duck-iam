@@ -1,6 +1,7 @@
 // Hook helpers: a user callback's throw never escapes the call site. `console.error` can throw too
 // (closed stdout, broken pipe), so the diagnostic write is wrapped as well.
 
+import { iamSteadyNow } from '../../shared/cache'
 import type { AccessControl, IamRequest } from '../types'
 import type { IamEngineTypes } from './engine.types'
 
@@ -67,7 +68,7 @@ function logHookTimeout(hookName: string, timeoutMs: number): void {
 }
 
 /**
- * Reports one evaluation to `onMetrics`, if set; `t0` is `performance.now()` from before evaluation began.
+ * Reports one evaluation to `onMetrics`, if set; `t0` is `iamSteadyNow()` from before evaluation began.
  * NOTE: `failOpen` is separate from `allowed` so an allow from an unreachable adapter is never read as a policy allow.
  */
 export function emitMetrics<TAction extends string, TResource extends string, TScope extends string>(
@@ -90,7 +91,7 @@ export function emitMetrics<TAction extends string, TResource extends string, TS
       action: req.action,
       resource: (typeof type === 'string' ? type : '') as TResource,
       allowed,
-      durationMs: performance.now() - t0,
+      durationMs: iamSteadyNow() - t0,
       mode,
       failOpen,
     })

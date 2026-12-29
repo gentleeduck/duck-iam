@@ -73,3 +73,8 @@ policy of many patterns cost a large part of a second on each call. No app needs
 resource, or one that is no object, was denied, but the engine read the resource's type to report it and threw, so
 `onMetrics` never ran and an error tracker wired there never heard of the check. Such a check now reports the resource
 as `''`. No app needs to change.
+
+**The engine times its hooks where the runtime has no `performance` global.** This is a weakness that 6.0.0 has. The
+edge middleware of Next 14.0.0 to 14.1.2 has none, so an engine with `afterEvaluate`, `onDeny` or `onMetrics` wired
+threw on every check there: production answered with an error and development denied. The engine now falls back to
+`Date.now()`. No app needs to change.
