@@ -158,15 +158,86 @@ describe('hierarchical union with a deep request scope', () => {
     expect(held).toEqual(rows.filter((row) => ancestors.has(row.scope)).map((row) => row.role))
   })
 
-  it('makes no string per level of the request scope', () => {
+  it.each(SCOPES)(
+    'holds at %j under override the grants of the nearest level that holds one, and no others',
+    (scope) => {
+      const rows = ROWS.map((at, i) => ({ role: `r${i}`, scope: at }))
+      const enriched = enrichSubjectWithScopedRoles(subject([], rows), scope, 'hierarchical', 'override')
+      const level = walk(scope).find((at) => rows.some((row) => row.scope === at))
+      const expected = rows.filter((row) => row.scope === level)
+      expect(enriched.roles).toEqual(expected.map((row) => row.role))
+      expect(enriched.grants ?? []).toEqual(expected)
+    },
+  )
+
+  it.each(['union', 'override'] as const)('makes no string per level of the request scope under %s', (combine) => {
     const scope = Array.from({ length: 2_000 }, (_, i) => `l${i % 10}`).join('.')
     const s = subject(['viewer'], [{ role: 'editor', scope: 'l0.l1' }])
     const slice = vi.spyOn(String.prototype, 'slice')
     try {
-      expect(enrichSubjectWithScopedRoles(s, scope, 'hierarchical', 'union').roles).toEqual(['viewer', 'editor'])
+      expect(enrichSubjectWithScopedRoles(s, scope, 'hierarchical', combine).roles).toEqual(['viewer', 'editor'])
       expect(slice.mock.calls.length).toBeLessThan(10)
     } finally {
       slice.mockRestore()
     }
+  })
+})
+
+// `subject.grants` holds the grants whose roles are merged, so a condition that reads a grant by its place reads one
+// held at the request's scope. In `subject.scopedRoles` the same place may hold a grant of another tenant.
+describe('the grants held at the scope', () => {
+  const rows: IamRequest.IScopedRole[] = [
+    { attributes: { n: 0 }, role: 'owner', scope: 'personal' },
+    { attributes: { n: 1 }, role: 'member', scope: 'org-1' },
+    { attributes: { n: 2 }, role: 'editor', scope: 'org-1.team-2' },
+    { attributes: { n: 3 }, role: 'viewer', scope: 'org-2' },
+    { attributes: { n: 4 }, role: 'viewer', scope: 'org-1.team-2' },
+  ]
+  const at = (...indexes: number[]) => indexes.map((i) => rows[i])
+
+  it.each([
+    ['flat', 'union', 'org-1', at(1)],
+    ['flat', 'union', 'org-1.team-2', at(2, 4)],
+    ['flat', 'union', 'org-1.team-2.repo-3', []],
+    ['flat', 'union', 'org-2', at(3)],
+    ['hierarchical', 'union', 'org-1.team-2', at(1, 2, 4)],
+    ['hierarchical', 'union', 'org-1.team-2.repo-3', at(1, 2, 4)],
+    ['hierarchical', 'override', 'org-1.team-2.repo-3', at(2, 4)],
+    ['hierarchical', 'override', 'org-1.team-3', at(1)],
+    ['hierarchical', 'union', 'personal.x', at(0)],
+  ] as const)('under %s and %s at %s, in the order of the scoped roles', (mode, combine, scope, expected) => {
+    const s = subject(['viewer'], rows)
+    const enriched = enrichSubjectWithScopedRoles(s, scope, mode, combine)
+    expect(enriched.grants ?? []).toEqual(expected)
+    // Each grant is the one in the scoped roles, which are kept as they are.
+    for (const grant of enriched.grants ?? []) expect(rows).toContain(grant)
+    expect(enriched.scopedRoles).toBe(rows)
+  })
+
+  it('leaves the subject as it is with no scope, or none held there, and so its grants', () => {
+    const s = { ...subject(['viewer'], rows), grants: [] }
+    expect(enrichSubjectWithScopedRoles(s, undefined)).toBe(s)
+    expect(enrichSubjectWithScopedRoles(s, '')).toBe(s)
+    expect(enrichSubjectWithScopedRoles(s, 'org-3')).toBe(s)
+  })
+
+  it('replaces the grants the subject held', () => {
+    const forged = [{ attributes: { n: 9 }, role: 'admin', scope: 'org-1' }]
+    const enriched = enrichSubjectWithScopedRoles({ ...subject([], rows), grants: forged }, 'org-1')
+    expect(enriched.grants).toEqual(at(1))
+    expect(enriched.roles).toEqual(['member'])
+  })
+
+  it('sets them on the copy of a subject of a class, as its roles', () => {
+    class Person {
+      readonly attributes = {}
+      readonly id = 'user-1'
+      readonly roles = ['viewer']
+      readonly scopedRoles = rows
+    }
+    const enriched = enrichSubjectWithScopedRoles(new Person(), 'org-2')
+    expect(enriched.grants).toEqual(at(3))
+    expect(enriched.roles).toEqual(['viewer'])
+    expect(enriched.id).toBe('user-1')
   })
 })

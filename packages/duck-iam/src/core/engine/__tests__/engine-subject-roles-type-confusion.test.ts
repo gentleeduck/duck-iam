@@ -116,7 +116,8 @@ describe('Engine subject.roles type-confusion defense', () => {
       subject: { id: 'u1', roles: undefined as unknown as string[], attributes: { team: 'a' } },
     }
     await engine.authorize(request)
-    expect(seen).toEqual([{ ...request, subject: { ...request.subject, roles: [] } }])
+    // `grants` is the engine's: the grants held at the scope, none here.
+    expect(seen).toEqual([{ ...request, subject: { ...request.subject, grants: [], roles: [] } }])
   })
 
   it('legitimate array-typed roles still match policies correctly (no regression)', async () => {

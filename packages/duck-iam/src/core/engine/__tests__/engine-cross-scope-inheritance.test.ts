@@ -310,8 +310,8 @@ describe('Engine.authorize() - roles held through inherits', () => {
     })
     const viewer = { attributes: {}, id: 'bob', roles: ['viewer', 'ghost'] }
     expect(await engine.authorize({ action: 'read', resource: post, subject: viewer })).toBe(true)
-    // A copy, as the caller may hand this subject to the next check.
-    expect(seen).toEqual([viewer])
+    // A copy, as the caller may hand this subject to the next check, with the grants held at the scope: none here.
+    expect(seen).toEqual([{ ...viewer, grants: [] }])
     expect(seen[0]).not.toBe(viewer)
   })
 

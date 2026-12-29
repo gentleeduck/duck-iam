@@ -54,6 +54,7 @@ import {
   enrichSubjectWithScopedRoles,
   environmentWithNow,
   joinInFlight,
+  NO_GRANTS,
   ownCopy,
   plainCopy,
   plainParts,
@@ -444,7 +445,8 @@ function withBag<T extends { attributes?: unknown }>(copy: T): T {
 /**
  * `subject`, one `authorize()` was handed, read as {@link resourceRead} reads a resource: its id, and its roles, its
  * scoped roles and its attributes, which decide what it holds and what the conditions read, copied one level deep;
- * see {@link listRead} and {@link grantsRead}.
+ * see {@link listRead} and {@link grantsRead}. Its `grants` are the engine's: none until the scoped roles are merged at
+ * the request's scope, and what the caller set there is not read.
  * SECURITY: see bagRead. A subject the caller filled in again for its next check while this one ran, or whose role
  * list it changed, was checked with that one's id and roles.
  */
@@ -456,6 +458,7 @@ function subjectRead(subject: IamRequest.ISubject): IamRequest.ISubject {
         subject,
         {
           attributes: bagRead(readField(subject, 'attributes', 'subject.attributes')),
+          grants: NO_GRANTS,
           id: readField(subject, 'id', 'subject.id'),
           roles: listRead(readField(subject, 'roles', 'subject.roles')),
           scopedRoles: grantsRead(readField(subject, 'scopedRoles', 'subject.scopedRoles')),
@@ -475,16 +478,20 @@ function subjectRead(subject: IamRequest.ISubject): IamRequest.ISubject {
   if (held !== 3) return subjectLists(ownCopy(subject))
   const { id } = subject
   const roles = listRead(subject.roles) as string[]
-  if (keys.length === 3) return { attributes: bagRead(subject.attributes), id, roles }
+  if (keys.length === 3) return { attributes: bagRead(subject.attributes), grants: NO_GRANTS, id, roles }
   const scopedRoles = grantsRead(subject.scopedRoles) as IamRequest.IScopedRole[]
-  return { attributes: bagRead(subject.attributes), id, roles, scopedRoles }
+  return { attributes: bagRead(subject.attributes), grants: NO_GRANTS, id, roles, scopedRoles }
 }
 
-/** `copy`, a copy the engine made of a subject, with its own lists and attributes copied as {@link subjectRead} does. */
+/**
+ * `copy`, a copy the engine made of a subject, with its own lists and attributes copied as {@link subjectRead} does,
+ * and none of the `grants` the caller set.
+ */
 function subjectLists(copy: IamRequest.ISubject): IamRequest.ISubject {
   const own = copy as Own<IamRequest.ISubject>
   if (Object.hasOwn(copy, 'roles')) own.roles = listRead(copy.roles) as string[]
   if (Object.hasOwn(copy, 'scopedRoles')) own.scopedRoles = grantsRead(copy.scopedRoles) as IamRequest.IScopedRole[]
+  own.grants = NO_GRANTS
   return withBag(own)
 }
 
@@ -1604,7 +1611,7 @@ export class IamEngine<
       if (caller === 'authorize') {
         assertOwnRequest(request)
         if (copied) {
-          req = plainRequest(request, detachedSubject(request.subject))
+          req = plainRequest(request, detachedSubject(request.subject, true))
           this._noticeKeysBeside(req.resource)
         } else req = requestRead(request, this._reportKeyBeside)
       }

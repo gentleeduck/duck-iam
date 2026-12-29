@@ -187,15 +187,37 @@ export function withHeldRoles(
 }
 
 /**
+ * The `grants` of a subject the engine reads with no scope, or with none held at it: one empty list, frozen, for each
+ * such subject no hook is handed. A hook is handed a list of its own; see {@link detachedLoaded}.
+ */
+export const NO_GRANTS: readonly IamRequest.IScopedRole[] = Object.freeze([])
+
+/** `subject` with other `roles` and `grants`, and other `scopedRoles` when they are given. */
+export function withGrants(
+  subject: IamRequest.ISubject,
+  roles: readonly string[],
+  grants: readonly IamRequest.IScopedRole[],
+  scopedRoles?: readonly IamRequest.IScopedRole[],
+): IamRequest.ISubject {
+  if (scopedRoles === undefined) {
+    return isPlain(subject) ? { ...subject, grants, roles } : copyWith(subject, { grants, roles }, 'subject.')
+  }
+  return isPlain(subject)
+    ? { ...subject, grants, roles, scopedRoles }
+    : copyWith(subject, { grants, roles, scopedRoles }, 'subject.')
+}
+
+/**
  * A copy of a cached subject that a hook or a caller may write to: every list and plain object in it is new, at any
  * depth, since a condition can read at any depth. An object of a class is kept, as the engine reads it through, but for
  * a subject, or a grant among its scoped roles, of a class: its copy reads it through, with the fields that decide a
- * check copied, read once; see pinnedCopy.
+ * check copied, read once; see pinnedCopy. `given` for a subject the caller built, whose `grants` the engine sets: the
+ * copy holds none of its own, and none is read.
  * SECURITY: the cached subject serves every check of that person until `cacheTTL` ends. A role a hook pushed onto it
  * would be held on all of them, and one it spliced out would stay out.
  */
-export function detachedSubject(subject: IamRequest.ISubject): IamRequest.ISubject {
-  const copy = pinnedCopy(subject, SUBJECT_FIELDS, 'subject.')
+export function detachedSubject(subject: IamRequest.ISubject, given = false): IamRequest.ISubject {
+  const copy = pinnedCopy(subject, SUBJECT_FIELDS, 'subject.', given ? givenFields : undefined)
   const grants: unknown = typeof copy === 'object' && copy !== null ? copy.scopedRoles : undefined
   // The list is a copy, so its grants may be set on it.
   if (Array.isArray(grants)) {
@@ -213,34 +235,49 @@ const GRANT_FIELDS = ['attributes', 'role', 'scope'] as const
 
 /**
  * {@link copyRoot} of `value`, a subject, a resource or a grant. One of a class is read through, as {@link copyWith}
- * reads it, but for `fields`, which are read once, as {@link readField} reads them, and copied.
+ * reads it, but for `fields`, which are read once, as {@link readField} reads them, and copied. `set`, made for each
+ * copy, holds fields the copy takes instead of the ones of `value`, which are not read.
  * SECURITY: a check reads the request after its first await. Read through, a subject of a class whose roles the caller
  * set again for its next check while this one ran was checked with that one's roles.
  */
-function pinnedCopy<T>(value: T, fields: readonly string[], path: string): T {
+function pinnedCopy<T>(value: T, fields: readonly string[], path: string, set?: () => Record<string, unknown>): T {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return copyRoot(value) as T
   const proto = Object.getPrototypeOf(value)
-  if (proto === Object.prototype || proto === null) return copyRoot(value) as T
-  const pinned: Record<string, unknown> = {}
+  if (proto === Object.prototype || proto === null) {
+    const copy = copyRoot(value) as T
+    if (set !== undefined)
+      for (const [key, field] of Object.entries(set())) put(copy as Record<string, unknown>, key, field)
+    return copy
+  }
+  const pinned: Record<string, unknown> = set === undefined ? {} : set()
   for (const key of fields) pinned[key] = copyRoot(readField(value, key, `${path}${key}`))
   return copyWith(value, pinned as Partial<T & object>, path) as T
 }
 
+/** What {@link detachedSubject} sets on the copy of a subject the caller built: a list of grants of its own, empty. */
+function givenFields(): Record<string, unknown> {
+  return { grants: [] }
+}
+
 /**
  * {@link detachedSubject} of a subject the engine made: one it loaded, the cached one, or one it made of that, such as
- * by merging the scoped roles held at a scope. Its role list and its list of grants are the engine's own, which hold no
- * field but their items, so they are copied item by item, each item as detachedSubject copies it. The attributes, and
- * each grant, are copied as detachedSubject copies them, as they hold what the adapter answered.
+ * by merging the scoped roles held at a scope. Its role list, its scoped roles and its `grants` are the engine's own,
+ * which hold no field but their items, so they are copied item by item, each item as detachedSubject copies it. The
+ * attributes, and each grant, are copied as detachedSubject copies them, as they hold what the adapter answered.
  * PERF: to find every field of a list, as a list of the caller's may hold one, costs more than the copy of its items on
  * Node. A list that is not as the engine makes one is copied as detachedSubject copies it.
  */
 export function detachedLoaded(subject: IamRequest.ISubject): IamRequest.ISubject {
   if (!isPlain(subject)) return detachedSubject(subject)
-  const { attributes, roles, scopedRoles } = subject
+  const { attributes, grants, roles, scopedRoles } = subject
   const copy: { -readonly [K in keyof IamRequest.ISubject]: IamRequest.ISubject[K] } = { ...subject }
   copy.roles = (ownList(roles) ? itemsCopied(roles) : copyRoot(roles)) as string[]
   if (scopedRoles !== undefined) {
     copy.scopedRoles = (ownList(scopedRoles) ? itemsCopied(scopedRoles) : copyRoot(scopedRoles)) as typeof scopedRoles
+  }
+  // NOTE: a list of its own, also for `NO_GRANTS`, which is frozen, so a hook may write to it as to the others.
+  if (grants !== undefined) {
+    copy.grants = (ownList(grants) ? itemsCopied(grants) : copyRoot(grants)) as typeof grants
   }
   copy.attributes = copyRoot(attributes) as IamRequest.ISubject['attributes']
   return copy
@@ -1886,10 +1923,12 @@ function scopedRolesProblem(scopedRoles: unknown): string | undefined {
 }
 
 /**
- * Merges scoped assignments matching `scope` into `subject.roles`, returning the same subject when none match.
- * `'hierarchical'` also matches ancestor scopes, combined per `scopeCombine` (see `IConfig.scopeMode`).
+ * Merges scoped assignments matching `scope` into `subject.roles`, and sets `subject.grants` to them, returning the same
+ * subject when none match. `'hierarchical'` also matches ancestor scopes, combined per `scopeCombine` (see
+ * `IConfig.scopeMode`); see {@link grantsAt}.
  * SECURITY: throws for a scope, an assignment or a role list nobody can read. Passed over, a deny on a role would be
- * skipped.
+ * skipped. `subject.grants` lists only the grants matched, so a condition that reads a grant by its place reads one
+ * held at the scope: in `subject.scopedRoles` the same place may hold a grant of another tenant.
  */
 export function enrichSubjectWithScopedRoles<TScope extends string = string>(
   subject: IamRequest.ISubject,
@@ -1897,43 +1936,64 @@ export function enrichSubjectWithScopedRoles<TScope extends string = string>(
   scopeMode: 'flat' | 'hierarchical' = 'flat',
   scopeCombine: 'union' | 'override' = 'union',
 ): IamRequest.ISubject {
+  const matched = grantsAt(subject.scopedRoles, scope, scopeMode, scopeCombine)
+  if (matched === undefined) return subject
+  return withGrants(subject, rolesWithGrants(subject.roles, matched), matched)
+}
+
+/**
+ * `roles` and then the role of each of `grants` it does not hold, each once.
+ * SECURITY: throws for a role list nobody can read, as {@link enrichSubjectWithScopedRoles} does.
+ */
+export function rolesWithGrants(roles: readonly string[], grants: readonly IamRequest.IScopedRole[]): string[] {
+  refuseProblem(textListProblem('subject.roles', roles))
+  const merged = new Set(roles)
+  for (let i = 0; i < grants.length; i++) merged.add((grants[i] as IamRequest.IScopedRole).role)
+  return [...merged]
+}
+
+/**
+ * The grants of `scopedRoles` held at `scope`, in their order there, as {@link enrichSubjectWithScopedRoles} merges
+ * their roles; `undefined` for none, and with no scope. `'flat'` reads those at `scope`. `'hierarchical'` reads those
+ * at `scope` or an ancestor of it, every level under `'union'`, and the most specific level that holds one under
+ * `'override'`.
+ * SECURITY: throws for a scope or a grant nobody can read, as the merge does. Passed over, a ban would be skipped.
+ */
+export function grantsAt(
+  scopedRoles: readonly IamRequest.IScopedRole[] | undefined,
+  scope: string | undefined,
+  scopeMode: 'flat' | 'hierarchical',
+  scopeCombine: 'union' | 'override',
+): IamRequest.IScopedRole[] | undefined {
   // SECURITY: no role is held at an empty scope, also when a row says so. Nobody may assign one there, so it is a scope
   // that went missing, and one in the request as well is no reason to grant what the role does.
-  if (scope == null || scope === '') return subject
+  if (scope == null || scope === '') return undefined
   refuseProblem(typeof scope === 'string' ? undefined : '`scope` is not a string')
   // SECURITY: here, before `beforeEvaluate` runs. A hook that made `org\uD800` into `org\uFFFD` would pass the check
   // after it, with none of the roles held in `org\uFFFD` merged, a ban among them.
   if (!isKeepableText(scope)) refuseProblem(unkeptRequestText('scope', scope))
-  if (subject.scopedRoles == null || subject.scopedRoles.length === 0) return subject
-  refuseProblem(scopedRolesProblem(subject.scopedRoles))
+  if (scopedRoles == null || scopedRoles.length === 0) return undefined
+  refuseProblem(scopedRolesProblem(scopedRoles))
 
-  let extraRoles: string[]
+  let matched: IamRequest.IScopedRole[]
   if (scopeMode === 'hierarchical') {
-    if (scopeCombine === 'override') {
-      // Most specific matching level wins - stop at the first hit.
-      let matched: IamRequest.IScopedRole[] | null = null
-      for (const level of scopeAncestors(scope)) {
-        const atLevel = subject.scopedRoles.filter((sr) => sr.scope === level)
-        if (atLevel.length > 0) {
-          matched = atLevel
-          break
-        }
+    // SECURITY: each grant is tested against the scope; a set of the ancestors made a string per level, which on Bun
+    // costs the square of the scope's length, seconds for one request scope of many levels.
+    matched = scopedRoles.filter((sr) => isScopeOrAncestor(sr.scope, scope))
+    if (scopeCombine === 'override' && matched.length > 1) {
+      // The most specific level that holds a grant wins: the longest of the scopes matched, as each is the request
+      // scope or an ancestor of it.
+      let nearest = ''
+      for (let i = 0; i < matched.length; i++) {
+        const at = (matched[i] as IamRequest.IScopedRole).scope as string
+        if (at.length > nearest.length) nearest = at
       }
-      extraRoles = matched?.map((sr) => sr.role) ?? []
-    } else {
-      // SECURITY: each grant is tested against the scope; a set of the ancestors made a string per level, which on Bun
-      // costs the square of the scope's length, seconds for one request scope of many levels.
-      extraRoles = subject.scopedRoles.filter((sr) => isScopeOrAncestor(sr.scope, scope)).map((sr) => sr.role)
+      matched = matched.filter((sr) => sr.scope === nearest)
     }
   } else {
-    extraRoles = subject.scopedRoles.filter((sr) => sr.scope === scope).map((sr) => sr.role)
+    matched = scopedRoles.filter((sr) => sr.scope === scope)
   }
-
-  if (extraRoles.length === 0) return subject
-  refuseProblem(textListProblem('subject.roles', subject.roles))
-
-  const mergedRoles = [...new Set([...subject.roles, ...extraRoles])]
-  return withRoles(subject, mergedRoles)
+  return matched.length === 0 ? undefined : matched
 }
 
 /**

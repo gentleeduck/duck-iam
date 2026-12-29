@@ -13,11 +13,15 @@ import type { IEngineInFlightBag, ISingleFlightSlot } from './engine.invalidatio
 import {
   deepFreezePolicy,
   detachedConditions,
-  enrichSubjectWithScopedRoles,
+  grantsAt,
   joinInFlight,
+  NO_GRANTS,
+  plainCopy,
   quoted,
+  rolesWithGrants,
   runSingleFlight,
   runSingleFlightKeyed,
+  withGrants,
   withHeldRoles,
   withRoles,
 } from './engine.libs'
@@ -1010,6 +1014,9 @@ export interface IHandedRoles {
  *   given, as the merge does.
  * - For a subject with another id, nothing the engine added for the one handed over stays, unless the hook made a
  *   new list of roles, and the scoped roles merged are the ones it returns.
+ * - `subject.grants` is set again, to the grants whose roles are merged at `scope`, as {@link grantsAt} reads them;
+ *   what the hook left there is not read. Each grant is one of the grants given, unless the hook returned another
+ *   subject, so a grant the hook added to `subject.scopedRoles` is not there, as it merges no role.
  * The scoped roles are closed whether or not there is a scope, as {@link resolveSubject} and {@link closedSubject} close
  * them.
  * SECURITY: closed before the hook, against the rows read then, the roles kept an `inherits` edge a write removed
@@ -1065,15 +1072,9 @@ export function rederivedSubject(
     Array.isArray(grants) && holdsAnHeir(byId, grants)
       ? (closedScopedRows(deps, allRoles, byId, grants) ?? grants)
       : grants
-  let merged = roles
-  if (scope != null && scoped !== undefined && scoped.length !== 0) {
-    merged = enrichSubjectWithScopedRoles(
-      withHeldRoles(subject, roles, scoped as IamRequest.IScopedRole[]),
-      scope,
-      deps.scopeMode,
-      deps.scopeCombine,
-    ).roles
-  }
+  // The grants held at the scope, whose roles are merged, as enrichSubjectWithScopedRoles merges them.
+  const atScope = grantsAt(scoped, scope, deps.scopeMode, deps.scopeCombine)
+  const merged = atScope === undefined ? roles : rolesWithGrants(roles, atScope)
   // SECURITY: a hook that sets `subject.roles` from elsewhere, as from a session, took out a role a scoped grant merges
   // here, a ban included, while the grant it left in place still holds it. Read as written, the ban was lifted. The
   // hook says it two ways, so the check is refused: it must keep the role, or return `subject.scopedRoles` without the
@@ -1083,10 +1084,19 @@ export function rederivedSubject(
   }
   const final = removed === undefined ? merged : withoutRemoved(deps, allRoles, byId, merged, removed)
   // SECURITY: a list the hook left out is the grants it was handed, as for the roles merged above. Read as none, a deny
-  // on a field of a grant, as `subject.scopedRoles.0.attributes.suspended`, no longer applied.
-  const scopedRoles = hooked && subject.scopedRoles !== undefined ? subject.scopedRoles : scoped
-  if (scopedRoles === undefined || scopedRoles === subject.scopedRoles) return withRoles(subject, final)
-  return withHeldRoles(subject, final, scopedRoles)
+  // on a field of a grant, as `subject.scopedRoles.0.attributes.suspended`, no longer applied. A copy of them, as the
+  // hooks after it are handed this request as it is, and the grants of a subject this engine loaded are those it
+  // holds for its next check: what `afterEvaluate` wrote to one applied to every later check.
+  let scopedRoles = hooked && subject.scopedRoles !== undefined ? subject.scopedRoles : scoped
+  // SECURITY: `subject.grants` is the grants whose roles are merged above, whatever the hook left there: a grant it
+  // added to `subject.scopedRoles` is not held, and one it left out whose role it kept is.
+  let atScopeHeld: readonly IamRequest.IScopedRole[] = atScope ?? NO_GRANTS
+  if (hooked) {
+    if (scopedRoles === scoped && scoped !== undefined) scopedRoles = plainCopy(scoped)
+    atScopeHeld = atScope === undefined ? [] : plainCopy(atScope)
+  }
+  if (scopedRoles === undefined || scopedRoles === subject.scopedRoles) return withGrants(subject, final, atScopeHeld)
+  return withGrants(subject, final, atScopeHeld, scopedRoles)
 }
 
 /**
@@ -1296,7 +1306,8 @@ export async function resolveSubject<
       // Each is a moment or `Infinity` by now; the role list still lapses when it does.
       notAfter = Number.isFinite(nextChange) ? nextChange : rolesLapse
       lapsesBy = lapseOf(allRoles)
-      const subject: IamRequest.ISubject = { id: subjectId, roles, scopedRoles, attributes }
+      // NOTE: no grant is held at no scope. A check at a scope sets the grants held there on a subject of its own.
+      const subject: IamRequest.ISubject = { id: subjectId, roles, scopedRoles, attributes, grants: NO_GRANTS }
       const given = new Set(assignedRoles).size === assignedRoles.length ? assignedRoles : [...new Set(assignedRoles)]
       closureInputs.set(subject, { over: allRoles, roles: given, scopedRoles: grants })
       loadMoments.set(subject, { changesAt: changeOf(grantBoundary), startedAt })

@@ -16,8 +16,9 @@ export namespace IamRequest {
     /** The scope this role assignment is restricted to. */
     readonly scope?: TScope
     /**
-     * Attributes of this one grant. A condition reads them by position only, as
-     * `subject.scopedRoles.0.attributes.department`; a path with `[]` never resolves.
+     * Attributes of this one grant. A condition reads them by position only, as `subject.grants.0.attributes.department`
+     * reads the first grant held at the request's scope; a path with `[]` never resolves. Read through
+     * {@link ISubject.grants}, not `subject.scopedRoles`, whose places hold every tenant's grants.
      * Distinct from the subject-wide {@link ISubject.attributes}; undefined when the adapter stores none.
      */
     readonly attributes?: IamPrimitives.Attributes
@@ -34,8 +35,24 @@ export namespace IamRequest {
     readonly id: string
     /** Effective roles after inheritance resolution. */
     readonly roles: readonly TRole[]
-    /** Scoped role assignments for multi-tenant authorization. */
+    /**
+     * Scoped role assignments for multi-tenant authorization: every grant the subject holds, at every scope, in the
+     * order its store answers them.
+     * WARN: so a condition that reads a grant by its place here, as `subject.scopedRoles.0.attributes.risk`, may read a
+     * grant held in another tenant. Read {@link grants} for the grants held at the request's scope.
+     */
     readonly scopedRoles?: readonly IScopedRole<TRole, TScope>[]
+    /**
+     * The grants of {@link scopedRoles} held at the request's scope, as the engine merges their roles: in `'flat'` mode
+     * those at that scope, in `'hierarchical'` mode those at it or above it, and under `scopeCombine: 'override'` those
+     * of the nearest level that holds any. In their order in `scopedRoles`, which lists a role a grant passes on after
+     * every grant, held where the grant holds it and with the grant's attributes. Empty when the request names no scope
+     * or no grant is held there.
+     * Set by the engine on every check before the conditions run, from the `scopedRoles` the check reads, after
+     * `beforeEvaluate`: what a caller or a hook puts here is replaced. A condition reads a grant here by its place, as
+     * `subject.grants.0.attributes.risk`.
+     */
+    readonly grants?: readonly IScopedRole<TRole, TScope>[]
     /** Subject attributes available to conditions. */
     readonly attributes: Readonly<IamPrimitives.Attributes>
   }
