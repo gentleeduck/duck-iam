@@ -94,7 +94,7 @@ Any number of roles compiles, and a check costs the same with 10,000 of them as 
 
 - **Lower TTL** (`5` to `30` s) - quicker convergence after a revoke, more adapter load: every node re-fetches once per window.
 - **Higher TTL** (`60` to `300` s) - fewer round-trips. A revoked permission can be honored for up to `cacheTTL` on a node that has the subject cached.
-- **Zero TTL** - every check hits the adapter. Only sensible with `IamMemoryAdapter` or strong adapter-side caching.
+- **Zero TTL** - every check reads the adapter. Fit for tests, or for the memory adapter in one process. Do not put a cache in or in front of the adapter to make up for it: no admin write, invalidator event or `engine.cache.invalidate()` clears that cache, so a revoke or a ban waits out its TTL.
 
 For most deployments `cacheTTL: 30` plus a cross-instance invalidator is the right balance. There are five caches - policies, roles, the generated RBAC policy, the merged policy set, and subjects - and they all share the TTL. What is built from a cached list lapses with that list, so a node is never more than one `cacheTTL` behind. On the file adapter that needs a driver whose `stat` reports `size` and `mtimeMs`, as `node:fs/promises` does; up to 6.0.1 the file adapter read the file once, and a node never caught up. Only the subject cache is sized by `maxCacheSize`; the other four hold a single entry each. See [caching](/duck-iam/advanced/engine/caching).
 
@@ -424,7 +424,7 @@ Target a `engine.can()` p95 under 1 ms at sustained QPS. If you breach it:
 
 1. Check `engine.stats.get()` for a cache hit rate below 95% - `cacheTTL` too low, or `maxCacheSize` too small for your subject cardinality.
 2. Check `metrics.snapshot()` - is `max` far above `p99`? That is timeouts firing, not steady-state cost.
-3. Check `healthCheck().adapterLatencyMs` - the adapter is the bottleneck. Tune the driver pool, or put a Redis cache in front.
+3. Check `healthCheck().adapterLatencyMs` - the adapter is the bottleneck. Tune the driver pool, or raise `cacheTTL` with the invalidator wired. Do not put a cache in front of the adapter: the engine's invalidation never reaches it, so a revoke waits out its TTL plus `cacheTTL`.
 4. Confirm `mode: 'production'` actually took effect. Development mode is roughly 5x slower on the same catalog.
 
 Methodology and per-profile numbers: [benchmarks](/duck-iam/benchmarks).
