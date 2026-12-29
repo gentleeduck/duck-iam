@@ -1,4 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { IamHttpAdapter } from '../../../adapters/http'
+import { EMPTY_ROUND_REASON } from '../../conditions/conditions.libs'
+import { IamEngine } from '../../engine'
 import { parsePolicyRow, parseRoleRow, validatePolicy, validateRole } from '../index'
 
 const validPolicy = {
@@ -260,5 +263,93 @@ describe('a stored row that holds only what this release newly refuses is still 
     const both = holding(misread)
     both.rules[0] = { ...both.rules[0], priority: Number.NaN } as never
     expect(parsePolicyRow(both)).toBeNull()
+  })
+
+  // Refused for what it costs on Bun alone, where a round that reads nothing makes each step about 8 times as slow.
+  const slowOnBun = String.raw`(?:a?){6}[a-z]+[a-z]$`
+
+  it('validatePolicy and validateRole refuse a pattern slow only on Bun, naming the rewrite', () => {
+    for (const result of [validatePolicy(holding(slowOnBun)), validateRole(roleHolding(slowOnBun))]) {
+      expect(result.valid).toBe(false)
+      expect(result.issues).toEqual([
+        expect.objectContaining({
+          code: 'ERR_REGEX_CATASTROPHIC',
+          message: `Condition "matches" pattern rejected: ${EMPTY_ROUND_REASON}`,
+        }),
+      ])
+    }
+  })
+
+  it('parsePolicyRow and parseRoleRow read a pattern slow only on Bun', () => {
+    const policy = holding(slowOnBun)
+    const role = roleHolding(slowOnBun)
+    expect(parsePolicyRow(policy)).toBe(policy)
+    expect(parseRoleRow(role)).toBe(role)
+  })
+
+  it('CONTROL: such a pattern that is also slow to compile everywhere is still not read', () => {
+    const slowToCompile = `${slowOnBun}b?c?d?e?f?g?h?i?j?k?l?m?n?o?p?q?r?s?t?u?v?w?`
+    expect(parsePolicyRow(holding(slowToCompile))).toBeNull()
+    expect(parseRoleRow(roleHolding(slowToCompile))).toBeNull()
+  })
+})
+
+// SECURITY: an adapter that cannot read a stored row throws, and every check then denies, for everyone. A pattern 6.0.0
+// stored and this release refuses only for its cost on Bun must leave the rest of the store working.
+describe('a store that holds a pattern slow only on Bun', () => {
+  const post = { attributes: {}, id: 'p1', type: 'post' }
+  const base = {
+    algorithm: 'deny-overrides',
+    id: 'base',
+    name: 'Base',
+    rules: [
+      {
+        actions: ['read', 'delete'],
+        conditions: { all: [] },
+        effect: 'allow',
+        id: 'everyone',
+        priority: 0,
+        resources: ['post'],
+      },
+    ],
+  }
+  const guard = {
+    algorithm: 'deny-overrides',
+    id: 'guard',
+    name: 'Guard',
+    rules: [
+      {
+        actions: ['delete'],
+        conditions: {
+          all: [{ field: 'subject.attributes.team', operator: 'matches', value: String.raw`(?:a?){6}[a-z]+[a-z]$` }],
+        },
+        effect: 'deny',
+        id: 'team',
+        priority: 0,
+        resources: ['post'],
+      },
+    ],
+  }
+  const answers: Record<string, unknown> = {
+    '/policies': [base, guard],
+    '/roles': [],
+    '/subjects/alice/attributes': { team: 'writers' },
+    '/subjects/alice/roles': [],
+    '/subjects/alice/scoped-roles': [],
+  }
+
+  it('is read, and only the condition on the pattern is Indeterminate', async () => {
+    const fetch = vi.fn(
+      async (url: string) => new Response(JSON.stringify(answers[new URL(url).pathname] ?? null), { status: 200 }),
+    ) as unknown as typeof globalThis.fetch
+    const errors: unknown[] = []
+    const adapter = new IamHttpAdapter({ baseUrl: 'https://api.example.com', fetch, retries: 0 })
+    const engine = new IamEngine({ adapter, cacheTTL: 0, hooks: { onError: (err) => void errors.push(err) } })
+    await expect(adapter.listPolicies()).resolves.toHaveLength(2)
+    // The rest of the store still answers: the read the base policy allows goes through.
+    expect(await engine.can('alice', 'read', post)).toBe(true)
+    // The deny on the refused pattern cannot be decided, so it denies.
+    expect(await engine.can('alice', 'delete', post)).toBe(false)
+    expect(errors).toEqual([])
   })
 })

@@ -1,6 +1,7 @@
 import { iamNormalizeIp } from '../../shared/ip'
 import {
   detectCatastrophicRegex,
+  EMPTY_ROUND_REASON,
   MAX_CONDITION_DEPTH,
   MAX_REGEX_INPUT_LENGTH,
   MAX_REGEX_LENGTH,
@@ -499,6 +500,15 @@ const PATTERN_VERDICTS_MAX = 4_096
  */
 const patternVerdicts = new Map<string, IPatternVerdict>()
 
+/**
+ * Whether `reason` names only what 6.0.0 accepted and this release refuses: a stored row that holds such a pattern is
+ * read, and the evaluator refuses the pattern on its own (see {@link isReadableWhenStored}).
+ * NOTE: the guard asks both last, so a pattern refused for either passed every check 6.0.0 made, and is safe to compile.
+ */
+function isNewlyRefused(reason: string | undefined): boolean {
+  return reason === MISREAD_MODIFIER_REASON || reason === EMPTY_ROUND_REASON
+}
+
 /** The screen's verdict on `pattern`, judged once while it is kept; see {@link patternVerdicts}. */
 function verdictOf(pattern: string): IPatternVerdict {
   const held = patternVerdicts.get(pattern)
@@ -509,8 +519,9 @@ function verdictOf(pattern: string): IPatternVerdict {
   }
   const result = detectCatastrophicRegex(pattern)
   // SECURITY: compiled only when nothing else refused it, as some refused patterns take seconds to compile. A misread
-  // modifier group is refused last, so a pattern refused for it alone passed everything else.
-  const compiles = (result.safe || result.reason === MISREAD_MODIFIER_REASON) && isCompilableRegex(pattern)
+  // modifier group and a round that reads nothing are refused last, so a pattern refused for one alone passed
+  // everything else.
+  const compiles = (result.safe || isNewlyRefused(result.reason)) && isCompilableRegex(pattern)
   const steps = result.safe && compiles ? stepsOf(pattern) : 0
   const verdict: IPatternVerdict = { compiles, reason: result.safe ? undefined : result.reason, steps }
   // A pattern past the length limit is refused before it is read, so keeping it would only hold its text.
@@ -574,8 +585,9 @@ function conditionSteps(item: unknown, depth: number): number {
 
 /**
  * Screens a literal `matches` pattern, against the budget of the policy or role it is in.
- * NOTE: a pattern refused only as a misread modifier group is read from a stored row, and so is one that does not
- * compile only if the evaluator refuses it as such. One that does not compile at all is `ERR_REGEX_INVALID`.
+ * NOTE: a pattern refused only as a misread modifier group, or only for a repeated round that reads nothing, is read
+ * from a stored row, as 6.0.0 accepted both; see {@link isNewlyRefused}. One that does not compile at all is
+ * `ERR_REGEX_INVALID`.
  */
 function screenPattern(pattern: string, path: string, issues: IamValidate.IIssue[]): void {
   const budget = patternBudget
@@ -592,14 +604,14 @@ function screenPattern(pattern: string, path: string, issues: IamValidate.IIssue
   }
   if (budget?.overCount && !budget.stored) return
   const verdict = verdictOf(pattern)
-  if (verdict.reason !== undefined && (verdict.compiles || verdict.reason !== MISREAD_MODIFIER_REASON)) {
+  if (verdict.reason !== undefined && (verdict.compiles || !isNewlyRefused(verdict.reason))) {
     const issue: IamValidate.IIssue = {
       type: 'error',
       code: 'ERR_REGEX_CATASTROPHIC',
       message: `Condition "matches" pattern rejected: ${verdict.reason}`,
       path,
     }
-    issues.push(verdict.reason === MISREAD_MODIFIER_REASON ? readableWhenStored(issue) : issue)
+    issues.push(isNewlyRefused(verdict.reason) ? readableWhenStored(issue) : issue)
     return
   }
   if (!verdict.compiles) {
