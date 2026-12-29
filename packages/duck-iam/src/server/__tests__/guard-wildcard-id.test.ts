@@ -101,7 +101,7 @@ describe('the Express guard reads the id a wildcard route matched', () => {
       ids: [undefined],
       status: 200,
     })
-    expect(await viaExpress({ params: {}, route: { path: '/files{/*rest}' } })).toEqual({
+    expect(await viaExpress({ params: {}, path: '/files', route: { path: '/files{/*rest}' } })).toEqual({
       ids: [undefined],
       status: 200,
     })
@@ -442,6 +442,22 @@ describe('the Express guard in a real Express app', () => {
     expect((await throughExpress(app, '/files/plan.txt')).status).toBe(500)
   })
 
+  // SECURITY: with an optional wildcard the stale route's parameters are all there when it matched nothing, so the
+  // mount passed for the route's bare directory. Its path is not the route's own.
+  it('refuses a guard both on a route with an optional wildcard and mounted, where the mount runs it', async () => {
+    const app = await filesApp((app: App, guard: unknown, serve: unknown) => {
+      app.get('/files{/*rest}', guard, passOn)
+      app.use('/files', guard, serve)
+    })
+    expect((await throughExpress(app, '/files/plan.txt')).status).toBe(500)
+  })
+
+  it('control: the bare directory of a route with an optional wildcard is checked with no id', async () => {
+    const app = await filesApp((app: App, guard: unknown, serve: unknown) => app.get('/files{/*rest}', guard, serve))
+    expect(await throughExpress(app, '/files')).toEqual({ body: 'file /files', status: 200 })
+    expect((await throughExpress(app, '/files/secret.txt')).status).toBe(403)
+  })
+
   // The stale route holds the guard too, but its wildcard is not among the mount's parameters.
   it('refuses a guard both on a route and mounted, where the mount runs it', async () => {
     const app = await filesApp((app: App, guard: unknown, serve: unknown) => {
@@ -651,6 +667,25 @@ describe('the Hono guard mounted with `app.use` refuses the request', () => {
     expect(await viaHono(build, '/files/plan.txt/comments')).toEqual({ ids: [], status: 500 })
   })
 
+  // SECURITY: every route after the guard's matched this request too, whatever its method or pattern, and any of them
+  // but the guard's own twin may be the handler that opens another part of the path.
+  it.each([
+    [
+      'a route of one method with a route after it',
+      (app: Hono, g: ReturnType<typeof honoGuard>) => app.get('/files/*', g, ok).get('/files/:id/comments', ok),
+    ],
+    [
+      'a guard on `app.on` in front of a route',
+      (app: Hono, g: ReturnType<typeof honoGuard>) => app.on(['GET'], '/files/*', g).get('/files/:id/comments', ok),
+    ],
+    [
+      'a route of one method followed by another method on the same pattern',
+      (app: Hono, g: ReturnType<typeof honoGuard>) => app.get('/files/*', g).all('/files/*', ok),
+    ],
+  ])('refuses %s, and never checks it', async (_label, build) => {
+    expect(await viaHono(build, '/files/plan.txt/comments')).toEqual({ ids: [], status: 500 })
+  })
+
   it('control: a getResourceId the app passes is read on a mount', async () => {
     const engine = secretEngine()
     const guard = honoGuard(engine, 'read', 'file', {
@@ -692,6 +727,14 @@ describe('the Hono guard on a route that names `:id` beside a part that spans se
     ],
   ])('refuses %s, and never checks it with no id', async (_label, build) => {
     expect(await viaHono(build, '/files/a/secret.txt')).toEqual({ ids: [], status: 500 })
+  })
+
+  // SECURITY: a file system that folds case serves `secret.txt` for `/files/SECRET.TXT`.
+  it.each([
+    ['`app.get(/files/:id)`', '/files/:id', '/files/SECRET.TXT', ['SECRET.TXT', 'secret.txt']],
+    ['`app.get(/files/*)`', '/files/*', '/files/Secret.txt', ['Secret.txt', 'secret.txt']],
+  ])('%s in capitals meets a deny on the file in lower case', async (_label, route, path, ids) => {
+    expect(await viaHono((app, g) => app.get(route, g, ok), path)).toEqual({ ids, status: 403 })
   })
 
   it.each([
@@ -747,6 +790,29 @@ describe('Next withIamAccess reads the id a catch-all route of any name matched'
   // SECURITY: `[id]/[...rest]` read the id alone, and the handler may open the rest of the path.
   it('refuses `[id]` beside a catch-all, and never checks it with no id', async () => {
     expect(await viaNext({ id: 'a', rest: ['secret.txt'] })).toEqual({ ids: [], status: 500 })
+  })
+
+  // SECURITY: a file system that folds case serves `secret.txt` for `SECRET.TXT`.
+  it.each([
+    ['`[id]`', { id: 'SECRET.TXT' }, ['SECRET.TXT', 'secret.txt']],
+    ['`[...path]`', { path: ['Secret.txt'] }, ['Secret.txt', 'secret.txt']],
+  ])('%s in capitals meets a deny on the file in lower case', async (_label, params, ids) => {
+    expect(await viaNext(params)).toEqual({ ids, status: 403 })
+  })
+
+  it('loads the attributes of the lower-case id, and a deny on them holds', async () => {
+    const engine = secretEngine()
+    const loaded: unknown[] = []
+    const handler = withIamAccess(engine, 'read', 'file', async () => Response.json({}), {
+      getResourceAttributes: (_req, { resourceId }) => {
+        loaded.push(resourceId)
+        return {}
+      },
+      getUserId: () => 'u',
+    })
+    const res = await handler(new Request('https://x.test/files/SECRET.TXT'), { params: { id: 'SECRET.TXT' } } as never)
+    expect(res.status).toBe(403)
+    expect(loaded).toEqual(['SECRET.TXT', 'secret.txt'])
   })
 
   it.each([

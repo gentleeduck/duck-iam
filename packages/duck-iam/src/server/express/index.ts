@@ -3,8 +3,9 @@ import { hasIamErrorCode, type IamError, throwIamError } from '../../core/errors
 import { toError } from '../../core/errors/normalize'
 import type { AccessControl, IamPrimitives, IamRequest } from '../../core/types'
 import { refuseScopeInEnvironment } from '../../shared/environment-scope'
+import { iamCanRouteId, iamFoldsToOther } from '../../shared/guard-check'
 import { ignoreRejection, isThenable } from '../../shared/hook-answer'
-import { iamTemplateParamsHeld, routeParamIdOf, wildcardIdOf } from '../../shared/resource-id'
+import { iamOptionalSpanHeld, iamTemplateParamsHeld, routeParamIdOf, wildcardIdOf } from '../../shared/resource-id'
 import {
   iamAsActionLiteral,
   iamAsRoleLiteral,
@@ -656,24 +657,11 @@ function canFolding<TAction extends string, TResource extends string, TRole exte
   refuseScopeInEnvironment(environment)
   if (foldsCase) {
     const id = resource.id
-    if (typeof id === 'string' && foldsToOther(id)) {
+    if (typeof id === 'string' && iamFoldsToOther(id)) {
       return canInEitherCase(engine, userId, action, resource, id, environment, scope)
     }
   }
   return engine.can(userId, action, resource, environment, scope)
-}
-
-/**
- * Whether `id` reads otherwise in lower case. An ASCII id is scanned in place, since `toLowerCase` allocates a copy on
- * every call, even one that changes nothing; an id with any other character is asked the slow way.
- */
-function foldsToOther(id: string): boolean {
-  for (let i = 0; i < id.length; i++) {
-    const code = id.charCodeAt(i)
-    if (code >= 65 && code <= 90) return true
-    if (code > 127) return id !== id.toLowerCase()
-  }
-  return false
 }
 
 /**
@@ -722,8 +710,8 @@ function runsOnRoute(route: unknown, guard: unknown): boolean {
 /**
  * The guard's default id: the `:id` or the wildcard of the route running it, as 6.0.0 read them. See
  * {@link routeParamIdOf} and {@link wildcardIdOf}.
- * SECURITY: only on a route proven to be the one running the guard: it holds the guard in its stack, and every
- * parameter of its template is in `req.params`. A guard mounted with `app.use`, as in front of `express.static`, runs on
+ * SECURITY: only on a route proven to be the one running the guard: it holds the guard in its stack, every parameter
+ * of its template is in `req.params`, and an optional wildcard that matched nothing left the route's own path. A guard mounted with `app.use`, as in front of `express.static`, runs on
  * no route of its own, and the handler below the mount may open any part of the path, so the request is refused rather
  * than checked with no id: such a guard needs `getResourceId`. So is a route Express left set by one that ran before.
  * @throws `IAM_VALIDATION_FAILED` for such a request, or for a route whose id cannot be read.
@@ -731,7 +719,11 @@ function runsOnRoute(route: unknown, guard: unknown): boolean {
 function defaultGuardResourceId(req: Req, guard: unknown): string | undefined {
   const params = req.params
   const template = routeTemplateOf(req)
-  if (!runsOnRoute(req.route, guard) || !iamTemplateParamsHeld(template, params)) {
+  if (
+    !runsOnRoute(req.route, guard) ||
+    !iamTemplateParamsHeld(template, params) ||
+    !iamOptionalSpanHeld(template, params, req.path)
+  ) {
     throwIamError('IAM_VALIDATION_FAILED', {
       kind: 'request',
       issues: [
@@ -741,36 +733,6 @@ function defaultGuardResourceId(req: Req, guard: unknown): string | undefined {
     })
   }
   return params?.id !== undefined ? routeParamIdOf(template, params ?? {}) : wildcardIdOf(template, params)
-}
-
-/** What a `getResourceAttributes` answers. */
-type AttributesAnswer = Readonly<IamPrimitives.Attributes> | Promise<Readonly<IamPrimitives.Attributes>>
-
-/**
- * The guard's check of an id its default read from the route, in either case where it has an upper-case letter, as
- * {@link canInEitherCase} checks it for the middleware, each with the attributes `attributesOf` loads for it.
- * SECURITY: Express routes in any case, and a file system that folds case, as macOS's and Windows' do, serves
- * `secret.txt` for `/files/SECRET.TXT`, so a deny written on `secret.txt` held only for the id as sent.
- * SECURITY: the lower-case id's own attributes, not the sent id's. A loader that fails refuses the request.
- */
-async function canRouteIdInEitherCase<
-  TAction extends string,
-  TResource extends string,
-  TRole extends string,
-  TScope extends string,
->(
-  engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
-  userId: string,
-  action: TAction,
-  resource: IamRequest.IResource<TResource> & { readonly id: string },
-  environment: IamRequest.IEnvironment | undefined,
-  scope: TScope | undefined,
-  attributesOf: ((id: string) => AttributesAnswer) | undefined,
-): Promise<boolean> {
-  if (!(await engine.can(userId, action, resource, environment, scope))) return false
-  const id = resource.id.toLowerCase()
-  const attributes = attributesOf === undefined ? resource.attributes : await attributesOf(id)
-  return engine.can(userId, action, { type: resource.type, id, attributes }, environment, scope)
 }
 
 /**
@@ -965,14 +927,14 @@ export function iamGuard<
       let environment = getEnvironment(req)
       if (isThenable(environment)) environment = await environment
       refuseScopeInEnvironment(environment)
-      if (getResourceId !== undefined || resourceId === undefined || !foldsToOther(resourceId)) {
-        return engine.can(userId, action, { type: resourceType, id: resourceId, attributes }, environment, scope)
+      const resource = { type: resourceType, id: resourceId, attributes }
+      if (getResourceId !== undefined || resourceId === undefined || !iamFoldsToOther(resourceId)) {
+        return engine.can(userId, action, resource, environment, scope)
       }
       const attributesOf = getResourceAttributes
         ? (id: string) => getResourceAttributes(req, { action, resource: resourceType, resourceId: id, scope })
         : undefined
-      const resource = { type: resourceType, id: resourceId, attributes }
-      return canRouteIdInEitherCase(engine, userId, action, resource, environment, scope, attributesOf)
+      return iamCanRouteId(engine, userId, action, resource, environment, scope, attributesOf)
     })
     if (result.phase !== 'ok') return respondToRefusal(result, req, res, onDenied, onError)
     // SECURITY: as in the middleware above.

@@ -3,6 +3,7 @@ import { hasIamErrorCode, throwIamError } from '../../core/errors'
 import { toError } from '../../core/errors/normalize'
 import type { AccessControl, IamPrimitives, IamRequest } from '../../core/types'
 import { refuseScopeInEnvironment } from '../../shared/environment-scope'
+import { iamCanRouteId, iamFoldsToOther } from '../../shared/guard-check'
 import { isThenable } from '../../shared/hook-answer'
 import { resourceIdOf, routeParamIdOf, wildcardIdOf } from '../../shared/resource-id'
 import {
@@ -452,7 +453,7 @@ export function iamNestAccessGuard<
   const {
     getUserId = (req: NestRequest) => (req.user?.id as string) ?? (req.user?.sub as string) ?? null,
     getEnvironment = (req: NestRequest) => iamExtractEnvironment(req),
-    getResourceId = (req: NestRequest) => (req.params?.id !== undefined ? paramIdOf(req) : wildcardOf(req)),
+    getResourceId,
     getResourceAttributes,
     getScope,
     onUnauthorized = () => adminHttpError('Unauthorized', 401),
@@ -520,7 +521,12 @@ export function iamNestAccessGuard<
       let scope = (meta.scope === undefined ? undefined : iamAsScopeLiteral<TScope>(meta.scope)) ?? getScope?.(request)
       if (isThenable(scope)) scope = await scope
 
-      let resourceId = getResourceId(request)
+      let resourceId =
+        getResourceId !== undefined
+          ? getResourceId(request)
+          : request.params?.id !== undefined
+            ? paramIdOf(request)
+            : wildcardOf(request)
       if (isThenable(resourceId)) resourceId = await resourceId
       const attributes = getResourceAttributes
         ? await getResourceAttributes(request, { action, resource, resourceId, scope })
@@ -528,13 +534,22 @@ export function iamNestAccessGuard<
       let environment = getEnvironment(request)
       if (isThenable(environment)) environment = await environment
       refuseScopeInEnvironment(environment)
-      const allowed = await engine.can(
-        userId,
-        action,
-        { type: resource, id: resourceId, attributes },
-        environment,
-        scope,
-      )
+      const checked = { type: resource, id: resourceId, attributes }
+      // SECURITY: an id the default read from the route is checked in lower case too. See `iamCanRouteId`.
+      const allowed =
+        getResourceId !== undefined || resourceId === undefined || !iamFoldsToOther(resourceId)
+          ? await engine.can(userId, action, checked, environment, scope)
+          : await iamCanRouteId(
+              engine,
+              userId,
+              action,
+              checked,
+              environment,
+              scope,
+              getResourceAttributes
+                ? (id: string) => getResourceAttributes(request, { action, resource, resourceId: id, scope })
+                : undefined,
+            )
       // SECURITY: an extractor that answered through `req.res`, as a redirect does, must not have the handler answer
       // again. Refused here, Nest's filter sends nothing for a response that went out already.
       return allowed && !answeredAlready(request, GUARD_ANSWERED)

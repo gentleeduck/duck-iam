@@ -252,6 +252,15 @@ describe('iamNestAccessGuard', () => {
       expect(await guard(ctx('secret.txt'))).toBe(false)
       expect(await guard(ctx('public.txt'))).toBe(true)
     })
+
+    // SECURITY: a file system that folds case serves `secret.txt` for `SECRET.TXT`.
+    it('meets a deny on the file in lower case, for a wildcard or an :id in capitals', async () => {
+      const guard = secretDenyingGuard()
+      const ctx = (params: Record<string, string>) => makeCtx({ handler: fileHandler(), params, user: { id: 'u' } })
+      expect(await guard(ctx({ '*': 'SECRET.TXT' }))).toBe(false)
+      expect(await guard(ctx({ id: 'Secret.txt' }))).toBe(false)
+      expect(await guard(ctx({ id: 'Public.txt' }))).toBe(true)
+    })
   })
 
   // SECURITY: on Express 5, Nest renames `@Get('files/*')` to `/files/{*path}`, the name its own warning recommends, and

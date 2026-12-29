@@ -3,6 +3,7 @@ import { hasIamErrorCode, throwIamError } from '../../core/errors'
 import { toError } from '../../core/errors/normalize'
 import type { AccessControl, IamPrimitives, IamRequest } from '../../core/types'
 import { refuseScopeInEnvironment } from '../../shared/environment-scope'
+import { iamCanRouteId, iamFoldsToOther } from '../../shared/guard-check'
 import { canOnceSettled, iamErrorHookOr, iamRefusalHookOr, ignoreRejection, isThenable } from '../../shared/hook-answer'
 import { resourceOfPath } from '../../shared/request-path'
 import { iamPatternMayMatchSlash, resourceIdOf } from '../../shared/resource-id'
@@ -586,7 +587,8 @@ function unreadableId(issue: string): never {
  * the request is refused, as is a path that names the file in more than one way.
  * SECURITY: a guard mounted with `app.use('/posts/*')` runs in front of whatever route below it handles the request,
  * as `/posts/:id/comments`, and that route may open any part of the path: read whole, `held/comments` missed a deny on
- * the post `held`. So the request is refused, rather than an id made up from the path. See {@link runsAsMount}.
+ * the post `held`. So the request is refused, rather than an id made up from the path. So is any route of the guard's
+ * whose pattern spans segments with another route after it. See {@link anotherRouteMayHandle}.
  * SECURITY: a route that names `:id` beside a part that spans segments, as `/files/:id/*`, may open the rest of the
  * path rather than the `id`, so it is refused once that part matched something.
  * @throws `IAM_VALIDATION_FAILED` for such a route or path.
@@ -605,13 +607,13 @@ function guardIdOf(c: HonoContext): string | undefined {
   if (matched === undefined || route === undefined) {
     unreadableId('the guard cannot find the route it runs on; pass getResourceId')
   }
-  if (runsAsMount(matched, routeIndex, nested, route)) {
+  const reading = honoWildcardOf(route.path)
+  if (reading !== null && anotherRouteMayHandle(matched, routeIndex, nested, route)) {
     unreadableId(
-      `the guard is mounted on ${JSON.stringify(route.path)}, and the route below it may open any part of the path; ` +
-        'pass getResourceId',
+      `the guard on ${JSON.stringify(route.path)} runs in front of another route, as one mounted with app.use does, ` +
+        'and that route may open any part of the path; pass getResourceId',
     )
   }
-  const reading = honoWildcardOf(route.path)
   if (reading === false) {
     unreadableId(
       `the route ${JSON.stringify(route.path)} matches a path the guard cannot read the id from; ` +
@@ -660,27 +662,25 @@ function spannedOf(
 }
 
 /**
- * Whether the running route is a mount point the guard sits on, rather than a route of its own: a route for every
- * method on `*` or a pattern that ends in `/*`, as `app.use('/posts/*')` and `app.use(guard)` register, unless the only
- * routes after it are its twin, as `app.all('/files/*', guard, handler)` registers, and none lies below it.
- * SECURITY: a route after it that cannot be read could lie below it, so the guard takes it for a mount point.
- * WARN: `app.use('/api/*', guard)` followed only by `app.all('/api/*', proxy)` has the twin's shape, and Hono keeps
- * nothing that tells the two apart, so the guard reads it as a route of its own, as {@link startOf} does.
+ * Whether a route other than the guard's own may handle the request: a route after it in the match result that is not
+ * its twin, the very same method, pattern and base path, as `app.get('/files/*', guard, handler)` registers.
+ * SECURITY: every route in the match result matched this request, whatever its method or pattern, so a later one that
+ * differs may be the handler, and it may open another part of the path than the guard reads, as
+ * `app.get('/files/:id/comments')` behind `app.use('/files/*', guard)` does. A later route that cannot be read may be
+ * one too.
  */
-function runsAsMount(matched: readonly unknown[], routeIndex: number, nested: boolean, route: IHonoRoute): boolean {
-  if (route.method !== HONO_ALL_METHODS || (route.path !== '*' && !route.path.endsWith('/*'))) return false
-  const reach = readingOf(route).reach
-  let twin = false
+function anotherRouteMayHandle(
+  matched: readonly unknown[],
+  routeIndex: number,
+  nested: boolean,
+  route: IHonoRoute,
+): boolean {
   for (let i = routeIndex + 1; i < matched.length; i++) {
     const later = routeAt(matched, i, nested)
-    if (later === undefined || reachesBelow(readingOf(later).reach, reach)) return true
-    twin ||=
-      later !== route &&
-      later.method === HONO_ALL_METHODS &&
-      later.path === route.path &&
-      later.basePath === route.basePath
+    if (later === undefined) return true
+    if (later.method !== route.method || later.path !== route.path || later.basePath !== route.basePath) return true
   }
-  return !twin
+  return false
 }
 
 /**
@@ -1088,7 +1088,7 @@ export function iamGuard<
     getResourceAttributes,
     // SECURITY: Hono gives a `*` no parameter, so a route that matches a whole path names the file nowhere but in the
     // path, and a guard mounted with `app.use` cannot tell which part of it the route below opens. See `guardIdOf`.
-    getResourceId = guardIdOf,
+    getResourceId,
     getScope,
     scope: staticScope,
   } = opts
@@ -1101,7 +1101,7 @@ export function iamGuard<
       // NOTE: one local per answer, awaited in place: each local is a slot of the frame this async callback keeps.
       let scope = staticScope ?? getScope?.(c)
       if (isThenable(scope)) scope = await scope
-      let resourceId = getResourceId(c)
+      let resourceId = getResourceId === undefined ? guardIdOf(c) : getResourceId(c)
       if (isThenable(resourceId)) resourceId = await resourceId
       const attributes = getResourceAttributes
         ? await getResourceAttributes(c, { action, resource: resourceType, resourceId, scope })
@@ -1109,7 +1109,15 @@ export function iamGuard<
       let environment = getEnvironment(c)
       if (isThenable(environment)) environment = await environment
       refuseScopeInEnvironment(environment)
-      return engine.can(userId, action, { type: resourceType, id: resourceId, attributes }, environment, scope)
+      const resource = { type: resourceType, id: resourceId, attributes }
+      // SECURITY: an id the default read from the route is checked in lower case too. See `iamCanRouteId`.
+      if (getResourceId !== undefined || resourceId === undefined || !iamFoldsToOther(resourceId)) {
+        return engine.can(userId, action, resource, environment, scope)
+      }
+      const attributesOf = getResourceAttributes
+        ? (id: string) => getResourceAttributes(c, { action, resource: resourceType, resourceId: id, scope })
+        : undefined
+      return iamCanRouteId(engine, userId, action, resource, environment, scope, attributesOf)
     })
     const response = await respondToAccessResult(result, c, answers)
     if (response !== undefined) return response

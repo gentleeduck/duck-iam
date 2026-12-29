@@ -7,6 +7,7 @@ import { hasIamErrorCode, throwIamError } from '../../core/errors'
 import { toError } from '../../core/errors/normalize'
 import type { AccessControl, IamClient, IamPrimitives, IamRequest } from '../../core/types'
 import { refuseScopeInEnvironment } from '../../shared/environment-scope'
+import { iamCanRouteId, iamFoldsToOther } from '../../shared/guard-check'
 import { iamErrorHookOr, iamRefusalHookOr, isThenable } from '../../shared/hook-answer'
 import { catchAllIdOf, iamNextParamIdOf } from '../../shared/resource-id'
 import { iamAsActionLiteral, iamAsRoleLiteral, iamAsScopeLiteral } from '../../shared/tenant-literals'
@@ -290,8 +291,7 @@ export function withIamAccess<
     getResourceAttributes,
     // SECURITY: Next hands `[...path]` over as `params.path`, so a catch-all of any name names the file. See
     // `catchAllIdOf`.
-    getResourceId = (_req: Request, params: Record<string, string> | undefined) =>
-      params?.id !== undefined ? iamNextParamIdOf(params) : catchAllIdOf(params),
+    getResourceId,
   } = opts
   // SECURITY: see iamHookOr. A hook that answers nothing gets the default response, and one that throws the fixed 500.
   const answerError = iamErrorHookOr('next', onError, internalError)
@@ -309,7 +309,14 @@ export function withIamAccess<
       // NOTE: one local per answer, awaited in place: each local is a slot of the frame this async callback keeps.
       let scope = staticScope ?? getScope?.(req, params)
       if (isThenable(scope)) scope = await scope
-      let resourceId = getResourceId(req, params)
+      // SECURITY: Next hands `[...path]` over as `params.path`, so a catch-all of any name names the file. See
+      // `catchAllIdOf`.
+      let resourceId =
+        getResourceId !== undefined
+          ? getResourceId(req, params)
+          : params?.id !== undefined
+            ? iamNextParamIdOf(params)
+            : catchAllIdOf(params)
       if (isThenable(resourceId)) resourceId = await resourceId
       const attributes = getResourceAttributes
         ? await getResourceAttributes(req, { action, resource: resourceType, resourceId, scope })
@@ -317,7 +324,15 @@ export function withIamAccess<
       let environment = getEnvironment(req)
       if (isThenable(environment)) environment = await environment
       refuseScopeInEnvironment(environment)
-      return engine.can(userId, action, { type: resourceType, id: resourceId, attributes }, environment, scope)
+      const resource = { type: resourceType, id: resourceId, attributes }
+      // SECURITY: an id the default read from the route is checked in lower case too. See `iamCanRouteId`.
+      if (getResourceId !== undefined || resourceId === undefined || !iamFoldsToOther(resourceId)) {
+        return engine.can(userId, action, resource, environment, scope)
+      }
+      const attributesOf = getResourceAttributes
+        ? (id: string) => getResourceAttributes(req, { action, resource: resourceType, resourceId: id, scope })
+        : undefined
+      return iamCanRouteId(engine, userId, action, resource, environment, scope, attributesOf)
     })
     if (result.phase === 'unauthorized') {
       return unauthorized()

@@ -394,6 +394,60 @@ export function iamTemplateParamsHeld(
   return true
 }
 
+/**
+ * Whether the part of a route that spans segments, when it is optional and matched nothing, is absent because the
+ * request went to the route's own path: `req.path` is the template with its optional parts left out, each literal
+ * segment the same in any case and each parameter its value. `true` for a template with no such part, or where it
+ * matched something.
+ * SECURITY: a guard both on `app.get('/files{/*rest}')` and mounted with `app.use('/files')` sees that route left set
+ * on the mount's request, with no `rest`, so the mount passed for the route's bare directory with no id while the
+ * handler below it opened a file. A list of routes, which cannot say which one matched, is refused.
+ * @param path - Express's `req.path`.
+ */
+export function iamOptionalSpanHeld(
+  template: unknown,
+  params: Readonly<Record<string, unknown>> | undefined,
+  path: unknown,
+): boolean {
+  const reading = readingOfTemplate(template)
+  if (reading === false || reading.key === null) return true
+  const value = params?.[reading.key]
+  const matched = value !== undefined && value !== '' && !(Array.isArray(value) && value.length === 0)
+  if (matched || reading.required.includes(reading.key)) return true
+  return typeof template === 'string' && typeof path === 'string' && liesAtBase(template, path, params)
+}
+
+/** Whether `path` is `template` with its optional parts, `{...}` and a `:name?` segment, left out. */
+function liesAtBase(template: string, path: string, params: Readonly<Record<string, unknown>> | undefined): boolean {
+  const base = template
+    .replace(/\{[^{}]*\}/g, '')
+    .split('/')
+    .filter((segment) => segment !== '' && !segment.endsWith('?'))
+  if (path[0] !== '/') return false
+  const parts = path === '/' ? [] : path.slice(1).split('/')
+  if (parts.length !== base.length) return false
+  for (let i = 0; i < base.length; i++) {
+    const segment = base[i] as string
+    const part = parts[i] as string
+    if (segment[0] === ':') {
+      const name = nameAt(segment, 1)
+      if (name === '' || name.length + 1 !== segment.length || params?.[name] !== decodedOrRaw(part)) return false
+    } else if (/[(*:{}\\]/.test(segment) || segment.toLowerCase() !== part.toLowerCase()) {
+      return false
+    }
+  }
+  return true
+}
+
+/** `part` decoded as Express decodes a parameter, or as it is where it does not decode. */
+function decodedOrRaw(part: string): string {
+  try {
+    return decodeURIComponent(part)
+  } catch {
+    return part
+  }
+}
+
 /** Whether `params` holds each named group of a RegExp route's `source`, and its first unnamed one as `0`. */
 function regExpParamsHeld(source: string, params: Readonly<Record<string, unknown>> | undefined): boolean {
   let unnamed = false
