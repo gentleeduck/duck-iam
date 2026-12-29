@@ -4,6 +4,7 @@ import type { AccessControl, IamAdapter, IamPrimitives, IamRequest } from '../..
 import { parsePolicyRow, parseRoleRow, validatePolicy, validateRole } from '../../core/validate'
 import { iamAssertNoAssignOptions } from '../../shared/assign-options'
 import { iamAssertAttributesParam, iamNarrowAttributes } from '../../shared/attributes'
+import { iamSteadyNow } from '../../shared/cache'
 import { iamRowErrorReporter } from '../../shared/row-error-reporter'
 import { iamSavablePolicyCopy, iamSavableRoleCopy, iamUnreadablePolicy, iamUnreadableRole } from '../../shared/rows'
 import { iamAssertAssignableScope } from '../../shared/scope'
@@ -491,7 +492,11 @@ export namespace IamHttp {
      * SECURITY: an integer >= 1 (default `5`); `0` is refused at construction, so a bad env value cannot disable it.
      */
     circuitBreakerThreshold?: number
-    /** Cooldown in ms before one half-open probe goes through; success closes, failure re-opens. Default `30_000`. */
+    /**
+     * Cooldown in ms before one half-open probe goes through; success closes, failure re-opens. Default `30_000`.
+     * A probe with no answer one cooldown on counts as failed, and the circuit opens again, so a request that hangs,
+     * which `timeoutMs: 0` lets one do, cannot hold the probe's place. Timed on a steady clock, not the wall clock.
+     */
     circuitBreakerCooldownMs?: number
     /**
      * Allowed `baseUrl` hosts, case-insensitive: a bare host matches any port, `host:port` only that port, the scheme's
@@ -744,6 +749,11 @@ type IAnswer<T> =
   | { readonly kind: 'error'; readonly error: unknown }
   | { readonly kind: 'cut'; readonly error: unknown }
 
+/** The half-open probe of the circuit breaker, by identity: when it started, on the steady clock. */
+interface IProbe {
+  readonly since: number
+}
+
 /** Reads an answer within the attempt: it stops, with the signal's reason, once `signal` aborts. */
 type IReader<T> = (res: Response, signal: AbortSignal | undefined) => Promise<T>
 
@@ -787,8 +797,14 @@ export class IamHttpAdapter<
   // Circuit-breaker state. closed -> too many transients -> open -> cooldown
   // expires -> half-open -> success closes / failure re-opens.
   private _cbConsecutiveFailures = 0
+  /**
+   * When the circuit opened, on the steady clock ({@link iamSteadyNow}).
+   * SECURITY: on the wall clock, a clock stepped back kept the circuit open, every check denied, and one stepped
+   * forward half-opened it early.
+   */
   private _cbOpenedAt: number | null = null
-  private _cbHalfOpenInFlight = false
+  /** The half-open probe in flight, and when it started on the steady clock; `null` when none is. */
+  private _cbProbe: IProbe | null = null
   /** See {@link IamHttpAdapter._sendsNoStore}; `undefined` until the first request asks. */
   private _noStore: boolean | undefined
   /** See {@link IamHttp.IConfig.storesGrantWindows}: the server's store may keep windows unless told otherwise. */
@@ -924,20 +940,50 @@ export class IamHttpAdapter<
    */
   private _circuitState(): 'closed' | 'open' | 'half-open' {
     if (this._cbThreshold <= 0 || this._cbOpenedAt === null) return 'closed'
-    return Date.now() - this._cbOpenedAt < this._cbCooldownMs ? 'open' : 'half-open'
+    return iamSteadyNow() - this._cbOpenedAt < this._cbCooldownMs ? 'open' : 'half-open'
   }
 
-  private _onCircuitSuccess(): void {
+  /**
+   * The probe `_fetchWithRetry` may send while half-open, or a throw: `half-open-busy` while another is in flight,
+   * or `open` once that one has gone a cooldown with no answer, which counts as its failure.
+   * SECURITY: with `timeoutMs: 0` nothing but the caller's signal bounds a request, and admin writes carry none. A
+   * write that never answered held the slot, and every check was refused as `half-open-busy` until it did.
+   */
+  private _takeProbe(): IProbe {
+    const held = this._cbProbe
+    if (held !== null) {
+      if (iamSteadyNow() - held.since < this._cbCooldownMs) {
+        throwIamError('IAM_HTTP_CIRCUIT_OPEN', { state: 'half-open-busy' })
+      }
+      this._cbProbe = null
+      this._cbOpenedAt = iamSteadyNow()
+      throwIamError('IAM_HTTP_CIRCUIT_OPEN', { state: 'open' })
+    }
+    const probe: IProbe = { since: iamSteadyNow() }
+    this._cbProbe = probe
+    return probe
+  }
+
+  /**
+   * The server answered a call; `probe` when the call was the half-open probe. A probe that went a cooldown with no
+   * answer was counted as failed then, so what it gets later changes nothing.
+   */
+  private _onCircuitSuccess(probe: IProbe | null): void {
+    if (probe !== null && this._cbProbe !== probe) return
     this._cbConsecutiveFailures = 0
     this._cbOpenedAt = null
-    this._cbHalfOpenInFlight = false
+    this._cbProbe = null
   }
 
-  private _onCircuitFailure(): void {
+  /** A call got no answer from the server; see {@link IamHttpAdapter._onCircuitSuccess}. */
+  private _onCircuitFailure(probe: IProbe | null): void {
+    if (probe !== null && this._cbProbe !== probe) return
     this._cbConsecutiveFailures++
-    this._cbHalfOpenInFlight = false
+    if (probe !== null) this._cbProbe = null
     if (this._cbThreshold > 0 && this._cbConsecutiveFailures >= this._cbThreshold) {
-      this._cbOpenedAt = Date.now()
+      // Opened again: a probe still in flight belongs to the half-open time that just ended.
+      this._cbOpenedAt = iamSteadyNow()
+      this._cbProbe = null
     }
   }
 
@@ -1005,12 +1051,7 @@ export class IamHttpAdapter<
     if (state === 'open') {
       throwIamError('IAM_HTTP_CIRCUIT_OPEN', { state: 'open' })
     }
-    if (state === 'half-open') {
-      if (this._cbHalfOpenInFlight) {
-        throwIamError('IAM_HTTP_CIRCUIT_OPEN', { state: 'half-open-busy' })
-      }
-      this._cbHalfOpenInFlight = true
-    }
+    const probe = state === 'half-open' ? this._takeProbe() : null
     // SECURITY: a write is sent again only when it cannot have reached the server (`neverSent`). After any status, a 5xx
     // from a gateway included, or a connection cut or timed out once the request went out, the server may have applied
     // it, and a second copy could land after a later write: a grant sent again after its revoke gives it back.
@@ -1031,7 +1072,7 @@ export class IamHttpAdapter<
         lastError = err
         const again = isTransientError(err) && (!isWrite || neverSent(err))
         if (!again || attempt === this._retries || callerGaveUp()) {
-          this._onCircuitFailure()
+          this._onCircuitFailure(probe)
           throw this._safe(err)
         }
         await this._backoff(attempt++)
@@ -1042,18 +1083,18 @@ export class IamHttpAdapter<
       if (answer.kind === 'cut' && !isWrite && !callerGaveUp()) {
         lastError = answer.error
         if (attempt === this._retries) {
-          this._onCircuitFailure()
+          this._onCircuitFailure(probe)
           throw this._safe(answer.error)
         }
         await this._backoff(attempt++)
         continue
       }
       // The server answered, so the circuit closes even when the answer is an error.
-      this._onCircuitSuccess()
+      this._onCircuitSuccess(probe)
       if (answer.kind === 'value') return answer.value
       throw this._safe(answer.error)
     }
-    this._onCircuitFailure()
+    this._onCircuitFailure(probe)
     // Reachable only if the loop never ran, which `_number` prevents; still never throw an unassigned `lastError`.
     if (lastError instanceof Error) throw this._safe(lastError)
     throwIamError('IAM_HTTP_RETRY_EXHAUSTED', { path })

@@ -943,6 +943,51 @@ describe('IamHttpAdapter I/O failure handling', () => {
     })
   })
 
+  // The breaker timed its cooldown on the wall clock: a clock stepped back kept it open, every check denied, and one
+  // stepped forward half-opened it early.
+  describe('circuit breaker cooldown on a stepped clock', () => {
+    const opened = async (cooldownMs: number) => {
+      let calls = 0
+      const fetch = vi.fn(async () => {
+        calls++
+        if (calls === 1) throw Object.assign(new Error('down'), { code: 'ECONNREFUSED' })
+        return Response.json([])
+      }) as unknown as typeof globalThis.fetch
+      const adapter = new IamHttpAdapter<A, R, Ro, S>({
+        ...BASE,
+        circuitBreakerCooldownMs: cooldownMs,
+        circuitBreakerThreshold: 1,
+        fetch,
+        retries: 0,
+      })
+      await expect(adapter.listPolicies()).rejects.toThrow(/down/)
+      return adapter
+    }
+
+    it('half-opens after the cooldown though the wall clock stepped back an hour', async () => {
+      const adapter = await opened(30)
+      const now = Date.now()
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now - 3_600_000)
+      try {
+        await new Promise((r) => setTimeout(r, 40))
+        expect(await adapter.listPolicies()).toEqual([])
+      } finally {
+        clock.mockRestore()
+      }
+    })
+
+    it('stays open for the cooldown though the wall clock stepped forward an hour', async () => {
+      const adapter = await opened(30_000)
+      const now = Date.now()
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 3_600_000)
+      try {
+        expect(await rejectsWithCode(adapter.listPolicies(), 'IAM_HTTP_CIRCUIT_OPEN')).toBe(true)
+      } finally {
+        clock.mockRestore()
+      }
+    })
+  })
+
   describe('circuit breaker half-open', () => {
     it('rejects a concurrent caller while the half-open probe is in flight', async () => {
       let release: (() => void) | undefined

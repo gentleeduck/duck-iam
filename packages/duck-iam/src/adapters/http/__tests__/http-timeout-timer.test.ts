@@ -21,3 +21,76 @@ describe('IamHttpAdapter per-request timeout timer', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 })
+
+// With `timeoutMs: 0` nothing bounds a half-open probe but the caller's signal, and admin writes carry none: a write
+// that never answered held the slot, and every check was refused as half-open-busy until it did.
+describe('IamHttpAdapter half-open probe with timeoutMs 0', () => {
+  const down = () => Object.assign(new Error('down'), { code: 'ECONNREFUSED' })
+  const codeOf = (p: Promise<unknown>) =>
+    p.then(
+      () => 'ok',
+      (e: { meta?: { state?: string } }) => e.meta?.state ?? 'other',
+    )
+
+  it('opens the circuit again once the probe has hung for a cooldown, then lets a new probe through', async () => {
+    let calls = 0
+    const fetch = vi.fn(async () => {
+      calls++
+      if (calls === 1) throw down()
+      // The probe: a write that never answers.
+      if (calls === 2) return new Promise<Response>(() => {})
+      return Response.json([])
+    }) as unknown as typeof globalThis.fetch
+    const adapter = new IamHttpAdapter({
+      baseUrl: 'https://api.example.com',
+      circuitBreakerCooldownMs: 40,
+      circuitBreakerThreshold: 1,
+      fetch,
+      retries: 0,
+      timeoutMs: 0,
+    })
+    await expect(adapter.listPolicies()).rejects.toThrow(/down/)
+    await new Promise((r) => setTimeout(r, 50))
+    void adapter.revokeRole('u', 'banned').catch(() => {})
+    expect(await codeOf(adapter.listPolicies())).toBe('half-open-busy')
+    await new Promise((r) => setTimeout(r, 50))
+    // A cooldown on, the hung probe counts as failed: the circuit is open again, for one more cooldown.
+    expect(await codeOf(adapter.listPolicies())).toBe('open')
+    await new Promise((r) => setTimeout(r, 50))
+    expect(await adapter.listPolicies()).toEqual([])
+  })
+
+  it('a probe that hung and then fails late does not free the slot of the probe after it', async () => {
+    let calls = 0
+    let failFirstProbe: ((err: unknown) => void) | undefined
+    const fetch = vi.fn(async () => {
+      calls++
+      if (calls <= 5) throw down()
+      if (calls === 6) {
+        return new Promise<Response>((_resolve, reject) => {
+          failFirstProbe = reject
+        })
+      }
+      // The second probe hangs too.
+      return new Promise<Response>(() => {})
+    }) as unknown as typeof globalThis.fetch
+    const adapter = new IamHttpAdapter({
+      baseUrl: 'https://api.example.com',
+      circuitBreakerCooldownMs: 40,
+      circuitBreakerThreshold: 5,
+      fetch,
+      retries: 0,
+      timeoutMs: 0,
+    })
+    for (let i = 0; i < 5; i++) await expect(adapter.listPolicies()).rejects.toThrow(/down/)
+    await new Promise((r) => setTimeout(r, 50))
+    void adapter.revokeRole('u', 'banned').catch(() => {})
+    await new Promise((r) => setTimeout(r, 50))
+    expect(await codeOf(adapter.listPolicies())).toBe('open')
+    await new Promise((r) => setTimeout(r, 50))
+    void adapter.revokeRole('u', 'other').catch(() => {})
+    failFirstProbe?.(down())
+    await new Promise((r) => setTimeout(r, 5))
+    expect(await codeOf(adapter.listPolicies())).toBe('half-open-busy')
+  })
+})
