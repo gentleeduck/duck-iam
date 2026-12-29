@@ -4,8 +4,10 @@ import type { PatternMap } from './compiled.patterns'
 
 /**
  * The most cells the compiled table holds: one for each pair of an action and a resource that a role or a policy names,
- * about 21 bytes each, in every process that checks. A table that would hold more is not built, and every check is
- * denied; `admin.savePolicy`, `admin.saveRole` and `admin.import` refuse the write that would get there. The index of
+ * about 21 bytes each, in every process that checks. A cell that a policy's conditional or contested rule covers holds
+ * a group of that policy's rules besides, about 110 to 180 bytes for each such policy, which this limit does not count:
+ * one policy whose rules are conditional over a million cells takes about 170 MB. A table that would hold more cells is
+ * not built, and every check is denied; `admin.savePolicy`, `admin.saveRole` and `admin.import` refuse the write that would get there. The index of
  * the policies the table leaves out counts toward it as well; see {@link IAM_INDEX_ENTRY_COST}.
  * SECURITY: the pairs grow with the square of the names. A 130 KB policy that named 5,000 actions and 5,000 resources
  * asked every process for half a gigabyte, and one of 671 KB within every limit of `validatePolicy` for about twenty
