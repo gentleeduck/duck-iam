@@ -250,10 +250,13 @@ function makeDrizzleMock(): {
           set(data: Record<string, unknown>) {
             return {
               where(c: unknown) {
+                const touched: Row[] = []
                 for (let i = 0; i < table.length; i++) {
-                  if (rowMatches(table[i]!, c)) table[i] = { ...table[i], ...data }
+                  if (!rowMatches(table[i]!, c)) continue
+                  table[i] = { ...table[i], ...data }
+                  touched.push({ ...table[i] })
                 }
-                return Promise.resolve(undefined)
+                return statement(touched)
               },
             }
           },

@@ -64,7 +64,11 @@ export namespace IamDrizzle {
        */
       eq: BinaryOperator
       and: (...conditions: (SQLWrapper | undefined)[]) => SQL<unknown> | undefined
-      /** drizzle-orm's `isNull`. Needed only for `updateAssignmentScope` to match an unscoped assignment. */
+      /**
+       * drizzle-orm's `isNull`. Every `updateAssignmentScope` needs it, scoped or not, and throws
+       * `IAM_ENGINE_INVALID_CONFIG` without it; a batch grant refused after its insert needs it to delete an unscoped
+       * grant of a table without an `id`.
+       */
       isNull?: (col: SQLWrapper) => SQL
       /** drizzle-orm's `or`. Without it `revokeRoleMany` issues one `DELETE` per row instead of one statement. */
       or?: (...conditions: (SQLWrapper | undefined)[]) => SQL<unknown> | undefined
@@ -152,7 +156,7 @@ function warnMissingOps(ops: { isNull?: unknown; or?: unknown }): void {
   if (typeof ops.isNull !== 'function' && !warnedMissingOps.has('isNull')) {
     warnedMissingOps.add('isNull')
     missing.push(
-      '`isNull` - updateAssignmentScope() cannot match an unscoped (NULL) assignment, so it moves no grant at all',
+      '`isNull` - updateAssignmentScope() throws, since it cannot tell an unscoped (NULL) grant from a scoped one',
     )
   }
   if (typeof ops.or !== 'function' && !warnedMissingOps.has('or')) {
@@ -416,10 +420,10 @@ function returnedTriples(returned: unknown): ReturnedTriple[] {
  * @example
  * ```ts
  * import { drizzle } from 'drizzle-orm/node-postgres'
- * import { eq, and } from 'drizzle-orm'
+ * import { and, eq, isNull, or } from 'drizzle-orm'
  * import { IamDrizzleAdapter } from '@gentleduck/iam/adapters/drizzle'
  *
- * const adapter = new IamDrizzleAdapter({ db: drizzle(pool), tables, ops: { eq, and } })
+ * const adapter = new IamDrizzleAdapter({ db: drizzle(pool), tables, ops: { eq, and, isNull, or } })
  * const engine = new IamEngine({ adapter })
  * ```
  *
@@ -2024,13 +2028,17 @@ export class IamDrizzleAdapter<
   }
 
   /**
-   * Moves `(subjectId, roleId, fromScope)` to `toScope` in place; if `toScope` is already actively held, drops the
-   * source row instead. If that hold has elapsed, it is cleared and the source row moves into its place. A move to the
-   * scope the grant already has leaves the row as it is, and records only the actor. So does a move to a scope its
-   * column takes for that one, such as `ORG-1` for `org-1` where the column ignores case, except that the row takes the
-   * scope as asked.
-   * Returns `false` when nothing matches, and always without `ops.isNull` (unscoped needs `IS NULL`); the engine then
-   * writes nothing.
+   * Moves `(subjectId, roleId, fromScope)` to `toScope` in place. If `toScope` already holds the grant, active or with
+   * its start still ahead, the source row is dropped when the two grants have the same window and bag, and the move is
+   * refused with `IAM_ASSIGN_GRANT_HELD`, naming the fields, when they differ. A grant at `toScope` whose end has passed
+   * is cleared and the source row moves into its place. A move to the scope the grant already has leaves the row as it
+   * is, and records only the actor. So does a move to a scope its column takes for that one, such as `ORG-1` for
+   * `org-1` where the column ignores case, except that the row takes the scope as asked. A move to no scope of a grant
+   * that holds a bag is refused with `IAM_ASSIGN_OPTIONS_UNSUPPORTED`: no read returns the bag of a grant with no scope.
+   * Returns `false` when nothing matches, or when the row was gone by the write, as after a racing revoke; the engine
+   * then writes nothing. Throws `IAM_ENGINE_INVALID_CONFIG` without `ops.isNull`, which every move needs.
+   * SECURITY: a held target used to take the moved grant's place whatever its window, so a ban ending tonight moved onto
+   * a grant that never ends became that grant, and one booked ahead was cleared as elapsed.
    * SECURITY: on MySQL only a row of exactly this grant counts, for the reason {@link IamDrizzleAdapter._selectExact}
    * gives, so a grant stored only under another spelling reads as none. While the grant itself is stored, a grant of
    * another spelling at either scope is refused before anything is written: the `DELETE` and the `UPDATE` below compare
@@ -2047,9 +2055,17 @@ export class IamDrizzleAdapter<
   ): Promise<boolean> {
     iamAssertAssignableScope('drizzle', fromScope, 'lookup')
     iamAssertAssignableScope('drizzle', toScope)
+    assertWellFormedId('toScope', toScope)
     this._assertFits(this._t.assignments.scope, 'toScope', toScope)
     this._assertFits(this._t.assignments.updatedBy, 'actor', actor)
-    if (!this._isNull) return false
+    // SECURITY: `false` reads as "no such grant", and the engine reported every move applied while the grant stayed.
+    if (!this._isNull) {
+      return throwIamError('IAM_ENGINE_INVALID_CONFIG', {
+        constraint: "updateAssignmentScope needs drizzle-orm's isNull: pass ops: { eq, and, isNull, or }",
+        field: 'ops.isNull',
+        got: 'undefined',
+      })
+    }
     if (!this._charsetOk) await this._assertCharset()
     // SECURITY: on SQLite the ids and scopes reach what a revoke reaches, the rows bun:sqlite wrote in 6.0.0 for half of
     // a surrogate pair too, and two stored forms of one are refused before any write. See `_asListed`.
@@ -2057,6 +2073,11 @@ export class IamDrizzleAdapter<
     const source = await this._grantAt(fromCondition, subjectId, roleId, fromScope, 'fromScope')
     if (source.row === undefined) return false
     if (source.otherSpelling !== undefined) iamRefuseOtherSpelling(source.otherSpelling)
+    const now = Date.now()
+    const moving = this._storedTerms(source.row, now)
+    if (toScope === undefined && !sameJson(moving.attributes, {})) {
+      throwIamError('IAM_ASSIGN_OPTIONS_UNSUPPORTED', { adapter: 'drizzle', fields: ['attributes'] })
+    }
 
     // SECURITY: at the scope the grant already has, the row at the target is the source row itself. Dropped as a
     // conflict, it would take the grant away, so the update below runs alone. A column that ignores case, such as
@@ -2075,22 +2096,36 @@ export class IamDrizzleAdapter<
       if (target.otherSpelling !== undefined) iamRefuseOtherSpelling(target.otherSpelling)
       // With the source row there, the column takes the two scopes for one: every row it finds there moves below.
       const conflict = target.holdsSource ? undefined : target.row
-      if (conflict && this._isActive(conflict, Date.now())) {
-        // Target scope is already actively granted; drop the source row rather than collide with it.
-        await this._db.delete(this._t.assignments).where(fromCondition)
-        return true
+      if (conflict && !this._hasEnded(conflict, now)) {
+        // The target scope holds the grant: the same grant moves by dropping the source row; another is refused.
+        const fields = this._termsDiffer(this._storedTerms(conflict, now), moving)
+        if (fields.length > 0) throwIamError('IAM_ASSIGN_GRANT_HELD', { adapter: 'drizzle', fields })
+        return await this._touched(this._db.delete(this._t.assignments).where(fromCondition))
       }
-      if (conflict) {
-        // Target scope's existing grant has elapsed; clear it so the source row can move into its place instead.
-        await this._db.delete(this._t.assignments).where(toCondition)
-      }
+      // NOTE: an ended grant at the target goes first, so the source row can move into its place. Should the source be
+      // gone by the update, no grant was lost: the one cleared had ended.
+      if (conflict) await this._db.delete(this._t.assignments).where(toCondition)
     }
 
-    await this._db
+    const update = this._db
       .update(this._t.assignments)
       .set({ scope: toScope ?? null, ...(actor !== undefined && { updatedBy: actor }) })
       .where(fromCondition)
-    return true
+    return await this._touched(update, fromScope !== toScope)
+  }
+
+  /**
+   * Runs an `UPDATE` or a `DELETE` of grants and says whether it touched a row: by `RETURNING` on Postgres and SQLite,
+   * by `affectedRows` on MySQL. There `changes` says the statement changes each row it matches, so that no change
+   * means no match; otherwise, or where the driver names no count, `true`.
+   * SECURITY: a move that a revoke raced reported a grant at the new scope, and the engine an event for it.
+   */
+  private async _touched(statement: any, changes = true): Promise<boolean> {
+    if (this._dialect !== 'mysql') return (await statement.returning(this._keyColumns())).length > 0
+    const result: unknown = await statement
+    const header: unknown = Array.isArray(result) ? result[0] : result
+    const affected = typeof header === 'object' && header !== null ? Reflect.get(header, 'affectedRows') : undefined
+    return typeof affected !== 'number' || !changes || affected > 0
   }
 
   /**
