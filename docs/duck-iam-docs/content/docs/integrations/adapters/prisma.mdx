@@ -89,7 +89,7 @@ import type { IamPrisma } from '@gentleduck/iam/adapters/prisma'
     ```
   </Step>
   <Step>
-    **On MySQL or SQLite, change two lines.** Neither has arrays, so write `inherits Json` instead of `inherits String[] @default([])`. And leave `@@unique([subjectId, roleId, scope])` out: the next step makes that index by hand, and with the line still there every `prisma migrate dev` tries to create the plain one again. The adapter does not use it. On MySQL the next step also sets how ids compare.
+    **On MySQL or SQLite, change two lines.** Neither has arrays, so write `inherits Json` instead of `inherits String[] @default([])`. On SQLite that needs Prisma 6.2 or later: the SQLite connector of 6.0 and 6.1 has no `Json`, so `prisma generate` fails there. And leave `@@unique([subjectId, roleId, scope])` out: the next step makes that index by hand, and with the line still there every `prisma migrate dev` tries to create the plain one again. The adapter does not use it. On MySQL the next step also sets how ids compare.
 
     SQL Server cannot hold these models, because Prisma has no `Json` type there.
   </Step>
@@ -154,7 +154,7 @@ import type { IamPrisma } from '@gentleduck/iam/adapters/prisma'
     const engine = new IamEngine({ adapter: new IamPrismaAdapter(prisma) })
     ```
 
-    Prisma calls its database driver an adapter too. The one inside `PrismaClient` is theirs, the one in `IamEngine` is ours. On Prisma 6, `new PrismaClient()` is enough. If your generator writes the client to a folder of its own, import `PrismaClient` from there.
+    Prisma calls its database driver an adapter too. The one inside `PrismaClient` is theirs, the one in `IamEngine` is ours. On Prisma 6, `new PrismaClient()` is enough, and on SQLite that takes 6.2 or later, as above. If your generator writes the client to a folder of its own, import `PrismaClient` from there.
   </Step>
 </Steps>
 
