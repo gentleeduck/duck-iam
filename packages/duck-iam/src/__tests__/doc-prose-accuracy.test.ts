@@ -895,7 +895,9 @@ describe('a gate in front of another server says the server behind must read the
     const page = read('docs/duck-iam-docs/content/docs/integrations/server/hono.mdx')
     expect(page).toContain('**The server behind the proxy.**')
     const sample = codeBlocks(page).find((code) => code.includes('The server behind may ignore case')) ?? ''
-    expect(sample).toContain("/[A-Z;]/.test(`${resource.type}/${resource.id ?? ''}`)")
+    // Refusing upper case and `;` alone let the Kelvin sign through, which a server that folds Unicode reads as `k`.
+    expect(sample).toContain('/^[a-z0-9._-]+$/.test(part)')
+    expect(sample).toContain('plain(resource.type) && plain(resource.id)')
     expect(sample).toContain('{ type: IAM_UNKNOWN_RESOURCE, attributes: {} }')
   })
 
