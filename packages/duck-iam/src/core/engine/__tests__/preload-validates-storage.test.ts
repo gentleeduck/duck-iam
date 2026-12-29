@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
 import { hasIamErrorCode, type IamError, metaOf } from '../../errors'
 import type { AccessControl } from '../../types'
@@ -210,5 +210,134 @@ describe('preload is the only check on rows the write path never saw', () => {
     const adapter = new Planted()
     await adapter.savePolicy(VALID)
     await expect(engineOn(adapter).preload({ validator: true })).resolves.toBeUndefined()
+  })
+})
+
+// Each stored role was checked alone, so what is wrong only between roles passed: a parent misspelt in `inherits`, two
+// rows with one id, a chain longer than the engine follows. A deny aimed at the parent then stops applying to whoever
+// holds the child, and preload said the store was sound.
+describe('preload({ validator: true }) checks the roles against each other', () => {
+  const role = (id: string, inherits: string[] = []): AccessControl.IRole => ({
+    id,
+    inherits,
+    name: id,
+    permissions: [{ action: 'read', resource: 'post' }],
+  })
+
+  it('names a role whose parent does not exist', async () => {
+    const adapter = new Planted()
+    adapter.extraRoles.push(role('member'), role('contractor', ['membr']))
+    const err = await preloadFailure(engineOn(adapter).preload({ validator: true }))
+    expect(metaOf(err, 'IAM_ENGINE_PRELOAD_VALIDATION_FAILED')).toEqual({
+      count: 1,
+      problems: ['role "contractor": Role "contractor" inherits from "membr" which does not exist'],
+    })
+  })
+
+  it('names a role id stored twice', async () => {
+    const adapter = new Planted()
+    adapter.extraRoles.push(role('member'), role('member'))
+    const err = await preloadFailure(engineOn(adapter).preload({ validator: true }))
+    expect(metaOf(err, 'IAM_ENGINE_PRELOAD_VALIDATION_FAILED')).toEqual({
+      count: 1,
+      problems: ['role "member": Duplicate role ID "member"'],
+    })
+  })
+
+  it('names a role that inherits from further up than the engine follows', async () => {
+    const adapter = new Planted()
+    const chain = Array.from({ length: 120 }, (_, i) => role(`r${i}`, i === 0 ? [] : [`r${i - 1}`]))
+    adapter.extraRoles.push(...chain)
+    const err = await preloadFailure(engineOn(adapter).preload({ validator: true }))
+    const meta = metaOf(err, 'IAM_ENGINE_PRELOAD_VALIDATION_FAILED')
+    expect(meta.count).toBeGreaterThan(0)
+    expect(meta.problems.every((p) => /^role "r\d+": Role "r\d+" inherits "r\d+" from more than/.test(p))).toBe(true)
+  })
+
+  it("joins a role's own errors and its errors against the others into one line", async () => {
+    const adapter = new Planted()
+    adapter.extraRoles.push({ ...INVALID_ROLE, inherits: ['missing'] })
+    const err = await preloadFailure(engineOn(adapter).preload({ validator: true }))
+    const { count, problems } = metaOf(err, 'IAM_ENGINE_PRELOAD_VALIDATION_FAILED')
+    expect(count).toBe(1)
+    expect(problems[0]).toMatch(/^role "bad": .*control characters.*; Role "bad" inherits from "missing"/)
+  })
+
+  it('CONTROL: roles that inherit from each other as they should preload', async () => {
+    const adapter = new Planted()
+    adapter.extraRoles.push(role('member'), role('contractor', ['member']))
+    await expect(engineOn(adapter).preload({ validator: true })).resolves.toBeUndefined()
+  })
+})
+
+// The validator's warnings, the address spelling a deny on `environment.ip` can miss among them, reached an app only
+// through validatePolicy. preload({ validator: true }) checked every stored row and kept them to itself.
+describe('preload({ validator: true }) says which stored rows have warnings', () => {
+  const broad = (id: string): AccessControl.IPolicy => ({
+    ...VALID,
+    id,
+    rules: [{ actions: ['*'], conditions: { all: [] }, effect: 'allow', id: 'god', priority: 1, resources: ['*'] }],
+  })
+
+  function preloadWarned(adapter: Planted): Promise<string[]> {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    return engineOn(adapter)
+      .preload({ validator: true })
+      .then(() => warn.mock.calls.map((args) => args.map(String).join(' ')))
+      .finally(() => warn.mockRestore())
+  }
+
+  it('in one line, naming the row and the warning', async () => {
+    const adapter = new Planted()
+    adapter.extraPolicies.push(broad('everything'))
+    const lines = await preloadWarned(adapter)
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toMatch(/1 stored row has warnings.*policy "everything": .*broadest possible grant/)
+  })
+
+  it('counts every such row and names at most ten', async () => {
+    const adapter = new Planted()
+    for (let i = 0; i < 12; i++) adapter.extraPolicies.push(broad(`broad-${i}`))
+    const lines = await preloadWarned(adapter)
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toContain('12 stored rows have warnings')
+    expect(lines[0]?.match(/policy "broad-/g)).toHaveLength(10)
+  })
+
+  it('names a role that only the check across roles warns about', async () => {
+    const adapter = new Planted()
+    adapter.extraRoles.push({
+      id: 'a',
+      inherits: ['b'],
+      name: 'a',
+      permissions: [{ action: 'read', resource: 'post' }],
+    })
+    adapter.extraRoles.push({
+      id: 'b',
+      inherits: ['a'],
+      name: 'b',
+      permissions: [{ action: 'read', resource: 'post' }],
+    })
+    const lines = await preloadWarned(adapter)
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toMatch(/role "a": Circular inheritance/)
+  })
+
+  it('CONTROL: a store with no warnings logs nothing', async () => {
+    const adapter = new Planted()
+    await adapter.savePolicy(VALID)
+    expect(await preloadWarned(adapter)).toEqual([])
+  })
+
+  it('CONTROL: without the flag nothing is checked, so nothing is said', async () => {
+    const adapter = new Planted()
+    adapter.extraPolicies.push(broad('everything'))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      await engineOn(adapter).preload()
+      expect(warn).not.toHaveBeenCalled()
+    } finally {
+      warn.mockRestore()
+    }
   })
 })

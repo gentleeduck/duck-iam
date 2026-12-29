@@ -35,15 +35,16 @@ export async function runHealthCheck(
   }
 }
 
-/** At most this many offending rows are named in the preload error; the count is always exact. */
+/** At most this many offending rows are named in the preload error or warning; the count is always exact. */
 const PRELOAD_REPORT_LIMIT = 10
 
 /**
  * Gets ready what every check needs, plus the lazily imported validator when it is asked for.
  * Runs everything concurrently to move first-request latency into startup.
- * SECURITY: with `loadValidator`, every stored policy and role is validated and a failure throws. Nothing else checks
- * a row seeded into a memory adapter or read by an adapter of your own. Most bad rows deny every request they cover,
- * but a deny that reads an empty field never fires.
+ * SECURITY: with `loadValidator`, every stored policy and role is validated, and the roles against each other, and a
+ * failure throws. Nothing else checks a row seeded into a memory adapter or read by an adapter of your own. Most bad
+ * rows deny every request they cover, but a deny that reads an empty field never fires, and a deny aimed at a role
+ * reaches no holder of a child whose `inherits` misspells it. A row with only warnings is named in one console warning.
  */
 export async function preloadEngine(args: {
   loadForChecks: () => Promise<void>
@@ -60,12 +61,52 @@ export async function preloadEngine(args: {
     ready.catch(() => {}),
   ])
   if (validate !== undefined && roles !== undefined) {
-    assertValidRows([
-      ...policies.map((row, i) => ({ name: nameOf('policy', row, i), result: validate.validatePolicy(row) })),
-      ...roles.map((row, i) => ({ name: nameOf('role', row, i), result: validate.validateRole(row) })),
-    ])
+    // Checked one at a time, a role passed whatever was wrong only between roles: a misspelt parent, an id stored
+    // twice, a chain longer than the engine follows.
+    const across = issuesById(validate.validateRoles(roles).issues)
+    const rows: IRowIssues[] = [
+      ...policies.map((row, i) => ({ name: nameOf('policy', row, i), issues: validate.validatePolicy(row).issues })),
+      ...roles.map((row, i) => ({
+        name: nameOf('role', row, i),
+        issues: [...validate.validateRole(row).issues, ...takeIssuesOf(across, row)],
+      })),
+    ]
+    assertValidRows(rows)
+    reportRowWarnings(rows)
   }
   await ready
+}
+
+/** A stored row as the preload reports it, with every issue the validators found on it. */
+interface IRowIssues {
+  readonly name: string
+  readonly issues: readonly IamValidate.IIssue[]
+}
+
+/** The issues of a check across roles that name a role, by its id. */
+function issuesById(issues: readonly IamValidate.IIssue[]): Map<string, IamValidate.IIssue[]> {
+  const byId = new Map<string, IamValidate.IIssue[]>()
+  for (const issue of issues) {
+    // A role it cannot read is reported by the row's own check already.
+    if (issue.roleId === undefined || issue.code === 'INVALID_TYPE') continue
+    const listed = byId.get(issue.roleId)
+    if (listed === undefined) byId.set(issue.roleId, [issue])
+    else listed.push(issue)
+  }
+  return byId
+}
+
+/** The issues of the check across roles for `row`, taken out so a second row with the same id is not given them too. */
+function takeIssuesOf(
+  across: Map<string, IamValidate.IIssue[]>,
+  row: { readonly id: string } | null,
+): readonly IamValidate.IIssue[] {
+  const id = row?.id
+  if (typeof id !== 'string') return []
+  const issues = across.get(id)
+  if (issues === undefined) return []
+  across.delete(id)
+  return issues
 }
 
 /** How the preload error names a stored row, which may be anything. */
@@ -73,19 +114,38 @@ function nameOf(kind: 'policy' | 'role', row: { readonly id: string } | null, in
   return typeof row?.id === 'string' ? `${kind} "${row.id}"` : `${kind} at index ${index}`
 }
 
+/** Each row with an issue of `type`, as `<name>: <message>; <message>`. */
+function rowsWith(rows: readonly IRowIssues[], type: IamValidate.IIssue['type']): string[] {
+  const named: string[] = []
+  for (const { name, issues } of rows) {
+    const messages = issues.filter((issue) => issue.type === type).map((issue) => issue.message)
+    if (messages.length > 0) named.push(`${name}: ${messages.join('; ')}`)
+  }
+  return named
+}
+
 /** Throws `IAM_ENGINE_PRELOAD_VALIDATION_FAILED` when a row has an error, with every reason it is refused for. */
-function assertValidRows(rows: readonly { readonly name: string; readonly result: IamValidate.IResult }[]): void {
-  const problems = rows
-    .filter(({ result }) => !result.valid)
-    .map(({ name, result }) => {
-      const errors = result.issues.filter((issue) => issue.type === 'error')
-      return `${name}: ${errors.map((issue) => issue.message).join('; ')}`
-    })
+function assertValidRows(rows: readonly IRowIssues[]): void {
+  const problems = rowsWith(rows, 'error')
   if (problems.length === 0) return
   throwIamError('IAM_ENGINE_PRELOAD_VALIDATION_FAILED', {
     count: problems.length,
     problems: problems.slice(0, PRELOAD_REPORT_LIMIT),
   })
+}
+
+/** Names, in one console warning, the stored rows the validators warn about. */
+function reportRowWarnings(rows: readonly IRowIssues[]): void {
+  const warned = rowsWith(rows, 'warning')
+  if (warned.length === 0) return
+  const shown = warned.slice(0, PRELOAD_REPORT_LIMIT)
+  const more = warned.length - shown.length
+  try {
+    console.warn(
+      `[@gentleduck/iam:engine] preload: ${warned.length} stored ${warned.length === 1 ? 'row has' : 'rows have'} ` +
+        `warnings. ${shown.join(' | ')}${more > 0 ? ` | and ${more} more` : ''}`,
+    )
+  } catch {}
 }
 
 /**
