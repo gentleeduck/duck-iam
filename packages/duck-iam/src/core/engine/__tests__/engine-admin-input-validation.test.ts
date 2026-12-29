@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
+import { MAX_STORABLE_DEPTH } from '../../../shared/storable'
 import { hasIamErrorCode, type IamError, metaOf } from '../../errors'
 import type { AccessControl, IamPrimitives } from '../../types'
 import { type IamValidate, validatePolicy, validateRole } from '../../validate'
@@ -1091,10 +1092,27 @@ describe('an admin write checks the copy it hands the adapter', () => {
     expect([await adapter.listPolicies(), await adapter.listRoles()]).toEqual([[], []])
   })
 
-  it('CONTROL: metadata 1,000 levels deep is saved as it is', async () => {
+  // The policy is the first level, its rules the second, the rule the third, and `nestedMetadata(n)` adds n + 1: 96
+  // makes a row 100 levels deep, the most MySQL keeps.
+  it('CONTROL: a row 100 levels deep is saved as it is', async () => {
+    expect(MAX_STORABLE_DEPTH).toBe(100)
     const adapter = new Keeps()
-    await adminOf(adapter).savePolicy(ruleWith(nestedMetadata(1_000)))
+    await adminOf(adapter).savePolicy(ruleWith(nestedMetadata(96)))
     expect(adapter.handed).toHaveLength(1)
+  })
+
+  it('a row 101 levels deep is refused before the adapter is handed it', async () => {
+    const adapter = new Keeps()
+    const err = await adminOf(adapter)
+      .savePolicy(ruleWith(nestedMetadata(97)))
+      .then(
+        () => undefined,
+        (e: unknown) => e,
+      )
+    expect(metaOf(err as IamError<'IAM_VALIDATION_FAILED'>, 'IAM_VALIDATION_FAILED').issues).toEqual([
+      expect.stringMatching(/^LIMIT_EXCEEDED at "rules\[0\]\.metadata": is nested too deep /),
+    ])
+    expect(adapter.handed).toEqual([])
   })
 
   // SECURITY: an adapter that writes JSON writes NaN, Infinity and a hole as `null`, which `eq` and `in` match on a

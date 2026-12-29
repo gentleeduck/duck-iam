@@ -19,13 +19,13 @@ const BLANK = /^[\s\u0085]*$/u
 const MAX_VERSION = 2_147_483_647
 
 /**
- * The most levels of objects and lists a row may nest, the row itself the first, below the about 2,200 a copy goes on
- * Node. A policy's deepest condition the evaluator reads sits about 25 levels down.
+ * The most levels of objects and lists a row may nest, the row itself the first: MySQL refuses JSON nested deeper than
+ * 100. A policy's deepest condition the evaluator reads sits about 25 levels down.
  * SECURITY: the bound is this package's, the same on every runtime. Left to the runtime's copy and JSON, which go about
  * 40,000 levels deep on Bun, a role with metadata nested 30,000 deep was saved, and the file store's indented JSON grew
- * to 1.8 GB.
+ * to 1.8 GB. Indented JSON costs about the square of the depth, so the bound is kept low.
  */
-export const MAX_STORABLE_DEPTH = 1_024
+export const MAX_STORABLE_DEPTH = 100
 
 /** Keys whose value is free-form: a row nested too deep is named at the first of them, as the copy names it. */
 const FREE_FORM_KEYS: ReadonlySet<string> = new Set(['metadata', 'value'])
@@ -43,8 +43,8 @@ interface IUnkeepable {
  * SECURITY: `import` writes row by row. A row the store refused stopped it there, with the allows before it written and
  * the denies after it not, and a store that keeps another value, such as `null` for `Infinity` in a condition, can make
  * a deny that applied one that never does.
- * NOTE: it does not know the column sizes of a schema. MySQL refuses an id or a name over 191 characters, a description
- * over 1,024, and JSON nested deeper than 100. It refuses a row nested deeper than {@link MAX_STORABLE_DEPTH} levels.
+ * NOTE: it does not know the column sizes of a schema. MySQL refuses an id or a name over 191 characters and a
+ * description over 1,024. It refuses a row nested deeper than {@link MAX_STORABLE_DEPTH} levels, as MySQL does.
  */
 export function assertStorableRow(kind: 'policy' | 'role', row: unknown): void {
   if (typeof row !== 'object' || row === null) return
@@ -116,10 +116,10 @@ function textProblem(row: object): IProblem | undefined {
   if (found === undefined) return undefined
   const where = found.path === '' ? 'the row' : `"${found.path}"`
   if (found.what === 'nested too deep') {
-    // Worded as the copy words it, which goes as deep on Node, so a row reads the same refusal on every runtime.
+    // Begun as the copy words its own refusal, so a row nested past the copy reads the same on every runtime.
     return {
       code: 'LIMIT_EXCEEDED',
-      message: `is nested too deep to copy or to write as JSON, past ${MAX_STORABLE_DEPTH} levels; keep free-form data such as metadata a few levels deep`,
+      message: `is nested too deep to store, past ${MAX_STORABLE_DEPTH} levels, which MySQL refuses too; keep free-form data such as metadata a few levels deep`,
       path: found.path,
     }
   }

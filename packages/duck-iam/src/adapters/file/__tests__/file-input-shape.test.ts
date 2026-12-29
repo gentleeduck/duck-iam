@@ -68,11 +68,20 @@ describe('IamFileAdapter and a row nested past MAX_STORABLE_DEPTH', () => {
     expect(await adapter.listRoles()).toEqual([])
   })
 
-  it('refuses one level past the limit, and keeps a row at it', async () => {
-    const adapter = makeAdapter()
+  it('refuses one level past the limit before it writes the file, and keeps a row at it', async () => {
+    const fs = makeFs()
+    const writes: string[] = []
+    const writeFile = fs.writeFile
+    fs.writeFile = async (p, d, o) => {
+      writes.push(d)
+      await writeFile.call(fs, p, d, o)
+    }
+    const adapter = new IamFileAdapter<string, string, string, string>({ path: '/store.json', fs, rootDir: '/' })
     // The row is the first level and its metadata the second.
     await expect(adapter.saveRole(roleWith(nested(MAX_STORABLE_DEPTH)))).rejects.toThrow('IAM_VALIDATION_FAILED')
+    expect(writes).toEqual([])
     await adapter.saveRole(roleWith(nested(MAX_STORABLE_DEPTH - 1)))
+    expect(writes).toHaveLength(1)
     expect(await adapter.listRoles()).toHaveLength(1)
   })
 
