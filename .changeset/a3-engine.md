@@ -203,8 +203,10 @@ at `''` nowhere, so an app's own reach check for a grant should not use it.
 **A check that comes in after a grant ends no longer takes the answer of a load begun before.** This is a weakness that
 6.0.0 has. A check joined a subject load already in flight, and took its answer even when it came in after the moment
 the store said a grant changes, so a grant that had ended kept granting, and a ban that had started stayed off, for as
-long as the load took: up to twice `adapterTimeoutMs`, or without end at `0`. Such a check now loads the subject again,
-and is denied if that answer is no newer. A load is also joined only while both the steady clock and the wall clock say
+long as the load took: up to twice `adapterTimeoutMs`, or without end at `0`. Such a check now loads the subject again
+when the load it joined began before a change the store named, at or before the check came in, or when the store
+could not name one. It takes that answer when its load began after the check came in, or read nothing older, and is
+denied otherwise. A load is also joined only while both the steady clock and the wall clock say
 it is on time, so one begun before the host slept is not joined after it.
 
 **`can()` lays out a subject's roles as `authorize()` does when one role held is also inherited.** A subject granted

@@ -356,6 +356,67 @@ describe('a check that joins a load begun before a grant changed', () => {
     expect([await first, await second]).toEqual([before, after])
   })
 
+  // A store names a boundary that has just passed, up to a second old, as Drizzle does. A load that began after it read
+  // the grants as they are now, so a joiner takes its answer.
+  it('a load that began after the boundary it names is current, for a joiner too', async () => {
+    class LateBoundary extends HeldAdapter {
+      override async getSubjectGrantBoundary(): Promise<number | null> {
+        return T0 + 1_000
+      }
+    }
+    const adapter = new LateBoundary(ROLES, [{ role: 'break-glass', startsAt: T0 + 1_000 }])
+    const engine = new IamEngine({ adapter, cacheTTL: 60_000 })
+    vi.setSystemTime(T0 + 1_500)
+    adapter.hold()
+    const first = engine.can('u1', 'delete', DB)
+    await vi.advanceTimersByTimeAsync(0)
+    vi.setSystemTime(T0 + 1_600)
+    const second = engine.can('u1', 'delete', DB)
+    await vi.advanceTimersByTimeAsync(0)
+    adapter.release()
+    expect([await first, await second, adapter.reads]).toEqual([true, true, 1])
+  })
+
+  describe('a boundary the store could not answer', () => {
+    class NoBoundary extends HeldAdapter {
+      override async getSubjectGrantBoundary(): Promise<number | null> {
+        throw new Error('down')
+      }
+    }
+    beforeEach(() => {
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    })
+    afterEach(() => {
+      vi.restoreAllMocks()
+    })
+
+    it('makes a joiner that came in after the load began read the store again', async () => {
+      const adapter = new NoBoundary(ROLES, [{ expiresAt: T0 + 1_000, role: 'break-glass' }])
+      const engine = new IamEngine({ adapter, cacheTTL: 60_000 })
+      adapter.hold()
+      const first = engine.can('u1', 'delete', DB)
+      await vi.advanceTimersByTimeAsync(0)
+      vi.setSystemTime(T0 + 1_000)
+      const second = engine.can('u1', 'delete', DB)
+      await vi.advanceTimersByTimeAsync(0)
+      adapter.release()
+      expect([await first, await second]).toEqual([true, false])
+    })
+
+    it('does not deny a joiner the load it began again', async () => {
+      const adapter = new NoBoundary(ROLES, [{ role: 'break-glass' }])
+      const engine = new IamEngine({ adapter, cacheTTL: 60_000 })
+      adapter.hold()
+      const first = engine.can('u1', 'delete', DB)
+      await vi.advanceTimersByTimeAsync(0)
+      vi.setSystemTime(T0 + 10)
+      const second = engine.can('u1', 'delete', DB)
+      await vi.advanceTimersByTimeAsync(0)
+      adapter.release()
+      expect([await first, await second, adapter.reads]).toEqual([true, true, 2])
+    })
+  })
+
   it('CONTROL: a joiner that came in before the change takes the answer, and the store is read once', async () => {
     const adapter = new HeldAdapter(ROLES, [{ expiresAt: T0 + 1_000, role: 'break-glass' }])
     const engine = new IamEngine({ adapter, cacheTTL: 60_000 })

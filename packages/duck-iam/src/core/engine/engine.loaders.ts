@@ -1144,6 +1144,8 @@ export async function resolveSubject<
     deps.inFlight.subjects,
     subjectId,
     async () => {
+      // Before any read: see answerOrReload.
+      const startedAt = Date.now()
       // PERF: the boundary joins the same `Promise.all` as the reads it describes, adding no round trip.
       const boundaryFn = deps.adapter.getSubjectGrantBoundary
       const [assignedRoles, attributes, allRoles, grantBoundary] = await Promise.all([
@@ -1195,10 +1197,7 @@ export async function resolveSubject<
       const subject: IamRequest.ISubject = { id: subjectId, roles, scopedRoles, attributes }
       const given = new Set(assignedRoles).size === assignedRoles.length ? assignedRoles : [...new Set(assignedRoles)]
       closureInputs.set(subject, { over: allRoles, roles: given, scopedRoles: grants })
-      // Only a moment the store named; a boundary it could not read keeps the answer from the cache, not from a joiner.
-      if (grantBoundary !== null && grantBoundary > 0 && grantBoundary < Number.POSITIVE_INFINITY) {
-        grantsChangeAt.set(subject, grantBoundary)
-      }
+      loadMoments.set(subject, { changesAt: changeOf(grantBoundary), startedAt })
       return subject
     },
     (subject, startedAt) => deps.subjectCache.setLoaded(subjectId, subject, notAfter, lapsesBy, startedAt),
@@ -1208,15 +1207,43 @@ export async function resolveSubject<
   return loaded
 }
 
-/** The moment the store said a grant of a subject {@link resolveSubject} loaded changes, epoch ms, by the subject. */
-const grantsChangeAt = new WeakMap<IamRequest.ISubject, number>()
+/**
+ * When a load {@link resolveSubject} made began, before its first read, and the moment the store said a grant of it
+ * changes: `undefined` for none, `'unknown'` when the store could not say. Epoch ms, the clock the store names it on.
+ */
+interface ILoadMoments {
+  readonly startedAt: number
+  readonly changesAt: number | 'unknown' | undefined
+}
+
+/** {@link ILoadMoments} of each subject {@link resolveSubject} made, by the subject. */
+const loadMoments = new WeakMap<IamRequest.ISubject, ILoadMoments>()
+
+/** What a boundary the load read says of {@link ILoadMoments.changesAt}. `0` is the one `unboundedBy` answers. */
+function changeOf(boundary: number | null): ILoadMoments['changesAt'] {
+  if (boundary === null || boundary === Number.POSITIVE_INFINITY) return undefined
+  return boundary > 0 ? boundary : 'unknown'
+}
 
 /**
- * What a check that came in at `arrivedAt` and joined a load in flight is answered: the load's subject, or, when the
- * store said a grant changes at or before `arrivedAt`, a subject loaded again.
- * SECURITY: the load began before the change and read the grants as they were. A check that came in after a grant
- * ended took the grant, for as long as the load took. Loaded again once, as a load begun after this one settled began
- * after the change. A second answer that is no newer is refused, and the check is denied.
+ * Whether the grants a load read may be older than a check that came in at `arrivedAt`: the store named a change after
+ * the load began and at or before `arrivedAt`, or could not name one and the check came in after the load began.
+ * NOTE: a load that began at or after the change read the grants as they are, a boundary up to a second old included,
+ * as Drizzle names one.
+ */
+function readBefore(moments: ILoadMoments | undefined, arrivedAt: number): boolean {
+  if (moments === undefined) return false
+  const { changesAt, startedAt } = moments
+  if (changesAt === 'unknown') return startedAt < arrivedAt
+  return changesAt !== undefined && startedAt < changesAt && changesAt <= arrivedAt
+}
+
+/**
+ * What a check that came in at `arrivedAt` and joined a load in flight is answered: the load's subject, or, when that
+ * load may have read the grants before they changed, a subject loaded again.
+ * SECURITY: a load begun before a change reads the grants as they were. A check that came in after a grant ended took
+ * the grant, for as long as the load took. Loaded again once: that answer is taken when its load began at or after
+ * `arrivedAt`, or read nothing older than it. Else the check is refused, and denied.
  */
 async function answerOrReload<
   TAction extends string,
@@ -1230,11 +1257,11 @@ async function answerOrReload<
   arrivedAt: number,
 ): Promise<IamRequest.ISubject> {
   const subject = await joined
-  const changesAt = grantsChangeAt.get(subject)
-  if (changesAt === undefined || changesAt > arrivedAt) return subject
+  if (!readBefore(loadMoments.get(subject), arrivedAt)) return subject
   const again = await resolveSubject(deps, subjectId)
-  const againChangesAt = grantsChangeAt.get(again)
-  if (again === subject || (againChangesAt !== undefined && againChangesAt <= arrivedAt)) {
+  const moments = loadMoments.get(again)
+  const current = moments !== undefined && (moments.startedAt >= arrivedAt || !readBefore(moments, arrivedAt))
+  if (again === subject || !current) {
     throw new Error(`[@gentleduck/iam:engine] the load of subject ${quoted(subjectId)} read grants that had changed`)
   }
   return again
