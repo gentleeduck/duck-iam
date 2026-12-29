@@ -77,7 +77,11 @@ export interface NestExecutionContext {
   getClass?(): object
 }
 
-/** Metadata key for the @IamAuthorize decorator. */
+/**
+ * Metadata key for the @IamAuthorize decorator. The guard reads it off the handler, so `@SetMetadata` with it on a
+ * method with no `@IamAuthorize` is a requirement too. Set on a controller class, or on a handler over its own
+ * `@IamAuthorize`, it is refused: every request to that controller, or to that handler, is denied.
+ */
 export const IAM_ACCESS_METADATA_KEY = 'duck-iam:authorize'
 
 /** NestJS server integration types. Type-only namespace - zero bundle cost. */
@@ -416,9 +420,39 @@ function getHandlerMeta(handler: object): IHandlerMeta {
   const raw = rawHandlerMeta(handler)
   // Only `undefined` (what an unset reflect key answers) means "no decorator"; `null`, `0`, `''` or an array means
   // something was attached.
-  if (raw === undefined) return { meta: undefined, present: false }
+  if (raw === undefined) return NO_META
   return { meta: isAuthorizeMeta(raw) ? raw : undefined, present: true }
 }
+
+const NO_META: IHandlerMeta = { meta: undefined, present: false }
+
+/**
+ * Why the guard cannot take a requirement set with {@link IAM_ACCESS_METADATA_KEY} where it does not read it, or
+ * `undefined` when there is none: on the controller class, or on the handler beside a different `__accessMeta`.
+ * SECURITY: the guard reads the requirement off the handler alone, `__accessMeta` first. One that `@SetMetadata` set on
+ * the controller class was ignored, so every method of it ran unchecked, and one it set on the handler above
+ * `@IamAuthorize` was dropped without a word.
+ * PERF: no allocation: two reads of the Reflect store and one property read.
+ */
+function misplacedMetaOf(handler: object, controller: unknown): string | undefined {
+  if (!Reflect?.getMetadata) return undefined
+  if (typeof controller === 'function' && Reflect.getMetadata(IAM_ACCESS_METADATA_KEY, controller) !== undefined) {
+    return CLASS_META
+  }
+  if (!('__accessMeta' in handler)) return undefined
+  const reflected = Reflect.getMetadata(IAM_ACCESS_METADATA_KEY, handler)
+  return reflected !== undefined && reflected !== Reflect.get(handler, '__accessMeta') ? TWO_REQUIREMENTS : undefined
+}
+
+/** What the guard reports for {@link IAM_ACCESS_METADATA_KEY} on a controller class. */
+const CLASS_META =
+  `[@gentleduck/iam:nest] the controller class carries ${IAM_ACCESS_METADATA_KEY} metadata, which the guard does ` +
+  'not read: put @IamAuthorize on each method instead; denying.'
+
+/** What the guard reports for a handler whose two metadata entries disagree. */
+const TWO_REQUIREMENTS =
+  `[@gentleduck/iam:nest] the handler carries two requirements: @IamAuthorize, and ${IAM_ACCESS_METADATA_KEY} ` +
+  'metadata set over it, as @SetMetadata above it does. A handler takes one; denying.'
 
 /**
  * Builds a NestJS `canActivate` that reads {@link IamAuthorize} metadata off the handler and runs `engine.can(...)`.
@@ -496,6 +530,12 @@ export function iamNestAccessGuard<
   const guard = async (context: NestExecutionContext): Promise<boolean> => {
     const request = context.switchToHttp().getRequest()
     const handler = context.getHandler()
+    const controller: unknown = typeof context.getClass === 'function' ? context.getClass() : undefined
+
+    // SECURITY: before the handler's own metadata, so a requirement on the controller class closes its undecorated
+    // methods too, whatever `onError` answers.
+    const misplaced = misplacedMetaOf(handler, controller)
+    if (misplaced !== undefined) return refuses(new Error(misplaced), request)
 
     const { meta, present } = getHandlerMeta(handler)
 
@@ -529,7 +569,7 @@ export function iamNestAccessGuard<
         meta.infer || meta.action === undefined ? iamActionForMethod(request.method) : meta.action,
       )
       const resource = iamAsResourceLiteral<TResource>(
-        meta.infer ? inferResource(request, context, handler) : (meta.resource ?? 'unknown'),
+        meta.infer ? inferResource(request, controller, handler) : (meta.resource ?? 'unknown'),
       )
       // SECURITY: an extractor typed as synchronous may still be async, in plain JavaScript or through a cast. The
       // engine took its promise for the scope, id or environment, and a rejection went unhandled, which stops the
@@ -808,12 +848,11 @@ function typeByTemplate(route: { paths: readonly IOwnPath[]; byTemplate: Map<str
  * A context with no paths to read, which Nest's router never runs, falls back to the template's first literal segment,
  * else to {@link iamDefaultResource} on the raw path.
  */
-function inferResource(request: NestRequest, context: NestExecutionContext, handler: object): string {
+function inferResource(request: NestRequest, controller: unknown, handler: object): string {
   const path = requestPath(request)
   // SECURITY: before the template branch: a matched template does not make an ambiguous target safe
   // (`/public/../admin` matches `/public/*`).
   if (path !== undefined && iamPathIsAmbiguous(path)) return IAM_UNKNOWN_RESOURCE
-  const controller: unknown = typeof context.getClass === 'function' ? context.getClass() : undefined
   const route = typeof controller === 'function' ? ownRouteOf(controller, handler) : ABSENT
   if (route.kind === 'type') return route.type
   const template = routeTemplate(request)

@@ -3,7 +3,7 @@ import '@nestjs/common'
 import { describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
 import { IamEngine } from '../../../core/engine'
-import { IamAuthorize, iamNestAccessGuard } from '../index'
+import { IAM_ACCESS_METADATA_KEY, IamAuthorize, iamNestAccessGuard } from '../index'
 
 // SECURITY: absent `@IamAuthorize` metadata allows, but present-and-unreadable metadata is denied and reported
 // through `onError`, so a broken decorator closes the route instead of opening it.
@@ -375,5 +375,86 @@ describe('a request the guard refuses on its own reading is refused whatever onE
     expect(await guard(ctxWith({ params: { id: 'a/../b' } }))).toBe(true)
     vi.spyOn(engine, 'can').mockRejectedValue(new Error('the store is down'))
     expect(await guard(ctxWith({ params: { id: '42' } }))).toBe(true)
+  })
+})
+
+// SECURITY: the guard read the requirement off the handler alone, `__accessMeta` first. One set with `@SetMetadata` on
+// the controller class was ignored, so every method of it ran unchecked, and one set on the handler above
+// `@IamAuthorize` was dropped without a word.
+describe('a requirement set with IAM_ACCESS_METADATA_KEY where the guard does not read it is refused', () => {
+  function ctxOf(controller: object, handler: object) {
+    return { ...makeCtx(handler), getClass: () => controller }
+  }
+
+  it.each([
+    ['an undecorated method', undefined],
+    ['a decorated one', { action: 'read', resource: 'post' }],
+  ])('on the controller class, %s is refused, whatever onError answers', async (_label, own) => {
+    class Posts {
+      show() {
+        return null
+      }
+    }
+    // What `@SetMetadata(IAM_ACCESS_METADATA_KEY, ...)` does on a class.
+    Reflect.defineMetadata(IAM_ACCESS_METADATA_KEY, { action: 'delete', resource: 'post' }, Posts)
+    if (own !== undefined) {
+      const descriptor = Object.getOwnPropertyDescriptor(Posts.prototype, 'show') as PropertyDescriptor
+      IamAuthorize(own)(Posts.prototype, 'show', descriptor)
+    }
+    const engine = makeEngine()
+    const can = vi.spyOn(engine, 'can')
+    const onError = vi.fn((_err: Error, _request: unknown) => true)
+    expect(await iamNestAccessGuard(engine, { onError })(ctxOf(Posts, Posts.prototype.show))).toBe(false)
+    expect(onError).toHaveBeenCalledOnce()
+    expect(String(onError.mock.calls[0]?.[0])).toContain('controller class')
+    expect(can).not.toHaveBeenCalled()
+  })
+
+  it('on a base controller class, a method of a class that extends it is refused', async () => {
+    class Base {}
+    Reflect.defineMetadata(IAM_ACCESS_METADATA_KEY, { action: 'delete', resource: 'post' }, Base)
+    class Posts extends Base {
+      show() {
+        return null
+      }
+    }
+    expect(await iamNestAccessGuard(makeEngine())(ctxOf(Posts, Posts.prototype.show))).toBe(false)
+  })
+
+  it('on the handler above @IamAuthorize, the two requirements are refused, whatever onError answers', async () => {
+    class Posts {
+      remove() {
+        return null
+      }
+    }
+    const descriptor = Object.getOwnPropertyDescriptor(Posts.prototype, 'remove') as PropertyDescriptor
+    IamAuthorize({ action: 'read', resource: 'post' })(Posts.prototype, 'remove', descriptor)
+    // What `@SetMetadata(IAM_ACCESS_METADATA_KEY, ...)` listed above it does to the same function.
+    Reflect.defineMetadata(IAM_ACCESS_METADATA_KEY, { action: 'delete', resource: 'post' }, descriptor.value)
+    const onError = vi.fn((_err: Error, _request: unknown) => true)
+    expect(await iamNestAccessGuard(makeEngine(), { onError })(ctxOf(Posts, descriptor.value))).toBe(false)
+    expect(onError).toHaveBeenCalledOnce()
+    expect(String(onError.mock.calls[0]?.[0])).toContain('two requirements')
+  })
+
+  it('control: the key set on a method alone, with no @IamAuthorize, is read as the requirement', async () => {
+    class Posts {
+      show() {
+        return null
+      }
+    }
+    Reflect.defineMetadata(IAM_ACCESS_METADATA_KEY, { action: 'read', resource: 'post' }, Posts.prototype.show)
+    expect(await iamNestAccessGuard(makeEngine())(ctxOf(Posts, Posts.prototype.show))).toBe(true)
+  })
+
+  it('control: a class with no such key, and a decorated method, is checked on its merits', async () => {
+    class Posts {
+      show() {
+        return null
+      }
+    }
+    const descriptor = Object.getOwnPropertyDescriptor(Posts.prototype, 'show') as PropertyDescriptor
+    IamAuthorize({ action: 'read', resource: 'post' })(Posts.prototype, 'show', descriptor)
+    expect(await iamNestAccessGuard(makeEngine())(ctxOf(Posts, Posts.prototype.show))).toBe(true)
   })
 })
