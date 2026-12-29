@@ -234,12 +234,15 @@ function discardResponse(res: Response): void {
 
 /**
  * `headers` as the adapter sends them: a plain object, of prototype `Object.prototype` or none, whose keys are all
- * enumerable text, each value text of one line. Anything else throws `IAM_HTTP_OPTION_INVALID`, before a request.
+ * enumerable text naming a header, each value text of one line. Anything else throws `IAM_HTTP_OPTION_INVALID`, before
+ * a request.
  * SECURITY: the adapter spread the headers into a plain object, which keeps own enumerable fields only, so a token in a
  * `Headers` object, a `Map`, a class getter or an inherited field was never sent, and every check was denied with
- * nothing pointing at the headers. And Node's fetch quotes a value it refuses, one with a line break inside it such as a
- * wrapped base64 Basic credential, whole in its `TypeError`, which reached `onError` and `healthCheck().lastError`. The
- * refusal here names the header, never its value.
+ * nothing pointing at the headers. And a fetch quotes a name or a value it refuses whole in its `TypeError`, which
+ * reached `onError` and `healthCheck().lastError`: Node's for a line break inside the value, such as a wrapped base64
+ * Basic credential, and others for any control character or a character above U+00FF, such as U+200B pasted with a
+ * token. So every name must be an HTTP token, and every value is refused for what any fetch refuses. The refusal names
+ * a header whose name is a token, never a value.
  * NOTE: space and line breaks at either end are taken off by fetch, so a token read from a file with its newline is
  * sent as before.
  */
@@ -252,6 +255,13 @@ function sendableHeaders(headers: unknown): Record<string, string> {
     })
   }
   for (const name of Object.keys(headers)) {
+    if (!HTTP_TOKEN.test(name)) {
+      throwIamError('IAM_HTTP_OPTION_INVALID', {
+        constraint: "header names that are HTTP tokens: letters, digits and !#$%&'*+-.^_`|~",
+        field: 'headers',
+        got: 'a header name that is not an HTTP token',
+      })
+    }
     const value: unknown = Reflect.get(headers, name)
     if (typeof value !== 'string') {
       throwIamError('IAM_HTTP_OPTION_INVALID', {
@@ -260,16 +270,19 @@ function sendableHeaders(headers: unknown): Record<string, string> {
         got: `a ${typeof value} value`,
       })
     }
-    if (breaksInside(value)) {
+    if (!sendableValue(value)) {
       throwIamError('IAM_HTTP_OPTION_INVALID', {
-        constraint: 'one line of text, with no CR, LF or NUL inside it',
+        constraint: 'one line of text from U+0020 to U+00FF, tab included, with no DEL and no other control character',
         field: `headers.${name}`,
-        got: 'a line break or NUL inside the value',
+        got: 'a character a header value cannot hold',
       })
     }
   }
   return headers as Record<string, string>
 }
+
+/** A header name as HTTP takes one: a `token` of RFC 9110. */
+const HTTP_TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
 
 /** Whether `value` is an object of prototype `Object.prototype` or none whose own keys are all enumerable text. */
 function isPlainTextRecord(value: unknown): value is object {
@@ -289,17 +302,67 @@ function describeHeaders(value: unknown): string {
   return 'an object that is not plain'
 }
 
-/** Whether `value` holds a CR, an LF or a NUL once the space and line breaks fetch takes off either end are gone. */
-function breaksInside(value: string): boolean {
+/**
+ * Whether every fetch takes `value` as a header value once the space and line breaks it takes off either end are gone:
+ * no character above U+00FF, no DEL, and no control character but tab.
+ */
+function sendableValue(value: string): boolean {
   let start = 0
   let end = value.length
   while (start < end && isHttpWhitespace(value.charCodeAt(start))) start++
   while (end > start && isHttpWhitespace(value.charCodeAt(end - 1))) end--
   for (let i = start; i < end; i++) {
     const unit = value.charCodeAt(i)
-    if (unit === 0x0a || unit === 0x0d || unit === 0x00) return true
+    if (unit > 0xff || unit === 0x7f || (unit < 0x20 && unit !== 0x09)) return false
   }
-  return false
+  return true
+}
+
+/**
+ * `err`, a failure of the caller's `fetch`, as it may leave the adapter: itself, or, when a text it carries holds one of
+ * the header values sent, the adapter's own `IAM_HTTP_OPTION_INVALID` for the headers, whose `cause` is a copy of `err`
+ * with each such value as `***`.
+ * SECURITY: the check of {@link sendableHeaders} covers what the fetches known today refuse. A fetch that refuses a
+ * value for another reason and quotes it would still hand a token to `onError` and `healthCheck().lastError`; this
+ * fails closed on that, and is not tried again.
+ * PERF: runs only on a failed request. A value under 8 characters is not looked for, as it would match ordinary words.
+ */
+function withoutHeaderValues(err: unknown, headers: Record<string, string>): unknown {
+  const secrets = headerSecrets(headers)
+  if (secrets.length === 0) return err
+  let held = false
+  const copy = scrubbed(
+    err,
+    (text) => {
+      let out = text
+      for (const secret of secrets) {
+        if (!out.includes(secret)) continue
+        held = true
+        out = out.split(secret).join('***')
+      }
+      return out
+    },
+    0,
+  )
+  if (!held) return err
+  const refused = fail('IAM_HTTP_OPTION_INVALID', {
+    constraint: 'header values the fetch takes',
+    field: 'headers',
+    got: 'a value the fetch refused',
+  })
+  refused.cause = copy
+  return refused
+}
+
+/** The texts of `headers`' values to keep out of an error: each value as given and trimmed, and each word of it. */
+function headerSecrets(headers: Record<string, string>): string[] {
+  const found = new Set<string>()
+  for (const name of Object.keys(headers)) {
+    const value = headers[name] as string
+    for (const form of [value, value.trim(), ...value.split(/[\s,;]+/)]) if (form.length >= 8) found.add(form)
+  }
+  // The longest first, so a value is taken out whole before a word of it.
+  return [...found].sort((a, b) => b.length - a.length)
 }
 
 /** Tab, LF, CR and space: what fetch takes off either end of a header value. */
@@ -347,9 +410,10 @@ export namespace IamHttp {
      * adapter adds unless they name one: a plain object of header names to text, or a function answering one before
      * each request.
      * SECURITY: anything else, such as a `Headers` object, a `Map` or a class, is refused with `IAM_HTTP_OPTION_INVALID`
-     * (at construction, or before a request for what a function answers), as is a value with a CR, LF or NUL inside
-     * it. The refusal names the header, never its value. Space and line breaks at either end are taken off, as fetch
-     * does.
+     * (at construction, or before a request for what a function answers), as is a name that is not an HTTP token and a
+     * value holding a control character but tab, DEL or a character above U+00FF, such as a line break inside it. The
+     * refusal names the header, never its value, and a fetch error that quotes a value is refused the same way, with
+     * the value taken out. Space and line breaks at either end are taken off, as fetch does.
      */
     headers?: Record<string, string> | (() => Record<string, string> | Promise<Record<string, string>>)
     /**
@@ -992,14 +1056,19 @@ export class IamHttpAdapter<
       // workerd refuses `redirect: 'error'`, so every request failed on Workers. `cache: 'no-store'` keeps a fetch
       // cache, such as Next's Data Cache under `fetchCache = 'default-cache'`, from keeping the store's answers, which
       // kept every revoke from the checks, past restarts.
-      const sent = this._fetch(`${this._baseUrl}${path}`, {
-        ...init,
-        headers,
-        signal,
-        redirect: 'manual',
-        ...(this._sendsNoStore() && { cache: 'no-store' }),
-      })
-      const res = await untilAborted(sent, signal, discardResponse)
+      let res: Response
+      try {
+        const sent = this._fetch(`${this._baseUrl}${path}`, {
+          ...init,
+          headers,
+          signal,
+          redirect: 'manual',
+          ...(this._sendsNoStore() && { cache: 'no-store' }),
+        })
+        res = await untilAborted(sent, signal, discardResponse)
+      } catch (err) {
+        throw withoutHeaderValues(err, own)
+      }
       if (isRedirect(res)) {
         // An answer from the server: it is not sent again, and the breaker counts it as one.
         discardResponse(res)

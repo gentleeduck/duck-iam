@@ -743,6 +743,10 @@ describe('IamHttpAdapter I/O failure handling', () => {
       ['two tokens on two lines', `Bearer ${SECRET}\nsvc_old_BBBB`],
       ['a CR inside', `Bearer ${SECRET}\rXYZ`],
       ['a NUL inside', `Bearer ${SECRET}\u0000`],
+      ['a zero-width space pasted with it', `Bearer ${SECRET}\u200b`],
+      ['an ellipsis', `Bearer ${SECRET}\u2026`],
+      ['U+0001 inside', `Bearer ${SECRET}\u0001x`],
+      ['a DEL inside', `Bearer ${SECRET}\u007fx`],
     ]
 
     it.each(values)('refuses %s, naming the header and not its value, before anything is sent', async (_l, value) => {
@@ -785,6 +789,73 @@ describe('IamHttpAdapter I/O failure handling', () => {
       expect(
         () => new IamHttpAdapter<A, R, Ro, S>({ ...BASE, headers: { Authorization: `Bearer ${SECRET}\nnext` } }),
       ).toThrow(expect.objectContaining({ code: 'IAM_HTTP_OPTION_INVALID' }))
+    })
+
+    it.each([
+      ['a space', 'X Token'],
+      ['a colon', 'Authorization:'],
+      ['a line break', 'X-Token\nInjected'],
+      ['nothing', ''],
+    ])('refuses a header name with %s, without naming it', async (_l, name) => {
+      const fetch = vi.fn(async () => new Response('[]', { status: 200 }))
+      const adapter = new IamHttpAdapter<A, R, Ro, S>({
+        ...BASE,
+        fetch: fetch as unknown as typeof globalThis.fetch,
+        headers: () => ({ [name]: `Bearer ${SECRET}` }),
+        retries: 0,
+      })
+      const err: unknown = await adapter.listRoles().then(
+        () => undefined,
+        (e: unknown) => e,
+      )
+      expect(hasIamErrorCode(err, 'IAM_HTTP_OPTION_INVALID')).toBe(true)
+      expect(err).toMatchObject({ meta: { field: 'headers' } })
+      expect(fetch).not.toHaveBeenCalled()
+    })
+
+    // A fetch may refuse a value for a reason the check above does not know, and quote it.
+    it('refuses a fetch error that quotes a header value, with the value taken out of its cause', async () => {
+      const token = `Bearer ${SECRET}`
+      const quoting = vi.fn(async (_url: string, init: RequestInit) => {
+        const sent = (init.headers as Record<string, string>).Authorization
+        throw new TypeError(`Headers.append: "${sent}" is an invalid header value.`, {
+          cause: new Error(`while sending ${SECRET}`),
+        })
+      })
+      const adapter = new IamHttpAdapter<A, R, Ro, S>({
+        ...BASE,
+        fetch: quoting as unknown as typeof globalThis.fetch,
+        headers: { Authorization: token },
+        retries: 2,
+        backoffMs: 0,
+      })
+      const err: unknown = await adapter.listRoles().then(
+        () => undefined,
+        (e: unknown) => e,
+      )
+      expect(hasIamErrorCode(err, 'IAM_HTTP_OPTION_INVALID')).toBe(true)
+      expect(err).toMatchObject({ meta: { field: 'headers' } })
+      const cause = (err as Error).cause as Error
+      expect(cause.message).toBe('Headers.append: "***" is an invalid header value.')
+      expect(String((cause.cause as Error).message)).toBe('while sending ***')
+      for (const text of [JSON.stringify(err), String((err as Error).message), String((err as Error).stack)]) {
+        expect(text).not.toContain(SECRET.slice(0, 12))
+      }
+      // Not tried again: the same headers would be refused the same way.
+      expect(quoting).toHaveBeenCalledTimes(1)
+    })
+
+    it('CONTROL: hands on a fetch error that quotes no header value as it was', async () => {
+      const refused = Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } })
+      const adapter = new IamHttpAdapter<A, R, Ro, S>({
+        ...BASE,
+        fetch: (async () => {
+          throw refused
+        }) as unknown as typeof globalThis.fetch,
+        headers: { Authorization: `Bearer ${SECRET}` },
+        retries: 0,
+      })
+      await expect(adapter.listRoles()).rejects.toBe(refused)
     })
 
     // A token read from a file keeps its newline; fetch takes the space and line breaks at either end off.
