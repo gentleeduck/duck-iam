@@ -10,6 +10,7 @@ import {
   isCredentialExpired,
   isRevoked,
   missingStepUp,
+  refuseActingSession,
   toCredentialCreate,
 } from '~/core/credentials/credentials'
 import { LATEST_STORABLE_MS, RECOVERY_PURPOSES } from '~/core/credentials/credentials.constants'
@@ -161,6 +162,9 @@ export async function completePasswordReset<Profile extends Identities.ProfileMe
   // lets an attacker satisfy the victim's TOTP requirement with a stepped-up session of their own.
   const currentSession = input.currentSid === undefined ? null : await deps.sessions.getBySid(input.currentSid).orNull()
   const callerSession = currentSession?.identityId === row.identityId ? currentSession : null
+  // Before the gate below and the burn: refused at the password write, the link was spent and every session
+  // signed out first.
+  refuseActingSession(callerSession)
 
   // Beside any factor but the password, as every factor change asks.
   const methods = await missingStepUp(ctx.stores.credentials, row.identityId, callerSession, ctx.tenant)

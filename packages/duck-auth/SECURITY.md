@@ -265,7 +265,10 @@ the operator out ends it: `sessions.revokeAllForIdentity`,
 impersonation they hold, and so does a change of their credentials, which
 the session store finds through `listActingBy`. `resolveSession` refuses one
 whose operator is soft-deleted or erased, and deletes its row, and
-`impersonate` refuses an operator who is gone. A session store without
+`impersonate` refuses an operator who is gone. A sign-out deletes the
+operator's own sessions before it lists what they act in, and a start looks
+at the operator's session again once its row is written, so one started
+while the sign-out runs does not outlive it. A session store without
 `listActingBy` cannot open an impersonation: `impersonate` throws
 `AUTH_MISCONFIGURED`, so add it to a store of your own before you upgrade.
 A ban that leaves the operator signed in, such as an IAM role, is the
@@ -277,8 +280,10 @@ It cannot change the account's credentials: every call that takes a
 removal, backup codes, passkeys, passwords, API keys, provider links,
 remembered devices) refuses an acting session with
 `AUTH_IMPERSONATE_FORBIDDEN`, even on an account with no second factor.
-`completeStepUp` and a `step-up` rotation refuse it the same way, before the
-code is read, and `checkStepUp` never counts it as satisfied. Releasing an
+So does `completePasswordReset` given an acting `currentSid`, before the
+link is spent or any session is signed out. `completeStepUp` and a
+`step-up` rotation refuse it the same way, before the code is read, and
+`checkStepUp` never counts it as satisfied. Releasing an
 impersonation ends every row of it, including one an earlier release's
 step-up left behind.
 

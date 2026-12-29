@@ -61,6 +61,18 @@ export async function missingStepUp(
   return methods
 }
 
+/** Throws `AUTH_IMPERSONATE_FORBIDDEN` for a session someone acts in as another identity.
+ *  SECURITY: an operator acting as the customer changes no credential of the account: a factor only the operator
+ *  held would step the impersonation up past every gate that asks for one and lock the customer out, and a new
+ *  password would hand the operator the account outright. Every path that changes a credential on a session's word
+ *  asks it before anything is spent. */
+export function refuseActingSession(session: Pick<Sessions.Me, 'actingAs'> | null): void {
+  if (!session?.actingAs) return
+  throw new AuthError('AUTH_IMPERSONATE_FORBIDDEN', {
+    reason: 'an impersonation cannot change the credentials of the account it acts as',
+  })
+}
+
 /** Refuses with `AUTH_MFA_REQUIRED`, naming {@link missingStepUp}'s methods. Every path that adds, removes or
  *  replaces a factor, mints backup codes or remembers a device asks it, so a password alone changes nothing beside
  *  another factor. An acting session is refused with `AUTH_IMPERSONATE_FORBIDDEN`, whatever the account holds. */
@@ -70,14 +82,8 @@ export async function refuseWithoutStepUp(
   session: Sessions.Me | null,
   ctx: TenantContext,
 ): Promise<void> {
-  // SECURITY: an operator acting as the customer adds no factor to the account: one only the operator held would
-  // step the impersonation up past every gate that asks for one, and lock the customer out. Refused even on an
-  // account with no factor, where a password alone would pass.
-  if (session?.actingAs) {
-    throw new AuthError('AUTH_IMPERSONATE_FORBIDDEN', {
-      reason: 'an impersonation cannot change the credentials of the account it acts as',
-    })
-  }
+  // Refused even on an account with no factor, where a password alone would pass.
+  refuseActingSession(session)
   const methods = await missingStepUp(credentials, identityId, session, ctx)
   if (methods.length > 0) throw new AuthError('AUTH_MFA_REQUIRED', { methods })
 }
