@@ -21,6 +21,7 @@
  * reachable with `curl` whether or not anything renders. This is the check
  * that matters.
  */
+import { hasIamErrorCode, IAM_ERRORS } from '@gentleduck/iam'
 import { iamDefaultCsrfCheck, iamRunAdminAuthz } from '@gentleduck/iam/server/generic'
 import { createIamAdminHandlers } from '@gentleduck/iam/server/next'
 import { headers } from 'next/headers'
@@ -89,6 +90,32 @@ export async function iamAdminRoute(req: Request, run: () => Promise<unknown>): 
     return value instanceof Response ? value : Response.json(value)
   } catch (err) {
     console.error('[docduck:iam-admin]', err)
+    const refused = req.method === 'GET' || req.method === 'HEAD' ? undefined : refusalOf(err)
+    if (refused) return Response.json(refused.body, { status: refused.status })
     return Response.json({ error: 'Internal server error' }, { status: 500 })
   }
+}
+
+/** The text each 4xx answer carries beside the code, as the shipped handlers word it. */
+const STATUS_TEXT: Readonly<Record<number, string>> = { 400: 'Bad request', 404: 'Not found', 409: 'Conflict' }
+
+/**
+ * The answer the shipped handlers give an error a write threw as the caller's mistake, or `undefined` for any other
+ * error, which stays a 500. A body the validator refused is a 400 with its issues. An `IamError` whose code the
+ * registry files under a 4xx, such as a blank subject id or scope, gets that status and its code.
+ *
+ * SECURITY: the status comes from the registry for the code, never from the error's own `status`, and only the code
+ * is answered, never the message or `meta`, which can name the store's internals. A read takes nothing from the
+ * caller, so a code there is the store's fault and stays a 500, as it does in the shipped handlers.
+ */
+function refusalOf(err: unknown): { status: number; body: Record<string, unknown> } | undefined {
+  if (hasIamErrorCode(err, 'IAM_VALIDATION_FAILED')) {
+    return { status: 400, body: { error: `Invalid ${err.meta.kind}`, issues: err.meta.issues } }
+  }
+  if (!(err instanceof Error) || err.name !== 'IamError') return undefined
+  const code: unknown = Reflect.get(err, 'code')
+  if (typeof code !== 'string' || !Object.hasOwn(IAM_ERRORS, code)) return undefined
+  const status: number = IAM_ERRORS[code as keyof typeof IAM_ERRORS]
+  if (status < 400 || status > 499) return undefined
+  return { status, body: { code, error: STATUS_TEXT[status] ?? 'Request refused' } }
 }
