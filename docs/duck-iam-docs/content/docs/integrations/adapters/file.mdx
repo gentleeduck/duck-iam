@@ -181,7 +181,7 @@ export interface IState<TAction extends string, TResource extends string, TRole 
 
 ## On-disk format
 
-One JSON object with four maps, and a `policyOrder` list when it is needed, written with `JSON.stringify(state, null, 2)` so it stays diffable and hand-editable.
+One JSON object with four maps, and a `policyOrder` list when it is needed, indented by two spaces so it stays diffable and hand-editable. Indentation stops at twelve levels, and a value nested deeper is written on one line, so a row nested near the depth limit does not grow the file a hundred times its size. A store of ordinary depth is written as `JSON.stringify(state, null, 2)` writes it, byte for byte.
 
 ```json
 {
