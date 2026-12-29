@@ -946,11 +946,49 @@ export async function generateIamPermissionMap<
   return engine.permissions(subjectId, checks, environment)
 }
 
+/** The optional tail of a {@link createIamSubjectCan} checker's `with`, by name. */
+export interface IamISubjectCanOptions<TScope extends string = string> {
+  /** The instance the check is about. */
+  readonly resourceId?: string
+  /** The scope the check runs under. */
+  readonly scope?: TScope
+  /** The resource's own attributes, for rules on `resource.attributes.*`. */
+  readonly attributes?: Readonly<IamPrimitives.Attributes>
+}
+
+/** The checker {@link createIamSubjectCan} returns, bound to one subject. */
+export interface IamSubjectCan<TAction extends string, TResource extends string, TScope extends string> {
+  /** Whether the subject may perform `action` on `resourceType`, or on the one with `resourceId`. */
+  (action: TAction, resourceType: TResource, resourceId?: string): Promise<boolean>
+  /**
+   * The positional tail, kept for 6.0.0 callers.
+   * @deprecated Past the id, call `can.with(action, resourceType, { resourceId, scope, attributes })`. Positionally, a
+   * scope written in the id's place is taken as the id, and the check runs unscoped. It compiles, and a deny scoped to
+   * that tenant is lost.
+   */
+  (
+    action: TAction,
+    resourceType: TResource,
+    resourceId: string | undefined,
+    scope?: TScope,
+    attributes?: Readonly<IamPrimitives.Attributes>,
+  ): Promise<boolean>
+  /**
+   * The same check, with the id, the scope and the attributes by name.
+   *
+   * @throws `IAM_SERVER_OPTION_INVALID` for a key it does not read, such as `scopes`.
+   */
+  with(action: TAction, resourceType: TResource, options?: IamISubjectCanOptions<TScope>): Promise<boolean>
+}
+
 /**
- * Builds a typed `(action, resourceType, resourceId?, scope?) => Promise<boolean>` checker bound to one subject.
+ * Builds a typed checker bound to one subject: `can(action, resourceType, resourceId?)`, and
+ * `can.with(action, resourceType, { resourceId, scope, attributes })` past the id.
  *
  * SECURITY: a rule reading `resource.attributes.*` sees only the attributes passed to the returned checker. Without
  * them a condition that needs a value is false, and a negated one (`neq`, `nin`, `not_contains`, `not_exists`) is true.
+ * SECURITY: the id is passed on as it is, so the engine refuses one that is not text. An object there is never read
+ * as a named tail: an app that passes `body.id` must not let the caller pick the scope or the attributes.
  *
  * @template TAction - Valid action strings.
  * @template TResource - Valid resource strings.
@@ -960,6 +998,7 @@ export async function generateIamPermissionMap<
  * ```ts
  * const can = createIamSubjectCan(engine, req.user.id)
  * if (await can('delete', 'post')) { ... }
+ * if (await can.with('delete', 'post', { resourceId: post.id, scope: org.id, attributes: post })) { ... }
  * ```
  */
 export function createIamSubjectCan<
@@ -971,16 +1010,16 @@ export function createIamSubjectCan<
   engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
   subjectId: string,
   environment?: IamRequest.IEnvironment,
-) {
+): IamSubjectCan<TAction, TResource, TScope> {
   // SECURITY: a scope in the environment is read by no check made with it. See `refuseScopeInEnvironment`.
   refuseScopeInEnvironment(environment)
-  return (
+  const check = (
     action: TAction,
     resourceType: TResource,
     resourceId?: string,
     scope?: TScope,
     attributes?: Readonly<IamPrimitives.Attributes>,
-  ) =>
+  ): Promise<boolean> =>
     engine.can(
       subjectId,
       action,
@@ -988,7 +1027,19 @@ export function createIamSubjectCan<
       environment,
       scope,
     )
+  return Object.assign(check, {
+    with(action: TAction, resourceType: TResource, options?: IamISubjectCanOptions<TScope>): Promise<boolean> {
+      iamAssertKnownOptions(options, SUBJECT_CAN_OPTIONS, {
+        fn: 'createIamSubjectCan',
+        framework: 'generic',
+        methodsAreOptions: false,
+      })
+      return check(action, resourceType, options?.resourceId, options?.scope, options?.attributes)
+    },
+  })
 }
+
+const SUBJECT_CAN_OPTIONS: IamKnownOptions<IamISubjectCanOptions> = { attributes: true, resourceId: true, scope: true }
 
 /**
  * Extracts `{ ip, userAgent, timestamp }` from common request shapes.

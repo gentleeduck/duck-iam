@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
 import { IamEngine } from '../../../core/engine'
 import { fail } from '../../../core/errors'
@@ -90,6 +90,76 @@ describe('createIamSubjectCan()', () => {
     const can = createIamSubjectCan(engine, 'user-viewer')
 
     expect(await can('read', 'post', 'post-42')).toBe(true)
+  })
+})
+
+// SECURITY: past the id the checker took the scope and the attributes by place, so `can('read', 'post', 'org-1')`, with
+// the scope written where the id goes, ran unscoped, and a deny scoped to that tenant was lost. `can.with` takes them by
+// name, as `checkIamAccessWith` does.
+describe('createIamSubjectCan() takes the scope and the attributes by name', () => {
+  function engineWithDenies() {
+    const adapter = new IamMemoryAdapter<Action, ResourceType, RoleId, Scope>({
+      assignments: { 'user-viewer': ['viewer'] },
+      policies: [
+        {
+          algorithm: 'deny-overrides',
+          id: 'freeze',
+          name: 'freeze',
+          rules: [
+            {
+              actions: ['*'],
+              conditions: {
+                any: [
+                  { field: 'scope', operator: 'eq', value: 'org-1' },
+                  { field: 'resource.attributes.locked', operator: 'eq', value: true },
+                ],
+              },
+              effect: 'deny',
+              id: 'frozen',
+              priority: 10,
+              resources: ['*'],
+            },
+            {
+              actions: ['*'],
+              conditions: { all: [{ field: 'action', operator: 'eq', value: 'read' }] },
+              effect: 'allow',
+              id: 'rest',
+              priority: 1,
+              resources: ['*'],
+            },
+          ],
+        },
+      ],
+      roles: [viewerRole],
+    })
+    return new IamEngine<Action, ResourceType, RoleId, Scope>({ adapter, cacheTTL: 0 })
+  }
+
+  it('a scope by name meets the deny scoped to it', async () => {
+    const can = createIamSubjectCan(engineWithDenies(), 'user-viewer')
+    expect(await can.with('read', 'post', { scope: 'org-1' })).toBe(false)
+    // Control: the same check with no scope is allowed.
+    expect(await can.with('read', 'post')).toBe(true)
+    expect(await can('read', 'post')).toBe(true)
+  })
+
+  it('the id and the attributes by name reach the check', async () => {
+    const engine = engineWithDenies()
+    const spy = vi.spyOn(engine, 'can')
+    const can = createIamSubjectCan(engine, 'user-viewer')
+    expect(await can.with('read', 'post', { attributes: { locked: true }, resourceId: 'p-1' })).toBe(false)
+    expect(spy.mock.calls[0]?.[2]).toEqual({ attributes: { locked: true }, id: 'p-1', type: 'post' })
+    expect(await can.with('read', 'post', { attributes: { locked: false }, resourceId: 'p-1' })).toBe(true)
+  })
+
+  it('refuses a key it does not read', () => {
+    const can = createIamSubjectCan(engineWithDenies(), 'user-viewer')
+    expect(() => can.with('read', 'post', { scopes: 'org-1' } as never)).toThrow(
+      expect.objectContaining({
+        code: 'IAM_SERVER_OPTION_INVALID',
+        meta: expect.objectContaining({ fn: 'createIamSubjectCan', option: 'scopes' }),
+      }),
+    )
   })
 })
 
