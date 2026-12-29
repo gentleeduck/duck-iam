@@ -25,7 +25,7 @@ import { IamEngine } from '@gentleduck/iam'
 import { IamRedisAdapter } from '@gentleduck/iam/adapters/redis'
 
 const adapter = new IamRedisAdapter({
-  client: new Redis(process.env.REDIS_URL!),
+  client: new Redis(process.env.REDIS_URL!, { commandTimeout: 2_000 }),
   keyPrefix: 'iam:',
   onPolicyError: (err, ctx) => logger.error({ err, ...ctx }, 'unreadable iam row'),
 })
@@ -102,6 +102,8 @@ const adapter = new IamRedisAdapter({ client, keyPrefix: 'iam:' })
 ```
 
 `iamRedisAdapter(config)` is the same constructor behind a factory function.
+
+`commandTimeout` makes ioredis reject a command that has had no answer in time. On a client that takes admin writes, set it below the engine's `adapterTimeoutMs`, 5 s by default. The engine passes no signal to an admin write, so a write it reports as timed out runs on, and a grant can land after a revoke made since, on this node or another. With a `commandTimeout`, a write whose first command gets no answer, such as the role check `assignRole` makes before its `SADD`, fails before it sends its change. That narrows the window but does not close it. A command already sent lands when the server takes it, as when a failover's `CLIENT PAUSE WRITE` ends. And while the connection is down, ioredis keeps commands in its offline queue and sends them once it is back, a timed-out one included; `enableOfflineQueue: false` makes them fail at once instead, reads included, so checks deny until the connection is back. After a write that timed out, read the state back once the store answers again.
 
 ## Clients and topologies
 
