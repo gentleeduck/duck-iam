@@ -1,4 +1,5 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import { type IamKnownOptions, type IamOptionsProblem, iamReadOptions } from '../../core/config/read-options'
 import { iamMarkPublishFailureReported, isApplicableEvent } from '../../core/engine/engine.invalidation'
 import type { IamEngineTypes } from '../../core/engine/engine.types'
 import { throwIamError } from '../../core/errors'
@@ -85,6 +86,80 @@ export namespace IamRedisInvalidator {
 }
 
 const DEFAULT_CHANNEL = 'duck-iam:invalidate'
+
+/** Every option {@link createIamRedisInvalidator} reads; any other key is refused. */
+const INVALIDATOR_OPTIONS: IamKnownOptions<IamRedisInvalidator.IConfig> = {
+  acceptLegacyUnboundEnvelopes: true,
+  channel: true,
+  client: true,
+  onMessageDropped: true,
+  onPublishError: true,
+  onSubscribeError: true,
+  secret: true,
+  tenantId: true,
+}
+
+/** Throws for options `iamReadOptions` refuses: no object, or a key the invalidator does not know. */
+function refuseInvalidatorOptions(problem: IamOptionsProblem): never {
+  if (problem.reason === 'not-an-object') {
+    return throwIamError('IAM_ENGINE_INVALID_CONFIG', {
+      constraint: 'an object of createIamRedisInvalidator options',
+      field: 'config',
+      got: problem.got,
+    })
+  }
+  return throwIamError('IAM_ENGINE_INVALID_CONFIG', {
+    constraint: 'an option of createIamRedisInvalidator',
+    field: problem.key,
+    got: 'unknown option',
+    ...(problem.nearest !== undefined && { nearest: problem.nearest }),
+  })
+}
+
+/** How a refusal names a value of the wrong type. */
+function typeOfValue(value: unknown): string {
+  if (value === null) return 'null'
+  if (Array.isArray(value)) return 'an array'
+  if (value === '') return 'an empty string'
+  const type = typeof value
+  return type === 'object' || type === 'undefined' ? `an ${type}` : `a ${type}`
+}
+
+/**
+ * The options as {@link createIamRedisInvalidator} uses them, each read once, and each refused when it is of a type it
+ * cannot use. `undefined` is an option left out.
+ * SECURITY: a key it does not know was ignored, and a value of the wrong type was taken. A node given `tenantID`,
+ * `chanel` or `tenantId: null` moved to a channel where it heard no peer's revoke, one given a number for `secret`
+ * published nothing, and a hook that is no function swallowed the warning it replaced. healthCheck said ok on each.
+ */
+function readInvalidatorOptions(input: unknown): IamRedisInvalidator.IConfig {
+  const config = iamReadOptions<IamRedisInvalidator.IConfig>(input, INVALIDATOR_OPTIONS, refuseInvalidatorOptions)
+  const { channel, secret, tenantId } = config
+  if (channel !== undefined && (typeof channel !== 'string' || channel.length === 0)) {
+    throwIamError('IAM_ENGINE_INVALID_CONFIG', {
+      constraint: 'a non-empty string',
+      field: 'channel',
+      got: typeOfValue(channel),
+    })
+  }
+  if (tenantId !== undefined && typeof tenantId !== 'string') {
+    throwIamError('IAM_REDIS_INVALIDATOR_TENANT_ID_INVALID', { got: typeOfValue(tenantId) })
+  }
+  if (secret !== undefined && secret !== null && typeof secret !== 'string') {
+    throwIamError('IAM_ENGINE_INVALID_CONFIG', {
+      constraint: 'a non-empty string, or null to accept unsigned messages',
+      field: 'secret',
+      got: typeOfValue(secret),
+    })
+  }
+  for (const hook of ['onMessageDropped', 'onPublishError', 'onSubscribeError'] as const) {
+    const value: unknown = config[hook]
+    if (value !== undefined && typeof value !== 'function') {
+      throwIamError('IAM_ENGINE_INVALID_CONFIG', { constraint: 'a function', field: hook, got: typeOfValue(value) })
+    }
+  }
+  return config
+}
 
 /** Whether `value` has a callable `then`, i.e. can still reject later; client return types vary. */
 function isThenable(value: unknown): value is PromiseLike<unknown> {
@@ -333,8 +408,13 @@ function safeHexEqual(a: string, b: string): boolean {
  * inside its window is applied again, which only clears the caches once more.
  *
  * @template TRole - Role identifier union the engine is parameterised over.
- * @param config - Supplies the client and optional channel; see {@link IamRedisInvalidator.IConfig}.
+ * @param options - Supplies the client and optional channel; see {@link IamRedisInvalidator.IConfig}. Each option is
+ * read once, a getter a class defines included.
  * @returns An {@link IamEngineTypes.IInvalidator} bound to the configured channel.
+ * @throws `IAM_ENGINE_INVALID_CONFIG` for options that are no object, a key that is no option (with `nearest`), a
+ * `channel` that is no non-empty string, a `secret` that is no string or `null`, or a hook that is no function.
+ * `IAM_REDIS_INVALIDATOR_TENANT_ID_INVALID` for a `tenantId` that is no slug, `null` included, and
+ * `IAM_REDIS_INVALIDATOR_SECRET_EMPTY` for an empty `secret`.
  * @example
  * ```ts
  * import { createIamRedisInvalidator } from '@gentleduck/iam/invalidators/redis'
@@ -349,8 +429,9 @@ function safeHexEqual(a: string, b: string): boolean {
  * ```
  */
 export function createIamRedisInvalidator<TRole extends string = string>(
-  config: IamRedisInvalidator.IConfig,
+  options: IamRedisInvalidator.IConfig,
 ): IamEngineTypes.IInvalidator<TRole> {
+  const config = readInvalidatorOptions(options)
   const baseChannel = config.channel ?? DEFAULT_CHANNEL
   // SECURITY: shape-check the tenant slug so it cannot inject pub/sub wildcards.
   let channel = baseChannel
