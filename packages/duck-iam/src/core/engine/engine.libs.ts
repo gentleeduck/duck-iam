@@ -1053,6 +1053,13 @@ const GRANT_ROW_FIELDS: IamKnownOptions<IamEngineTypes.IAssignRow> = {
   scope: true,
   subjectId: true,
 }
+const REVOKE_OPTION_FIELDS: IamKnownOptions<IamAdapter.IRevokeOptions> = { actor: true }
+const REVOKE_ROW_FIELDS: IamKnownOptions<IamEngineTypes.IRevokeRow> = {
+  opts: true,
+  roleId: true,
+  scope: true,
+  subjectId: true,
+}
 const MOVE_ROW_FIELDS: IamKnownOptions<IamEngineTypes.IMoveRow> = {
   actor: true,
   fromScope: true,
@@ -1066,6 +1073,8 @@ const FIELDS_HELD = {
   grantOptions: 'a grant takes startsAt, expiresAt, attributes and actor',
   grantRow: 'a grant row holds subjectId, roleId, scope and opts; a window, attributes and an actor go under opts',
   moveRow: 'a move row holds subjectId, roleId, fromScope, toScope and actor',
+  revokeOptions: 'a revoke takes actor',
+  revokeRow: 'a revoke row holds subjectId, roleId, scope and opts; an actor goes under opts',
 } as const
 
 /**
@@ -1074,8 +1083,8 @@ const FIELDS_HELD = {
  * meant as, or `INVALID_TYPE` at `place`. A field is checked where {@link iamOptionsProblem} finds one, a getter of a
  * class too.
  * SECURITY: a field no adapter reads was dropped. A window misspelt, as `expireAt`, or written beside the triple, as a row
- * read from a grants table holds it, made the grant permanent, and a misspelt `toScope` moved a scoped grant to no
- * scope, where it holds everywhere.
+ * read from a grants table holds it, made the grant permanent, a misspelt `toScope` moved a scoped grant to no scope,
+ * where it holds everywhere, and a misspelt `scope` on a revoke row took the role at every scope.
  * NOTE: the path names the field only when it is a plain name, so the refusal never echoes other text a request sent.
  */
 function assertKnownFields(place: string, value: unknown, known: object, held: keyof typeof FIELDS_HELD): void {
@@ -1096,6 +1105,11 @@ function assertKnownFields(place: string, value: unknown, known: object, held: k
 /** Refuses grant options at `place` with a field no grant takes; see {@link assertKnownFields}. */
 function assertGrantOptions(place: string, opts: unknown): void {
   if (opts !== undefined) assertKnownFields(place, opts, GRANT_OPTION_FIELDS, 'grantOptions')
+}
+
+/** Refuses revoke options at `place` with a field no revoke takes; see {@link assertKnownFields}. */
+function assertRevokeOptions(place: string, opts: unknown): void {
+  if (opts !== undefined) assertKnownFields(place, opts, REVOKE_OPTION_FIELDS, 'revokeOptions')
 }
 
 /**
@@ -2486,6 +2500,9 @@ export function createAdmin<
       if (validateIntent === 'grant') {
         assertKnownFields(`rows[${i}]`, r, GRANT_ROW_FIELDS, 'grantRow')
         assertGrantOptions(`rows[${i}].opts`, r.opts)
+      } else {
+        assertKnownFields(`rows[${i}]`, r, REVOKE_ROW_FIELDS, 'revokeRow')
+        assertRevokeOptions(`rows[${i}].opts`, r.opts)
       }
       assertTriple(r.subjectId, r.roleId, r.scope, validateIntent)
       assertOptionalNonEmptyStringParam('actor', r.opts?.actor)
@@ -2596,6 +2613,7 @@ export function createAdmin<
     async revokeRole(subjectId: string, roleId: TRole, scope?: TScope, opts?: IamAdapter.IRevokeOptions) {
       // `'lookup'`: a revoke addresses an existing row, so legacy `'*'` rows stay deletable.
       assertTriple(subjectId, roleId, scope, 'lookup')
+      assertRevokeOptions('opts', opts)
       assertOptionalNonEmptyStringParam('actor', opts?.actor)
       await writeThenInvalidate(
         () => run(() => adapter.revokeRole(subjectId, roleId, scope, opts), 'admin.revokeRole'),

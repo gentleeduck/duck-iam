@@ -388,3 +388,65 @@ describe('IAdmin batch rows the engine cannot read as written', () => {
     expect(cleared).not.toHaveBeenCalled()
   })
 })
+
+// A misspelt `scope` read as none revoked the role at every scope, more than was asked.
+describe('IAdmin revokes the engine cannot read as written', () => {
+  const held = async (adapter: IamMemoryAdapter) => ({
+    global: await adapter.getSubjectRoles('u1'),
+    scoped: await adapter.getSubjectScopedRoles('u1'),
+  })
+  const seeded = async () => {
+    const adapter = new IamMemoryAdapter({ roles: GRANTABLE })
+    await adapter.assignRole('u1', 'admin')
+    await adapter.assignRole('u1', 'admin', 'org-1')
+    await adapter.assignRole('u1', 'admin', 'org-2')
+    return adapter
+  }
+
+  it('refuses a revoke row with a misspelt scope, and removes no grant', async () => {
+    const adapter = await seeded()
+    const before = await held(adapter)
+    const refused = await new IamEngine({ adapter }).admin
+      .revokeRoles([
+        { roleId: 'admin', scope: 'org-2', subjectId: 'u1' },
+        { roleId: 'admin', scpoe: 'org-1', subjectId: 'u1' } as never,
+      ])
+      .then(
+        () => undefined,
+        (e: unknown) => e,
+      )
+    expect(refused).toMatchObject({ code: 'IAM_VALIDATION_FAILED', meta: { kind: 'request' } })
+    expect((refused as { meta: { issues: string[] } }).meta.issues[0]).toMatch(/rows\[1\]\.scpoe.*nearest: scope/)
+    expect(await held(adapter)).toEqual(before)
+  })
+
+  it.each([
+    ['a scope given as an option', { scpoe: 'org-1' }, /opts\.scpoe"/],
+    ['a misspelt actor', { actr: 'ops' }, /opts\.actr".*nearest: actor/],
+  ])('refuses %s on a single revoke and on a batch row, and removes no grant', async (_name, opts, issue) => {
+    const adapter = await seeded()
+    const before = await held(adapter)
+    const engine = new IamEngine({ adapter })
+    const single = await engine.admin.revokeRole('u1', 'admin', undefined, opts as never).then(
+      () => undefined,
+      (e: unknown) => e,
+    )
+    const batch = await engine.admin.revokeRoles([{ opts: opts as never, roleId: 'admin', subjectId: 'u1' }]).then(
+      () => undefined,
+      (e: unknown) => e,
+    )
+    for (const refused of [single, batch]) {
+      expect(refused).toMatchObject({ code: 'IAM_VALIDATION_FAILED', meta: { kind: 'request' } })
+      expect((refused as { meta: { issues: string[] } }).meta.issues[0]).toMatch(issue)
+    }
+    expect(await held(adapter)).toEqual(before)
+  })
+
+  it('CONTROL: takes a revoke row and options it knows', async () => {
+    const adapter = await seeded()
+    const engine = new IamEngine({ adapter })
+    await engine.admin.revokeRoles([{ opts: { actor: 'ops' }, roleId: 'admin', scope: 'org-1', subjectId: 'u1' }])
+    await engine.admin.revokeRole('u1', 'admin', 'org-2', { actor: 'ops' })
+    expect(await held(adapter)).toEqual({ global: ['admin'], scoped: [] })
+  })
+})
