@@ -113,6 +113,11 @@ Each policy decides on its own, using its own combining algorithm over its own r
 
     export const policies = [ownershipPolicy, lifecyclePolicy]
     ```
+
+    Both denies match a status they name, so a document with no `status` meets neither: anyone
+    may read it, and it can be written even if it was archived before its status went missing.
+    Every document must carry a status. Chapter 4's store type requires one, and a database
+    column for it should be `NOT NULL`.
   </Step>
 
   <Step>
