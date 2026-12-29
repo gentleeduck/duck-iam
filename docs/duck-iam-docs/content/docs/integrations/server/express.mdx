@@ -31,7 +31,7 @@ export const engine = new IamEngine({ adapter: new IamMemoryAdapter() })
 
 <Step>Put your auth layer in front</Step>
 
-The wrapper never authenticates. It reads `req.user.id`, which passport, a session middleware, or your own JWT verifier must have set already.
+The wrapper never authenticates. It reads `req.user.id`, which passport, a session middleware, or your own JWT verifier must have set already. `req.user` must hold the signed-in caller for the whole request. Express's own `app.param` and `router.param` idiom, as its router README shows it, loads the user the path names into `req.user`, so a gate after it acts as that user, signed-out requests included, since the 401 never fires. In such an app, pass a `getUserId` that reads the session, such as `(req) => req.session?.userId ?? null`.
 
 ```ts
 app.use(sessionMiddleware)
@@ -135,7 +135,7 @@ export function iamAccessMiddleware<
 
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `getUserId` | `(req) => string \| null` | `req.user?.id ?? null` | Subject id. A falsy return is a 401 before the engine is consulted. |
+| `getUserId` | `(req) => string \| null` | `req.user?.id ?? null` | Subject id. A falsy return is a 401 before the engine is consulted. A param loader that writes the path's user to `req.user` makes the gate act as that user: pass your own then, see [Setup](#setup). |
 | `getResource` | `(req) => IamRequest.IResource<TResource>` | first two segments of `req.path` | `{ type: parts[0], id: parts[1], attributes: {} }`. `/` at the app's root is `root`. The empty path below a mount point, such as `/api` itself under `app.use('/api', ...)`, and a request with no `req.path` get the refusal type. A type with an upper-case letter is refused, since Express serves `/ADMIN/1` from the `/admin/:id` route. An id with an upper-case letter is checked as sent and again in lower case, and both must allow. |
 | `getAction` | `(req) => TAction` | `iamActionForMethod(req.method)` | Method map from the generic helpers; an unmapped method yields the reserved refusal token, **not** `'read'`. |
 | `getEnvironment` | `(req) => IamRequest.IEnvironment` | `iamExtractEnvironment` | `{ ip, userAgent, timestamp }`, with `ip` left `undefined`. |
@@ -279,7 +279,7 @@ Without `getResourceAttributes` the guard checks the type, the id and the scope 
 | environment | `iamExtractEnvironment(req)` | `getEnvironment` |
 
 <Callout tone="warning" title="Identity never comes from request headers">
-Neither gate reads `x-user-id` or any other client-controlled header. `req.user` is populated by your authentication middleware, and an unauthenticated request therefore fails closed with 401 before `engine.can()` is reached. If you proxy a verified identity header from a trusted ingress, pass `getUserId` explicitly and validate the header there.
+Neither gate reads `x-user-id` or any other client-controlled header. `req.user` is populated by your authentication middleware, and an unauthenticated request therefore fails closed with 401 before `engine.can()` is reached. That holds only while nothing else writes `req.user`: a `router.param('user', ...)` loader that puts the path's user there hands the gate the user the client named. Keep the loaded user under another name, such as `req.target`, or pass `getUserId` reading the session. If you proxy a verified identity header from a trusted ingress, pass `getUserId` explicitly and validate the header there.
 </Callout>
 
 ### Forwarded-IP normalisation
@@ -431,6 +431,7 @@ The namespace is type-only and costs nothing at runtime.
 
 ## Gotchas
 
+- The default `getUserId` reads `req.user`, so whatever last wrote it names the caller. A `router.param` or load middleware that writes the path's user there lets anyone, signed out too, act as the user named in the path. Keep `req.user` for the signed-in caller, or pass `getUserId` reading the session.
 - Neither gate's `onError` receives `next`. Resuming a request whose decision could not be computed is a fail-open, so the option to do it was removed.
 - A hook that answers more than a second after it returns loses its answer: the gate has sent the default by then, and the late answer is dropped and logged. Up to 6.0.0 it got through. Answer before the hook returns, or `await` the slow work inside an `async` hook, since the gate waits for that.
 - A hook's own timer or callback can still stop the process by throwing: the gate cannot catch an error thrown outside the hook's call. What it guards is a late answer.
