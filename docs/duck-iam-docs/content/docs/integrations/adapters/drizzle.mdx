@@ -372,6 +372,12 @@ So on MySQL the adapter checks for the row by `id` first and issues a plain `UPD
 
 `assignRole` takes the same shape at a smaller scale: `insert().values().onConflictDoNothing()` on pg and sqlite, and on MySQL `insert().values().onDuplicateKeyUpdate()` with a `set` that writes `id` and `updated_at` back as they are. Either way an exact repeat of a held `(subject, role, scope)` is a no-op, which is the idempotency the compliance suite requires, and every other error throws. Before 6.0.1 MySQL used `INSERT IGNORE`, which turns errors into warnings. It stored the first 191 characters of a longer id, and skipped a grant that a CHECK or the foreign key refused. A row whose time window is not open, because it has ended or has not started, does not count as a repeat: it is deleted first, so the new grant takes its place.
 
+### Reading from replicas
+
+Drizzle's `withReplicas` gives a `db` that sends each read to a replica and each write to `db.$primary`, and a replica can be behind the primary. Given such a `db`, the adapter runs every write method on `$primary`, with each read the write depends on: the bag `setSubjectAttributes` merges into, the grant `assignRole` finds or replaces, the role checks before a grant, and the rows a scope move or `deleteRole` reads. Up to 6.0.0 those reads went to a replica, so an attribute write merged onto a bag that lacked the suspension written the moment before, and a grant cut short during the lag read as no grant and stayed permanent.
+
+Everything else still follows drizzle's routing, and so do the engine's own reads. A check right after a revoke can read the grant from a replica that has not caught up, and the engine caches that answer for up to `cacheTTL`, also after the replica has the revoke. The engine's admin calls read before they write too, such as the rows `import` lists to replace. Give the adapter `db.$primary`, or a `db` without replicas, unless all of that is acceptable, and keep the replicas for your own reads.
+
 ## Scope
 
 `scope` is a nullable column on both `iam_roles` and `iam_assignments`. NULL means global; any non-NULL, non-blank string is a scoped grant.
