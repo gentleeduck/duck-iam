@@ -250,6 +250,9 @@ If a broken row reaches the engine anyway, the engine refuses to build its table
 import type { AccessControl, IamAdapter, IamPrimitives, IamRequest } from '@gentleduck/iam'
 import { type DynamoDBDocument, paginateQuery } from '@aws-sdk/lib-dynamodb'
 
+/** `#` separates the parts of a sort key, so it is escaped inside one, and `%` first, so each key reads one way. */
+const keyPart = (text: string): string => text.replaceAll('%', '%25').replaceAll('#', '%23')
+
 export class DynamoAdapter<TAction extends string, TResource extends string, TRole extends string, TScope extends string>
   implements IamAdapter.IAdapter<TAction, TResource, TRole, TScope>
 {
@@ -294,6 +297,11 @@ export class DynamoAdapter<TAction extends string, TResource extends string, TRo
 
   // Roles: same pattern with pk = 'ROLE', and deleteRole also removes the grants and the `inherits` entries.
 
+  /** A grant's sort key: the role id, then the scope, or nothing for a global grant. */
+  private grantKey(roleId: string, scope?: string): string {
+    return `ROLE#${keyPart(roleId)}#${scope === undefined ? '' : keyPart(scope)}`
+  }
+
   async getSubjectRoles(subjectId: string): Promise<TRole[]> {
     const items = await this.items(`SUBJECT#${subjectId}`, 'ROLE#')
     return items.filter((i) => i.scope === undefined).map((i) => i.role as TRole)
@@ -308,17 +316,17 @@ export class DynamoAdapter<TAction extends string, TResource extends string, TRo
     // sk encodes both parts so a repeat put is a no-op: idempotent by construction.
     await this.doc.put({
       TableName: this.table,
-      Item: { pk: `SUBJECT#${subjectId}`, sk: `ROLE#${roleId}#${scope ?? ''}`, role: roleId, ...(scope && { scope }) },
+      Item: { pk: `SUBJECT#${subjectId}`, sk: this.grantKey(roleId, scope), role: roleId, ...(scope && { scope }) },
     })
   }
 
   async revokeRole(subjectId: string, roleId: TRole, scope?: TScope): Promise<void> {
     if (scope !== undefined) {
-      await this.doc.delete({ TableName: this.table, Key: { pk: `SUBJECT#${subjectId}`, sk: `ROLE#${roleId}#${scope}` } })
+      await this.doc.delete({ TableName: this.table, Key: { pk: `SUBJECT#${subjectId}`, sk: this.grantKey(roleId, scope) } })
       return
     }
     // No scope: remove every assignment of this role.
-    for (const item of await this.items(`SUBJECT#${subjectId}`, `ROLE#${roleId}#`)) {
+    for (const item of await this.items(`SUBJECT#${subjectId}`, `ROLE#${keyPart(roleId)}#`)) {
       await this.doc.delete({ TableName: this.table, Key: { pk: item.pk, sk: item.sk } })
     }
   }
@@ -353,6 +361,8 @@ export class DynamoAdapter<TAction extends string, TResource extends string, TRo
   }
 }
 ```
+
+A grant's sort key joins the role id and the scope with `#`, so the sketch escapes `#` inside each part. Unescaped, a grant of `ops` at scope `oncall#` and a global grant of role `ops#oncall` share one key, so either replaces the other, and revoking `ops` with no scope takes `ops#oncall` too.
 
 DynamoDB reads are eventually consistent unless the request sets `ConsistentRead: true`, so the sketch sets it on the query and on both `get` calls. Without it, a check right after a revoke or a suspension can read the old row and cache it, and an unscoped revoke made moments after the grant can miss the grant and leave it in place for good.
 
