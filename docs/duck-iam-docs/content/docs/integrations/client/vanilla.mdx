@@ -71,10 +71,14 @@ const access = await IamAccessClient.fromServer('/api/me/permissions', {
 })
 ```
 
+The route answers with the map itself as the body, not wrapped as `{ permissions }`, and with `Cache-Control: private, no-store`: it is one user's map at a URL every user fetches. The [generic helpers page](/duck-iam/integrations/server/generic#generate-a-permission-map) shows such a route.
+
 `fromServer` issues one `fetch`, parses the JSON body as a permission map, and returns a populated client. Its behaviour is precise:
 
 - `Content-Type: application/json` is set only when your `init.headers` do not carry one. A `Headers` instance or a list of pairs works too. The rest of `init` (method, signal, credentials) passes through untouched.
 - A non-2xx response throws the coded `IamError` `IAM_CLIENT_PERMISSIONS_FETCH_FAILED` (`meta: { status }`). The body is *not* read on failure, so a 500 returning HTML does not produce a JSON parse error on top of the real one.
+- A redirect is a failure too. `fromServer` fetches with `redirect: 'manual'` unless your `init` sets `redirect`, so a signed-out session sent to the sign-in page throws `IAM_CLIENT_PERMISSIONS_FETCH_FAILED` rather than read that page.
+- So does a body that is not JSON, or JSON that is not a permission map, an object whose every value is a boolean. A map wrapped as `{ permissions: { ... } }` is refused. Up to 6.0.0 the redirect was followed, and the sign-in page threw a bare `SyntaxError`, while a JSON body that was no map gave a client that denied everything without a word.
 - There is no retry, no timeout, and no caching. Pass an `AbortSignal` through `init` if you need either.
 
 <Callout tone="warning" title="Handle the rejection">
@@ -183,36 +187,48 @@ In a worker or extension background script there is no hydration to match, so `f
 ### Svelte
 
 ```ts
-// stores/access.ts
+// lib/access.ts
 import { writable } from 'svelte/store'
+import type { IamClient } from '@gentleduck/iam'
 import { IamAccessClient } from '@gentleduck/iam/client/vanilla'
 
-export const client = new IamAccessClient(initialPermissions)
+// A function, not a client at module scope, which a server shares across requests (see the callout above).
+// Call it in the root layout with the map this request was handed, and pass the result down with setContext.
+export function createAccess(initialPermissions: IamClient.PartialPermissionMap) {
+  const client = new IamAccessClient(initialPermissions)
+  const permissions = writable(client.permissions)
+  client.subscribe((perms) => permissions.set(perms))
 
-const permissions = writable(client.permissions)
-client.subscribe((perms) => permissions.set(perms))
-
-// Read `permissions` in a component so Svelte re-runs the check on update.
-export const can = (action: string, resource: string) => client.can(action, resource)
+  // Read `permissions` in a component so Svelte re-runs the check on update.
+  const can = (action: string, resource: string) => client.can(action, resource)
+  return { client, permissions, can }
+}
 ```
 
 ### Solid
 
 ```ts
 import { createSignal } from 'solid-js'
+import type { IamClient } from '@gentleduck/iam'
 import { IamAccessClient } from '@gentleduck/iam/client/vanilla'
 
-const client = new IamAccessClient(initialPermissions)
-const [permissions, setPermissions] = createSignal(client.permissions)
+// Per request on a server, as for Svelte: call it in the root component and hand the result down through a context.
+export function createAccess(initialPermissions: IamClient.PartialPermissionMap) {
+  const client = new IamAccessClient(initialPermissions)
+  const [permissions, setPermissions] = createSignal(client.permissions)
 
-client.subscribe(setPermissions)
+  client.subscribe(setPermissions)
 
-// Depend on the signal so the memo re-runs when the map is replaced.
-export const can = (action: string, resource: string) => () => {
-  permissions()
-  return client.can(action, resource)
+  // Depend on the signal so the memo re-runs when the map is replaced.
+  const can = (action: string, resource: string) => () => {
+    permissions()
+    return client.can(action, resource)
+  }
+  return { client, can }
 }
 ```
+
+Up to 6.0.0 both samples built the client at module scope, which on a server answers every request with the first user's map.
 
 ### Web Components
 
@@ -261,6 +277,18 @@ customElements.define('access-gate', AccessGate)
 ```
 
 Three things keep the gate closed when it should be. The style hides it until `customElements.define` runs, so the button does not show while the module loads, or at all if the module fails. `!important` keeps an app style that sets `display` on the element from beating `[hidden]`. And `observedAttributes` with `attributeChangedCallback` checks again when a framework reuses the element and changes its `action` or `resource`; a gate that read them once in `connectedCallback` kept the old answer. A missing attribute denies. This only hides the button: the server still checks the request it sends.
+
+The gate only hides its content. Whatever sits inside `<access-gate>` is in the HTML every visitor gets, so put only controls there, such as the button above. Leave out on the server anything a user may not read, or fetch it from a route that checks. A `<template>` does not help: its content is in the HTML as well.
+
+Inside a shadow root the page's style does not reach the gate, so the button shows while the module loads, for good if it fails, and whenever a component style sets `display`. Put the style in every shadow root that holds a gate, for example as an adopted stylesheet:
+
+```ts
+const gateStyle = new CSSStyleSheet()
+gateStyle.replaceSync('access-gate:not(:defined), access-gate[hidden] { display: none !important; }')
+
+// In each component whose shadow root holds an <access-gate>.
+shadowRoot.adoptedStyleSheets = [...shadowRoot.adoptedStyleSheets, gateStyle]
+```
 
 ## API reference
 
