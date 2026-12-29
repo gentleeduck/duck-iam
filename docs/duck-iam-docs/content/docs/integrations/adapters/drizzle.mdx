@@ -231,7 +231,7 @@ All three define the same four tables with the same names and the same column na
 | Payload columns | `jsonb` | `json` | `text` |
 | Id / name columns | `text` | `varchar(191)`; ids and scopes in `utf8mb4_0900_bin`, MySQL 8.0.17+ | `text` |
 | `description` | `text` | `varchar(1024)` | `text` |
-| Timestamps | `timestamptz`, `defaultNow()` | `datetime(3)` defaulting to `CURRENT_TIMESTAMP(3)` | `integer` epoch-ms, defaulting to `unixepoch() * 1000` |
+| Timestamps | `timestamptz`, `defaultNow()` | `datetime(3)` defaulting to `UTC_TIMESTAMP(3)`, MySQL 8.0.13+ | `integer` epoch-ms, defaulting to `unixepoch() * 1000` |
 | `algorithm` | `pgEnum` named `iam_combine_algorithm`, exported as `combineAlgorithm` | `mysqlEnum` | `text` plus `ch_iam_policies_algorithm_valid` CHECK |
 | Unique with NULL scope | `.nullsNotDistinct()` on the real constraint | functional unique index on `coalesce(scope, '')` | two partial unique indexes, one for scoped and one for unscoped grants |
 | `inherits` default | `'[]'::jsonb` | a drizzle `sql` expression default: the only form MySQL accepts for a JSON column, 8.0.13+ | `'[]'` TEXT |
@@ -510,6 +510,7 @@ The tables are regular Drizzle tables, so `drizzle-kit generate` against your ba
 | Version | Change | What to do |
 | --- | --- | --- |
 | 6.0.1 | MySQL: the eight id and scope columns move to `utf8mb4_0900_bin` | Look for ids that collide first, then regenerate and add three lines to the migration: see [Upgrading MySQL to exact ids](#upgrading-mysql-to-exact-ids). |
+| 6.0.1 | MySQL: `created_at` and `updated_at` default to `UTC_TIMESTAMP(3)`. `CURRENT_TIMESTAMP(3)` wrote the session's local time, while drizzle writes and reads UTC | Regenerate: the migration sets the new default on the tables you have. Rows written before keep the time they got. |
 | 6.0.1 | MySQL: `uq_iam_assignments_subject_role_scope` is declared so that `drizzle-kit generate` writes a first migration MySQL takes | Nothing. The index is the same, and a migration generated over a 6.0.0 snapshot leaves it alone. |
 | 5.10.0 | SQLite's one unique index over `coalesce(scope, '')` becomes two partial ones | Regenerate. |
 | 5.8.1 | Postgres drops the unique indexes on policy and role `name`; MySQL and SQLite gain the CHECKs that a scope is not blank; MySQL gains the `inherits` default and `idx_iam_assignments_subject_scope` | Regenerate. An existing Postgres database keeps `uq_iam_policies_name` and `uq_iam_roles_name_scope` until you drop them. |
