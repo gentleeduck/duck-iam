@@ -1,5 +1,5 @@
 import { ANY_CHAR, type Chars, type CharsOf } from './regex.chars'
-import { type Branches, modifiersOf, type Part } from './regex.parse'
+import { type Branches, canBeEmpty, modifiersOf, type Part, partsOf } from './regex.parse'
 
 /** States a pattern may be written out into. A counted repeat that needs more is taken as one without an end. */
 const MAX_STATES = 256
@@ -12,6 +12,14 @@ export const GROUP_STEPS = 1
 
 /** What a round costs it that it has to keep count of. Measured in V8. */
 export const ROUND_STEPS = 8
+
+/**
+ * What JavaScriptCore takes for each step, in V8's, of a pattern that repeats a group a round of which can read nothing,
+ * as `(?:a?){6}` and `(?:a?a?){3}` do. Bun 1.4 took 1.2 seconds over `(?:a?){6}[a-z]+[a-z]$` on a value of 2,048
+ * characters, where Node took 0.15, and over the same pattern spelled out, `a?a?a?a?a?a?[a-z]+[a-z]$`, 0.1. That holds
+ * for every step of the pattern, not only for those in the group.
+ */
+export const EMPTY_ROUND_STEPS = 8
 
 /** The most ranges of characters that V8 tests a class for in the code it compiles. */
 const INLINE_RANGES = 16
@@ -133,6 +141,17 @@ export function countWaysAhead(pattern: Branches, charsOf: CharsOf): number {
   }
 
   return waysIn(pattern)
+}
+
+/**
+ * What each step of `pattern` costs on the slowest runtime, in the steps {@link countSteps} counts:
+ * {@link EMPTY_ROUND_STEPS} when it repeats a group, at any depth, a round of which can read nothing, else 1.
+ * NOTE: a part that can never read, such as `(?:\b)+`, is refused on its own before the count.
+ */
+export function stepWeight(pattern: Branches): number {
+  const emptyRound = (part: Part): boolean =>
+    part.kind === 'group' && part.max > 1 && part.branches.some((branch) => branch.every(canBeEmpty))
+  return partsOf(pattern).some(emptyRound) ? EMPTY_ROUND_STEPS : 1
 }
 
 /** What each round of a repeat costs on top of what it reads. `a+`, `a*` and `a?` need no count. */

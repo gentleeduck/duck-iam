@@ -97,6 +97,16 @@ const SLOW: Record<string, readonly string[]> = {
     `^x[^]*?${OPTIONAL.slice(0, 68)}xyzXYZ_-`,
     `^(?=[^]*?${OPTIONAL.slice(0, 68)}xyzXYZ_-)`,
   ],
+  // SECURITY: Bun 1.4 took 1.0 to 1.2 seconds a check over each of these, where Node took 0.15 to 0.22. JavaScriptCore
+  // takes about 8 times V8's time for every step of a pattern that repeats a group a round of which can read nothing.
+  'a repeated group a round of which can read nothing, on Bun': [
+    raw`(?:a?){6}[a-z]+[a-z]$`,
+    raw`(?:a?a?){3}[a-z]+[a-z]$`,
+    raw`(?:(a)?){6}[a-z]+\w$`,
+    raw`(?<n>a)?(?:(a)?){5}[a-z]+[a-z]$`,
+    raw`(?:a?){4}[a-z]+[a-z]$`,
+    raw`(?:a?){1,6}[a-z]+[a-z]$`,
+  ],
   'a start after every line break': [raw`(?m:^)[^]*,[^]*,P`, raw`(?m:^)[^]*,[^]*P`],
   // V8 then takes every part before the `^` to read 255 characters. Each of these took 0.35 to 0.54 seconds to compile
   // on Node 22, 24 and 25.
@@ -160,6 +170,13 @@ const FINE: Record<string, readonly string[]> = {
     raw`^.*[Aa][Dd][Mm][Ii][Nn].*$`,
     raw`^[a-zA-Z0-9._%+-]+@example\.com$`,
   ],
+  // The same reads as the patterns Bun is slow over, with no group around them, run at V8's speed there.
+  'rounds spelled out, or rounds that must read': [
+    raw`a?a?a?a?a?a?[a-z]+[a-z]$`,
+    raw`(?:aa?){3}[a-z]+[a-z]$`,
+    raw`^(?:\d{1,3}\.){3}\d{1,3}$`,
+    raw`^(?:[a-z]?\d){2}$`,
+  ],
   'a start in a group': [raw`(^admin|^editor)-\w+$`, raw`(^.*-prod)$`, raw`(?:^|,)admin(?:,|$)`, raw`\b^admin`],
   'a start in a lookbehind': [raw`(?<=^|,)admin`, raw`x(?<=^x)y`, raw`(?<=^a\w*)b`],
   'an end that cannot fail': [raw`.*\.(js|css)(\?.*)?`, raw`.*-prod(-.*)?`, raw`(.*)/(.*)`],
@@ -196,6 +213,11 @@ describe('a pattern that can take too many steps is refused', () => {
     [
       `${OPTIONAL.slice(0, 72)}xyzXYZ_-`,
       'too many ways to read 8 characters in a row (e.g. 30 optional letters) - slow to compile',
+    ],
+    [
+      raw`(?:a?){6}[a-z]+[a-z]$`,
+      'a repeated group a round of which can read nothing (e.g. `(?:a?){6}`), with many ways to split a value - slow ' +
+        'on Bun; write `a{0,6}`, or spell the rounds out as `a?a?a?a?a?a?`',
     ],
     [
       raw`a?^b`,

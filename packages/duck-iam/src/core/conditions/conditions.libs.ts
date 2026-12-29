@@ -6,7 +6,7 @@ import { hasEmptySegment, resolveHeld } from '../resolve/resolve'
 import { type AccessControl, type IamPrimitives, type IamRequest, iamIsAttributeValue, iamIsScalar } from '../types'
 import { type CharsOf, charReader } from './regex/regex.chars'
 import { type Branches, type Part, parseRegex, partsOf } from './regex/regex.parse'
-import { countSteps, countWaysAhead, LOOKAHEAD_STEPS } from './regex/regex.steps'
+import { countSteps, countWaysAhead, LOOKAHEAD_STEPS, stepWeight } from './regex/regex.steps'
 
 /**
  * Max `matches` pattern length.
@@ -185,7 +185,8 @@ export const MAX_BOUNDED_QUANTIFIER = 1_000
 
 /**
  * Most steps a pattern may take on a value of {@link MAX_REGEX_INPUT_LENGTH} characters, as {@link countSteps} bounds
- * them. The slowest patterns this lets through took up to 0.6 seconds on Node 22 to 26.
+ * them. The slowest patterns this lets through took up to 0.6 seconds on Node 22 to 26. A pattern that repeats a group a
+ * round of which can read nothing counts each step 8 times (`EMPTY_ROUND_STEPS`), as Bun takes that much longer over it.
  */
 export const MAX_REGEX_STEPS = 500_000_000
 
@@ -292,7 +293,8 @@ function findRiskyPart(parts: readonly Part[]): string | null {
   if (parts.some((part) => part.kind === 'backref' && (part.min !== 1 || part.max !== 1))) return 'backref-quantifier'
 
   // SECURITY: such a loop means the same written once. Bun 1.4 runs every step of a pattern that holds one about six
-  // times slower than Node does, which the step count does not weigh: a pattern it let through took 1.1 seconds there.
+  // times slower than Node does: a pattern the step count let through took 1.1 seconds there. A loop that may read is
+  // weighed in the count instead; see `stepWeight`.
   if (parts.some((part) => part.max > 1 && !canRead(part))) return NO_READ_LOOP
 
   // NOTE: only a repeated group in the body is refused; `^(?!.*admin)` is linear and a common deny guard.
@@ -373,6 +375,9 @@ const TOO_MANY_STEPS =
   'too many ways to split a value between its parts (e.g. `.*foo.*$` or `(\\d+)(\\d+)x`) - backtracking risk'
 const SLOW_TO_COMPILE = 'too many ways to read 8 characters in a row (e.g. 30 optional letters) - slow to compile'
 const NO_READ_LOOP = 'a repeated part that reads no character (e.g. `(?:\\b)+`) - write it once; slow on Bun'
+const EMPTY_ROUND =
+  'a repeated group a round of which can read nothing (e.g. `(?:a?){6}`), with many ways to split a value - slow on ' +
+  'Bun; write `a{0,6}`, or spell the rounds out as `a?a?a?a?a?a?`'
 const LATE_START =
   '`^` after a part that can read a character (e.g. `a?^b`) - slow to compile; it matches only where that part reads ' +
   'nothing, so `a?^b` means `^b`: leave the part out, or write `^a?b` if it was meant to read'
@@ -382,6 +387,9 @@ function findTooManySteps(branches: Branches, charsOf: CharsOf): string | null {
   const steps = countSteps(branches, charsOf, MAX_REGEX_INPUT_LENGTH)
   // SECURITY: asked this way round because a pattern without a useful limit counts `Infinity` or `NaN`.
   if (!(steps <= MAX_REGEX_STEPS)) return TOO_MANY_STEPS
+  // SECURITY: Bun takes each step of such a pattern about 8 times as long as V8, so `(?:a?){6}[a-z]+[a-z]$`, which the
+  // count let through, took 1.2 seconds a check there on a value of 2,048 characters.
+  if (!(steps * stepWeight(branches) <= MAX_REGEX_STEPS)) return EMPTY_ROUND
   // Only now, since this writes the pattern out once more, without the limits of the count.
   const compiling = LOOKAHEAD_STEPS * countWaysAhead(branches, charsOf)
   if (steps + compiling <= MAX_REGEX_STEPS) return null

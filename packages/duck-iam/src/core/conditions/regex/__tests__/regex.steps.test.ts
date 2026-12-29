@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { mulberry32 } from '../../../../test/mulberry32'
 import { charReader } from '../regex.chars'
 import { type Part, parseRegex } from '../regex.parse'
-import { countSteps, GROUP_STEPS, ROUND_STEPS } from '../regex.steps'
+import { countSteps, EMPTY_ROUND_STEPS, GROUP_STEPS, ROUND_STEPS, stepWeight } from '../regex.steps'
 
 // The step count is a promise about every value, so it is held against a matcher that really takes the steps. That one
 // follows the language specification and has to agree with `RegExp`, so a mistake in it cannot hide one in the count.
@@ -352,4 +352,35 @@ describe('countSteps', () => {
     // Control: and not only with small ones.
     expect(closest).toBeLessThan(1.1)
   }, 60_000)
+})
+
+// SECURITY: JavaScriptCore takes about 8 times V8's time for each step of a pattern that repeats a group a round of
+// which can read nothing, and V8's time for the same pattern spelled out. So Bun took 1.2 seconds a check over
+// `(?:a?){6}[a-z]+[a-z]$`, which the count let through, on a value of 2,048 characters.
+describe('stepWeight', () => {
+  const weight = (pattern: string): number => stepWeight(parseRegex(pattern))
+
+  it.each([
+    String.raw`(?:a?){6}`,
+    String.raw`(?:a?a?){3}`,
+    String.raw`(?:(a)?){6}`,
+    String.raw`(?:a?){1,6}`,
+    String.raw`(?:a*b?){2}`,
+    String.raw`(?:\b|a){3}`,
+    String.raw`x(?=(?:a?){2})`,
+    String.raw`((?:a?){2})?`,
+  ])('weighs every step of %s as JavaScriptCore takes it', (pattern) => {
+    expect(weight(pattern)).toBe(EMPTY_ROUND_STEPS)
+  })
+
+  it.each([
+    String.raw`a?a?a?a?a?a?`,
+    String.raw`(?:aa?){3}`,
+    String.raw`(?:a?)?`,
+    String.raw`(?:a?b)+`,
+    String.raw`a{0,6}`,
+    String.raw`(a|b){2}`,
+  ])('CONTROL: %s has no round that can read nothing, and weighs 1', (pattern) => {
+    expect(weight(pattern)).toBe(1)
+  })
 })
