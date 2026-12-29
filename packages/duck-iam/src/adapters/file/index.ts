@@ -1,4 +1,5 @@
 import * as nodePath from 'node:path'
+import { type IamKnownOptions, type IamOptionsProblem, iamReadOptions } from '../../core/config/read-options'
 import { throwIamError } from '../../core/errors'
 import { toError, toErrorMessage } from '../../core/errors/normalize'
 import type { AccessControl, IamAdapter, IamPrimitives, IamRequest } from '../../core/types'
@@ -419,8 +420,14 @@ export class IamFileAdapter<
   /** Whether this adapter has read the file, or used what another read; without a stamp, its first call reads it. */
   private _hasRead = false
 
-  /** Creates the adapter; synchronously validates `init.path` for absoluteness, `..`, and `rootDir` containment. */
-  constructor(init: IamFile.IInit<TFS>) {
+  /**
+   * Creates the adapter; synchronously validates `init.path` for absoluteness, `..`, and `rootDir` containment.
+   * SECURITY: each option is read by name, a getter of a class included, and one the adapter does not know is refused
+   * (`IAM_ENGINE_INVALID_CONFIG`, with `nearest`): up to 6.0.0 a misspelt `rootdir` was ignored, and the store had no
+   * containment root.
+   */
+  constructor(options: IamFile.IInit<TFS>) {
+    const init = iamReadOptions<IamFile.IInit<TFS>>(options, FILE_OPTIONS, refuseFileOptions)
     // Reject raw `..`; path.resolve would silently collapse it.
     if (init.path.split(/[\\/]+/).includes('..')) {
       throwIamError('IAM_FILE_PATH_INVALID', { reason: 'dotdot-segment', path: init.path })
@@ -1244,6 +1251,26 @@ function withScope<TRole extends string, TScope extends string>(
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
+}
+
+/** Every option of {@link IamFile.IInit}, which the constructor reads by name. */
+const FILE_OPTIONS: IamKnownOptions<IamFile.IInit> = { fs: true, onPolicyError: true, path: true, rootDir: true }
+
+/** Throws for options `iamReadOptions` refuses: no object, or an option the adapter does not know. */
+function refuseFileOptions(problem: IamOptionsProblem): never {
+  if (problem.reason === 'not-an-object') {
+    return throwIamError('IAM_ENGINE_INVALID_CONFIG', {
+      constraint: 'an object of IamFileAdapter options',
+      field: 'init',
+      got: problem.got,
+    })
+  }
+  return throwIamError('IAM_ENGINE_INVALID_CONFIG', {
+    constraint: 'an option of IamFileAdapter',
+    field: problem.key,
+    got: 'unknown option',
+    ...(problem.nearest !== undefined && { nearest: problem.nearest }),
+  })
 }
 
 /** Factory around {@link IamFileAdapter}, for callers who prefer functions to `new`. */

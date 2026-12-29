@@ -111,3 +111,48 @@ describe('IamFileAdapter and a row nested past MAX_STORABLE_DEPTH', () => {
     expect(await adapter.listPolicies()).toHaveLength(1)
   })
 })
+
+// An option the adapter does not read was ignored, so a misspelt `rootdir` left the store with no containment root.
+describe('IamFileAdapter options', () => {
+  it.each([
+    ['rootdir', 'rootDir'],
+    ['onPolicyErr', 'onPolicyError'],
+    ['paht', 'path'],
+  ])('refuses the unknown option %s, naming the one it is nearest', (key, nearest) => {
+    const init = { [key]: '/', fs: makeFs(), path: '/store.json', rootDir: '/' } as unknown as IamFile.IInit
+    expect(() => new IamFileAdapter(init)).toThrow(
+      expect.objectContaining({
+        code: 'IAM_ENGINE_INVALID_CONFIG',
+        meta: expect.objectContaining({ field: key, got: 'unknown option', nearest }),
+      }),
+    )
+  })
+
+  it.each([
+    ['null', null],
+    ['an array', []],
+  ])('refuses options that are %s', (_label, init) => {
+    expect(() => new IamFileAdapter(init as unknown as IamFile.IInit)).toThrow(
+      expect.objectContaining({ code: 'IAM_ENGINE_INVALID_CONFIG', meta: expect.objectContaining({ field: 'init' }) }),
+    )
+  })
+
+  it('reads options a class defines, so its rootDir is checked', () => {
+    const fs = makeFs()
+    class Options {
+      readonly fs = fs
+      get path(): string {
+        return '/srv/iam/store.json'
+      }
+      get rootDir(): string {
+        return '/srv/other'
+      }
+    }
+    expect(() => new IamFileAdapter(new Options() as unknown as IamFile.IInit)).toThrow(
+      expect.objectContaining({
+        code: 'IAM_FILE_PATH_INVALID',
+        meta: expect.objectContaining({ reason: 'escapes-rootdir' }),
+      }),
+    )
+  })
+})

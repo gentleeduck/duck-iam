@@ -1,3 +1,4 @@
+import { type IamKnownOptions, type IamOptionsProblem, iamReadOptions } from '../../core/config/read-options'
 import { fail, hasIamErrorCode, throwIamError, throwIamValidationFailed } from '../../core/errors'
 import { toError, toErrorMessage } from '../../core/errors/normalize'
 import type { AccessControl, IamAdapter, IamPrimitives, IamRequest } from '../../core/types'
@@ -73,6 +74,31 @@ export namespace IamRedis {
      */
     migrateLegacyAssignments?: boolean
   }
+}
+
+/** Every option of {@link IamRedis.IConfig}, which the constructor reads by name. */
+const REDIS_OPTIONS: IamKnownOptions<IamRedis.IConfig> = {
+  client: true,
+  keyPrefix: true,
+  migrateLegacyAssignments: true,
+  onPolicyError: true,
+}
+
+/** Throws for a config `iamReadOptions` refuses: no object, or an option the adapter does not know. */
+function refuseRedisOptions(problem: IamOptionsProblem): never {
+  if (problem.reason === 'not-an-object') {
+    return throwIamError('IAM_ENGINE_INVALID_CONFIG', {
+      constraint: 'an object of IamRedisAdapter options',
+      field: 'config',
+      got: problem.got,
+    })
+  }
+  return throwIamError('IAM_ENGINE_INVALID_CONFIG', {
+    constraint: 'an option of IamRedisAdapter',
+    field: problem.key,
+    got: 'unknown option',
+    ...(problem.nearest !== undefined && { nearest: problem.nearest }),
+  })
 }
 
 /** The issue of a valid policy or role row kept under a hash field that is not its id. */
@@ -170,7 +196,13 @@ export class IamRedisAdapter<
   /** No grant here has a window: a member holds a role and a scope only, and `assignRole` refuses the rest. */
   readonly storesGrantWindows: boolean = false
 
-  constructor(config: IamRedis.IConfig<TClient>) {
+  /**
+   * SECURITY: each option is read by name, a getter of a class included, and one the adapter does not know is refused
+   * (`IAM_ENGINE_INVALID_CONFIG`, with `nearest`): up to 6.0.0 a tenant adapter given `prefix` for `keyPrefix` read and
+   * wrote the root's keys.
+   */
+  constructor(options: IamRedis.IConfig<TClient>) {
+    const config = iamReadOptions<IamRedis.IConfig<TClient>>(options, REDIS_OPTIONS, refuseRedisOptions)
     this._client = config.client
     this._prefix = config.keyPrefix ?? ''
     this._reportPolicyError = iamRowErrorReporter('redis', config.onPolicyError)

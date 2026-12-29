@@ -1,3 +1,4 @@
+import { type IamKnownOptions, type IamOptionsProblem, iamReadOptions } from '../../core/config/read-options'
 import { fail, throwIamError } from '../../core/errors'
 import type { AccessControl, IamAdapter, IamPrimitives, IamRequest } from '../../core/types'
 import { parsePolicyRow, parseRoleRow, validatePolicy, validateRole } from '../../core/validate'
@@ -302,6 +303,39 @@ export namespace IamHttp {
   }
 }
 
+/** Every option of {@link IamHttp.IConfig}, which the constructor reads by name. */
+const HTTP_OPTIONS: IamKnownOptions<IamHttp.IConfig> = {
+  allowedHosts: true,
+  allowPrivateHosts: true,
+  backoffMs: true,
+  baseUrl: true,
+  circuitBreakerCooldownMs: true,
+  circuitBreakerThreshold: true,
+  fetch: true,
+  headers: true,
+  onPolicyError: true,
+  retries: true,
+  storesGrantWindows: true,
+  timeoutMs: true,
+}
+
+/** Throws for a config `iamReadOptions` refuses: no object, or an option the adapter does not know. */
+function refuseHttpOptions(problem: IamOptionsProblem): never {
+  if (problem.reason === 'not-an-object') {
+    return throwIamError('IAM_ENGINE_INVALID_CONFIG', {
+      constraint: 'an object of IamHttpAdapter options',
+      field: 'config',
+      got: problem.got,
+    })
+  }
+  return throwIamError('IAM_ENGINE_INVALID_CONFIG', {
+    constraint: 'an option of IamHttpAdapter',
+    field: problem.key,
+    got: 'unknown option',
+    ...(problem.nearest !== undefined && { nearest: problem.nearest }),
+  })
+}
+
 /** One-time latch for the omitted-`allowedHosts` warning; module-level so repeated constructions do not spam. */
 const _ALLOWED_HOSTS_WARNED = { fired: false }
 
@@ -550,8 +584,14 @@ export class IamHttpAdapter<
   /** See {@link IamHttp.IConfig.storesGrantWindows}: the server's store may keep windows unless told otherwise. */
   readonly storesGrantWindows: boolean
 
-  /** Creates a new HTTP adapter; throws on an invalid `baseUrl` or tuning option. */
-  constructor(config: IamHttp.IConfig) {
+  /**
+   * Creates a new HTTP adapter; throws on an invalid `baseUrl` or tuning option.
+   * SECURITY: each option is read by name, a getter of a class included, and one the adapter does not know is refused
+   * (`IAM_ENGINE_INVALID_CONFIG`, with `nearest`): up to 6.0.0 a misspelt `allowedHost` was ignored, and any host was
+   * allowed.
+   */
+  constructor(options: IamHttp.IConfig) {
+    const config = iamReadOptions<IamHttp.IConfig>(options, HTTP_OPTIONS, refuseHttpOptions)
     const windows: unknown = config.storesGrantWindows
     if (windows !== undefined && typeof windows !== 'boolean') {
       throwIamError('IAM_HTTP_OPTION_INVALID', {

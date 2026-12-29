@@ -100,3 +100,45 @@ describe('an empty scope is refused rather than stored as a global assignment', 
     expect(await adapter.getSubjectScopedRoles('user-1')).toEqual([{ role: 'editor', scope: 'org-1' }])
   })
 })
+
+// An option the adapter does not read was ignored, so a tenant adapter given `prefix` read and wrote the root's keys.
+describe('IamRedisAdapter options', () => {
+  it.each([
+    ['prefix', 'keyPrefix'],
+    ['migrateLegacy', 'migrateLegacyAssignments'],
+    ['onPolicyErrors', 'onPolicyError'],
+  ])('refuses the unknown option %s, naming the one it is nearest', (key, nearest) => {
+    const config = { [key]: 'tenant-a:', client: fakeRedis() } as unknown as IamRedis.IConfig
+    expect(() => new IamRedisAdapter(config)).toThrow(
+      expect.objectContaining({
+        code: 'IAM_ENGINE_INVALID_CONFIG',
+        meta: expect.objectContaining({ field: key, got: 'unknown option', nearest }),
+      }),
+    )
+  })
+
+  it.each([
+    ['null', null],
+    ['an array', []],
+  ])('refuses a config that is %s', (_label, config) => {
+    expect(() => new IamRedisAdapter(config as unknown as IamRedis.IConfig)).toThrow(
+      expect.objectContaining({
+        code: 'IAM_ENGINE_INVALID_CONFIG',
+        meta: expect.objectContaining({ field: 'config' }),
+      }),
+    )
+  })
+
+  it('reads a keyPrefix a class defines, so a tenant keeps to its own keys', async () => {
+    const client = fakeRedis()
+    class Config {
+      readonly client = client
+      get keyPrefix(): string {
+        return 'tenant-a:'
+      }
+    }
+    const tenant = new IamRedisAdapter(new Config() as unknown as IamRedis.IConfig)
+    await tenant.setSubjectAttributes('u', { suspended: true })
+    expect(await client.get('tenant-a:attrs:u')).toBe('{"suspended":true}')
+  })
+})
