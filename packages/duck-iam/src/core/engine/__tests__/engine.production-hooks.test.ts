@@ -386,10 +386,9 @@ describe('setInvalidator attaches after construction', () => {
 // hook writes there must stay with the check it ran for: a role it adds would otherwise be held on every later check,
 // and one it drops would stay dropped.
 describe('a hook that writes to the request changes that check alone', () => {
-  const people = () =>
-    new IamMemoryAdapter<string, string, string, string>({
+  const people = () => {
+    const adapter = new IamMemoryAdapter<string, string, string, string>({
       assignments: { u1: ['viewer'] },
-      attributes: { u1: { org: { teams: ['support'] }, plan: 'free' } as unknown as IamPrimitives.Attributes },
       policies: [
         definePolicy<string, string>('paid')
           .name('Paid features')
@@ -416,6 +415,12 @@ describe('a hook that writes to the request changes that check alone', () => {
         { id: 'admin', name: 'Admin', permissions: [{ action: 'delete', resource: 'post' }] },
       ],
     })
+    // The seed refuses a nested bag, as setSubjectAttributes does, so the store answers one here. A one-level copy
+    // that shares `org`, as the memory adapter's own read gives.
+    const bag = { org: { teams: ['support'] }, plan: 'free' } as unknown as IamPrimitives.Attributes
+    adapter.getSubjectAttributes = async (id) => (id === 'u1' ? { ...bag } : {})
+    return adapter
+  }
   const engineWith = (hooks: IamEngineTypes.IHooks, mode: AccessControl.Mode = 'production') =>
     new IamEngine<string, string, string, string, AccessControl.Mode>({
       adapter: people(),
