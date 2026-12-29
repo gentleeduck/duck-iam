@@ -522,10 +522,10 @@ describe('a role id or attribute key that is no text', () => {
     ['When.role', () => when().role(null as never)],
     ['When.role', () => when().role(row.role)],
     ['When.roles', () => when().roles('admin', null as never)],
-    ['When.attr', () => when().attr(row.key as never, 'eq', true)],
-    ['When.attr', () => when().attr('' as never, 'eq', true)],
-    ['When.resourceAttr', () => when().resourceAttr(42 as never, 'eq', true)],
-    ['When.env', () => when().env(undefined as never, 'eq', true)],
+    ['When.attr', () => when().attr(row.key as never, 'eq', true as never)],
+    ['When.attr', () => when().attr('' as never, 'eq', true as never)],
+    ['When.resourceAttr', () => when().resourceAttr(42 as never, 'eq', true as never)],
+    ['When.env', () => when().env(undefined as never, 'eq', true as never)],
   ])('is refused by %s', (method, call) => {
     const err = thrown(call)
     expect(hasIamErrorCode(err, 'IAM_BUILDER_ARGUMENT_INVALID')).toBe(true)
