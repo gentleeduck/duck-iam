@@ -1007,7 +1007,7 @@ describe('a deny on an inherited role holds wherever its permissions reach', () 
       name: 'a two-role cycle, a deny on the assigned role where its permission comes back',
       roles: CONTRACTOR,
     },
-    ...(['auditor', 'clerk'] as const).map(
+    ...(['checker', 'clerk'] as const).map(
       (denied): IShape => ({
         // A three-role cycle through a role with no grants of its own.
         checks: [['approve', 'expense', 'org-a']],
@@ -1017,11 +1017,11 @@ describe('a deny on an inherited role holds wherever its permissions reach', () 
         roles: [
           {
             id: 'manager',
-            inherits: ['auditor'],
+            inherits: ['checker'],
             name: 'Manager',
             permissions: [{ action: 'approve', resource: 'expense' }],
           },
-          { id: 'auditor', inherits: ['clerk'], name: 'Auditor', permissions: [], scope: 'org-b' },
+          { id: 'checker', inherits: ['clerk'], name: 'Checker', permissions: [], scope: 'org-b' },
           { id: 'clerk', inherits: ['manager'], name: 'Clerk', permissions: [], scope: 'org-c' },
         ],
       }),
