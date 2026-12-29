@@ -79,7 +79,7 @@ const createAdmin = iamAdminRouter(engine, {
       : false,
 })
 // The router reads the body express.json() parsed.
-app.use('/api/access-admin', express.json(), createAdmin(() => express.Router() as unknown as ExpressRouterLike) as unknown as Router)
+app.use('/access-admin', express.json(), createAdmin(() => express.Router() as unknown as ExpressRouterLike) as unknown as Router)
 ```
 
 ## One guarded request
@@ -355,8 +355,9 @@ import rateLimit from 'express-rate-limit'
 
 const adminLimiter = rateLimit({ windowMs: 60_000, max: 30 })
 
+// Outside the /api prefix the access middleware guards, which would check each admin request first.
 app.use(
-  '/api/access-admin',
+  '/access-admin',
   adminLimiter,
   // The router reads req.body as parsed, so a JSON body parser goes in front of it.
   express.json(),
@@ -379,6 +380,8 @@ app.use(
 `authorize` asks the engine rather than reading a role off the session, so a suspension or a ban on the admin applies, and a suspended admin cannot lift her own suspension. Asked with no scope, it passes only a grant held outside every org. That matters, since the router reads and writes the whole store, every tenant's roles and policies included: admit platform admins only, and give an org admin page routes of its own with the scope fixed to the org.
 
 The router reads `req.body` as the app parsed it, so `express.json()` goes in front of it. Without a body parser every write answers 400.
+
+Mount the router outside the prefix `iamAccessMiddleware` guards. Under `app.use('/api', iamAccessMiddleware(engine))` the gate runs first on every admin request, as the type `access-admin` with the id `policies` or `subjects`, so an admin whose role allows `manage` on `access-admin` alone gets 403 on every read and write.
 
 | Endpoint | Engine call | Audit `action` / `target` | `targetId` |
 | --- | --- | --- | --- |
