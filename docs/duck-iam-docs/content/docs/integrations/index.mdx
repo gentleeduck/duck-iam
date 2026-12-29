@@ -92,6 +92,7 @@ A production deployment that uses one of each. Every symbol below is a real expo
 ```ts
 import { and, eq, isNull, or } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
+import express, { Router } from 'express'
 import { IamEngine } from '@gentleduck/iam/core'
 import { IamDrizzleAdapter } from '@gentleduck/iam/adapters/drizzle'
 import { iamAssignments, iamPolicies, iamRoles, iamSubjectAttrs } from '@gentleduck/iam/adapters/drizzle/pg'
@@ -128,11 +129,25 @@ const engine = new IamEngine({
 await engine.preload() // warm the policy and role caches before first request
 
 // 4. request edge (in TypeScript both mounts need a cast, see the Express page)
+// The engine says who is an admin, asked with no scope, so a suspension or a ban applies and an org admin is refused.
+// An impersonated session belongs to the target, so refuse it: support acting as an admin is not an admin.
+const adminIdOf = async (req) =>
+  req.user && !req.user.actingAs && (await engine.can(req.user.id, 'manage', { type: 'access-admin', attributes: {} }))
+    ? req.user.id
+    : undefined
+const requireAdmin = async (req, res, next) => ((await adminIdOf(req)) ? next() : res.status(403).json({ error: 'Forbidden' }))
+
 app.delete('/posts/:id', iamGuard(engine, 'delete', 'post'), handler)
-app.use('/admin/iam', iamAdminRouter(engine, { authorize: (req) => req.user?.role === 'admin' })(Router))
+// The router reads the body express.json() parsed, and `{ id }` names the caller in the audit event.
+const authorize = async (req) => {
+  const id = await adminIdOf(req)
+  return id ? { id } : false
+}
+app.use('/admin/iam', express.json(), iamAdminRouter(engine, { authorize })(Router))
 
 app.get('/healthz', async (_, res) => res.json(await engine.healthCheck()))
-app.get('/metrics', (_, res) => res.json(metrics.snapshot()))
+// The snapshot shows the deny ratio and the failOpen count, which tells an attacker when policies are broken.
+app.get('/metrics', requireAdmin, (_, res) => res.json(metrics.snapshot()))
 ```
 
 <Callout tone="warning" title="The invalidator needs a secret">
