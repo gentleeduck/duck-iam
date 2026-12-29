@@ -73,13 +73,17 @@ describe('validateRoles on input it does not trust', () => {
     }
   })
 
+  // A scope that is no text is a role the engine cannot read, so it is named as one.
   it('names a scope that no text can be made of, instead of throwing over its own message', () => {
     const scope = JSON.parse('{ "toString": 1 }')
     const row = { id: 'r1', permissions: [{ action: 'read', resource: 'post', scope }], scope }
     const { issues } = validateRoles([row] as unknown as readonly AccessControl.IRole[], { scopes: ['org-1'] })
-    expect(issues.map(({ code, path }) => `${code} ${path}`)).toEqual([
-      'UNREACHABLE_TARGET permissions[0]',
-      'UNREACHABLE_TARGET scope',
+    expect(issues).toEqual([
+      expect.objectContaining({
+        code: 'INVALID_TYPE',
+        message: 'Role at index 0: `scope` is not a string',
+        roleId: 'r1',
+      }),
     ])
   })
 

@@ -21,12 +21,18 @@ export function inheritsProblem({ inherits }: AccessControl.IRole): string | und
   return inherits == null ? undefined : textListProblem('inherits', inherits)
 }
 
-/** What stops a stored role from being read, if anything. Worded to follow the name of the role. */
+/**
+ * What stops a stored role from being read, if anything. Worded to follow the name of the role.
+ * SECURITY: a role or permission scope that is no text, such as a number, split the two engines. The compiled table
+ * read it as a scope and in hierarchical mode allowed below it, while the interpreter denied. Left out or `null`, a
+ * scope is none.
+ */
 export function roleProblem(role: AccessControl.IRole): string | undefined {
   if (role === null || typeof role !== 'object') return ' is not an object'
   // SECURITY: without one it would be held by whoever has `undefined` among their roles.
   if (typeof role.id !== 'string') return ': `id` is not a string'
   if (!Array.isArray(role.permissions)) return ': `permissions` is not an array'
+  if (!isScopeOrNone(role.scope)) return ': `scope` is not a string'
   const inherits = inheritsProblem(role)
   if (inherits !== undefined) return `: ${inherits}`
   for (let i = 0; i < role.permissions.length; i++) {
@@ -34,8 +40,14 @@ export function roleProblem(role: AccessControl.IRole): string | undefined {
     if (perm === null || typeof perm !== 'object') return `: permission at index ${i} is not an object`
     if (typeof perm.action !== 'string') return `: permission at index ${i}: \`action\` is not a string`
     if (typeof perm.resource !== 'string') return `: permission at index ${i}: \`resource\` is not a string`
+    if (!isScopeOrNone(perm.scope)) return `: permission at index ${i}: \`scope\` is not a string`
   }
   return undefined
+}
+
+/** Whether `scope` is text, or none: left out or `null`. */
+function isScopeOrNone(scope: unknown): boolean {
+  return scope == null || typeof scope === 'string'
 }
 
 /** Refuses the stored role `name`. It is reported under the policy the interpreter turns roles into. */
