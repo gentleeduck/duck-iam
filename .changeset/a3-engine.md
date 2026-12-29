@@ -110,3 +110,11 @@ race against `adapterTimeoutMs` took an answer whose `then` was not there yet as
 adopted the `then` that appeared, which never settled, so the check hung and the timeout could no longer reject. Such
 an answer is now refused, and the check denied. No app needs to change; a custom adapter must answer a promise or a
 value, not a value that turns into a promise.
+
+**A grant boundary that names no moment no longer buys a full `cacheTTL`.** This is a security weakness that 6.0.0
+has. When `getSubjectGrantBoundary` answered `NaN`, `-Infinity`, an ISO string or anything else that is no number,
+the engine read it as no boundary and cached the subject for the full `cacheTTL`, so a grant that ended kept granting
+and a ban that started stayed off. Such an answer is now read as a failed one: the engine warns and does not cache the
+subject. A `Date` still names its moment, and `Infinity` still means never. The warning quotes the subject id and the
+error's message, so a line break in either can no longer forge a log line. A custom adapter must answer a number, a
+`Date` or `null`.

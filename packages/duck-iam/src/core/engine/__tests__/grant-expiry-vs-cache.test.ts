@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { IamMemoryAdapter } from '../../../adapters/memory'
 import type { AccessControl, IamAdapter } from '../../types'
 import { IamEngine } from '../engine'
 
@@ -175,23 +176,23 @@ describe('a store that reports its boundary badly', () => {
     }
   }
 
-  it.each([
-    ['NaN', Number.NaN],
-    ['Infinity', Number.POSITIVE_INFINITY],
-    ['-Infinity', Number.NEGATIVE_INFINITY],
-  ])('%s is ignored rather than shortening or extending the entry', async (_label, hint) => {
-    const adapter = new HintedAdapter([{ role: 'reader' }], async () => hint)
-    const engine = new IamEngine({ adapter })
+  // `NaN` and `-Infinity` name no moment, so they are read as a failed answer; see the end of this file.
+  it.each([['Infinity', Number.POSITIVE_INFINITY]])(
+    '%s is ignored rather than shortening or extending the entry',
+    async (_label, hint) => {
+      const adapter = new HintedAdapter([{ role: 'reader' }], async () => hint)
+      const engine = new IamEngine({ adapter })
 
-    expect(await engine.can('u1', 'read', DB)).toBe(true)
-    const afterFirst = adapter.reads
-    vi.setSystemTime(T0 + 59_000)
-    expect(await engine.can('u1', 'read', DB)).toBe(true)
-    expect(adapter.reads, 'a nonsense hint must not change the entry lifetime').toBe(afterFirst)
-    vi.setSystemTime(T0 + 61_000)
-    expect(await engine.can('u1', 'read', DB)).toBe(true)
-    expect(adapter.reads, 'and the TTL must still expire the entry').toBeGreaterThan(afterFirst)
-  })
+      expect(await engine.can('u1', 'read', DB)).toBe(true)
+      const afterFirst = adapter.reads
+      vi.setSystemTime(T0 + 59_000)
+      expect(await engine.can('u1', 'read', DB)).toBe(true)
+      expect(adapter.reads, 'a nonsense hint must not change the entry lifetime').toBe(afterFirst)
+      vi.setSystemTime(T0 + 61_000)
+      expect(await engine.can('u1', 'read', DB)).toBe(true)
+      expect(adapter.reads, 'and the TTL must still expire the entry').toBeGreaterThan(afterFirst)
+    },
+  )
 
   // `0` is not nonsense: it is the epoch, a bound long past.
   it.each([
@@ -251,6 +252,67 @@ describe('a store that reports its boundary badly', () => {
       const message = warn.mock.calls.map((c) => c.join(' ')).join('\n')
       expect(message).toContain('getSubjectGrantBoundary')
       expect(message).toContain('boundary query blew up')
+    } finally {
+      warn.mockRestore()
+    }
+  })
+})
+
+// A boundary that names no moment, as NaN, an ISO string or -Infinity, was read as none, so the subject was cached for
+// the full `cacheTTL`, and an ended grant kept granting. It is read as a failed answer now: warned of, and not cached.
+describe('a grant boundary that names no moment', () => {
+  const build = (answer: unknown) => {
+    const adapter = new IamMemoryAdapter({
+      assignments: { 'u\n1': ['viewer'], u1: ['viewer'] },
+      roles: [{ id: 'viewer', name: 'Viewer', permissions: [{ action: 'read', resource: 'post' }] }],
+    })
+    const reads = vi.spyOn(adapter, 'getSubjectRoles')
+    Object.assign(adapter, { getSubjectGrantBoundary: async () => answer })
+    return { engine: new IamEngine<string, string, string, string>({ adapter, cacheTTL: 60 }), reads }
+  }
+  const post = { attributes: {}, type: 'post' }
+
+  it.each([
+    ['NaN', Number.NaN],
+    ['an ISO string', '2026-12-31T00:00:00Z'],
+    ['-Infinity', Number.NEGATIVE_INFINITY],
+    ['undefined', undefined],
+    ['an object', {}],
+  ])('%s is warned of, and the subject is not cached', async (_name, answer) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const { engine, reads } = build(answer)
+      expect(await engine.can('u1', 'read', post)).toBe(true)
+      expect(await engine.can('u1', 'read', post)).toBe(true)
+      expect(reads).toHaveBeenCalledTimes(2)
+      expect(warn.mock.calls.some((call) => String(call[0]).includes('getSubjectGrantBoundary'))).toBe(true)
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it.each([
+    ['Infinity', Number.POSITIVE_INFINITY],
+    ['a Date ahead', new Date(Date.now() + 3_600_000)],
+    ['null', null],
+  ])('%s still caches the subject', async (_name, answer) => {
+    const { engine, reads } = build(answer)
+    await engine.can('u1', 'read', post)
+    await engine.can('u1', 'read', post)
+    expect(reads).toHaveBeenCalledTimes(1)
+  })
+
+  // The id is quoted, as the engine's other warnings quote one, so a line break in it cannot forge a log line.
+  it('quotes the subject id in the warning', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const { engine } = build(Number.NaN)
+      await engine.can('u\n1', 'read', post)
+      const line = warn.mock.calls
+        .map((call) => String(call[0]))
+        .find((text) => text.includes('getSubjectGrantBoundary'))
+      expect(line).toContain('"u\\n1"')
+      expect(line).not.toContain('\n')
     } finally {
       warn.mockRestore()
     }

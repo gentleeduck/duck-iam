@@ -1079,15 +1079,11 @@ export async function resolveSubject<
         boundaryFn
           ? deps
               .withTimeout((opts) => boundaryFn.call(deps.adapter, subjectId, opts), 'getSubjectGrantBoundary')
-              .catch((err: unknown) => {
-                // Advisory: the failure decides nothing, but the answer must not outlive a bound nobody can name.
-                console.warn(
-                  `[@gentleduck/iam:engine] getSubjectGrantBoundary failed for "${subjectId}"; ` +
-                    `not caching this subject: ${toErrorMessage(err)}`,
-                )
-                // SECURITY: not `null`, which is "no boundary" and buys a full TTL. One long past is never cached.
-                return 0
-              })
+              .then(
+                (answer: unknown) => grantBoundaryOf(answer, subjectId),
+                (err: unknown) =>
+                  unboundedBy(subjectId, `failed (${JSON.stringify(toErrorMessage(err).slice(0, 200))})`),
+              )
           : Promise.resolve(null),
       ])
       const byId = rolesById(allRoles)
@@ -1115,7 +1111,7 @@ export async function resolveSubject<
       const scopedRoles = grants && (closedScopedRows(deps, allRoles, byId, grants) ?? grants)
       const rolesLapse = expiryOf(allRoles)
       const nextChange = Math.min(grantBoundary ?? Number.POSITIVE_INFINITY, rolesLapse)
-      // A boundary that is no moment, such as `NaN`, is ignored; the role list still lapses when it does.
+      // Each is a moment or `Infinity` by now; the role list still lapses when it does.
       notAfter = Number.isFinite(nextChange) ? nextChange : rolesLapse
       lapsesBy = lapseOf(allRoles)
       const subject: IamRequest.ISubject = { id: subjectId, roles, scopedRoles, attributes }
@@ -1125,6 +1121,38 @@ export async function resolveSubject<
     },
     (subject, startedAt) => deps.subjectCache.setLoaded(subjectId, subject, notAfter, lapsesBy, startedAt),
   )
+}
+
+/**
+ * The moment `getSubjectGrantBoundary` answered, epoch ms, or `null` for none. A `Date` names its own.
+ * SECURITY: an answer that names no moment, as `NaN`, an ISO string or `-Infinity`, was read as none, so the subject was
+ * cached for the full `cacheTTL`, and an ended grant kept granting or a started ban stayed off. It is read as a failed
+ * answer: `Infinity` alone means never.
+ */
+function grantBoundaryOf(answer: unknown, subjectId: string): number | null {
+  if (answer === null) return null
+  const at = typeof answer === 'number' ? answer : answer instanceof Date ? answer.getTime() : Number.NaN
+  return at > Number.NEGATIVE_INFINITY ? at : unboundedBy(subjectId, `answered ${answerKind(answer)}, no moment`)
+}
+
+/** What a boundary answer is, for the warning: its type, or the number it holds, never text of the adapter's. */
+function answerKind(answer: unknown): string {
+  return typeof answer === 'number' || answer === undefined ? String(answer) : typeof answer
+}
+
+/**
+ * Warns that the boundary of `subjectId` could not be read, and answers one long past, so the subject is not cached.
+ * Advisory: the failure decides nothing, but the answer must not outlive a bound nobody can name.
+ * SECURITY: not `null`, which is "no boundary" and buys a full TTL. The id and an error's message are quoted and cut,
+ * so a line break in either cannot forge a log line.
+ */
+function unboundedBy(subjectId: string, why: string): number {
+  try {
+    console.warn(
+      `[@gentleduck/iam:engine] getSubjectGrantBoundary ${why} for ${quoted(subjectId)}; not caching this subject`,
+    )
+  } catch {}
+  return 0
 }
 
 /**
