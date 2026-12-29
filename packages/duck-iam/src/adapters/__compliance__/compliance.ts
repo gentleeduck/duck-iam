@@ -337,6 +337,22 @@ export function runAdapterCompliance(
         await expect(a.revokeRole('user-1', 'editor', '')).rejects.toThrow('IAM_SCOPE_INVALID')
       })
 
+      // SECURITY: a grant matches its scope as text, so one stored at `'*'` answers only a request whose own scope is
+      // `"*"`, while the call reported success. A lookup takes `'*'`, so a row written before the guard can be revoked.
+      it('a "*" scope is refused on a grant, and nothing is stored', async () => {
+        const a = await seeded(factory)
+        const refusal = await a.assignRole('user-1', 'editor', '*').then(
+          () => null,
+          (err: unknown) => err,
+        )
+        expect(refusal).toBeInstanceOf(IamError)
+        expect(metaOf(refusal as IamError<'IAM_SCOPE_INVALID'>, 'IAM_SCOPE_INVALID')).toMatchObject({
+          reason: 'wildcard-on-grant',
+        })
+        expect(await a.getSubjectRoles('user-1')).toEqual([])
+        if (supports.getSubjectScopedRoles) expect(await requireScoped(a)('user-1')).toEqual([])
+      })
+
       // The third method that writes a scope. It used to take the two values the other two refuse, and answer
       // `true` — a grant the operator believes moved, stored under a scope no request can name.
       it('updateAssignmentScope refuses the scopes assignRole refuses, and writes nothing', async () => {
