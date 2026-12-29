@@ -340,13 +340,14 @@ Three steps, in order:
 
 1. `iamPathIsAmbiguous(raw)` - if the raw path contains a segment that *is* a dot-segment, contains a literal backslash, decodes into a dot-segment, or decodes into another separator, escape or NUL, return `IAM_UNKNOWN_RESOURCE` immediately. A malformed percent-escape counts as ambiguous too.
 2. `iamNormalizePathname(raw)` - decode once, collapse slash runs, resolve dot segments, preserve a trailing slash.
-3. If any surviving segment still contains a `%` (double-encoding residue), return `IAM_UNKNOWN_RESOURCE`. Otherwise `{ type: parts[0] ?? 'root', id: parts[1] }`.
+3. If any surviving segment still contains a `%` (double-encoding residue), return `IAM_UNKNOWN_RESOURCE`. Otherwise `{ type: parts[0] ?? 'root', id: parts[1] }`. No path at all, `undefined`, is `IAM_UNKNOWN_RESOURCE` too.
 
 | Input | `type` | `id` |
 | --- | --- | --- |
 | `/posts/42` | `posts` | `42` |
 | `/posts` | `posts` | `undefined` |
-| `/` or `undefined` | `root` | `undefined` |
+| `/` | `root` | `undefined` |
+| `undefined` | `unknown` | `undefined` |
 | `/posts/../admin/secret` | `unknown` | `undefined` |
 | `/posts/%2e%2e/admin` | `unknown` | `undefined` |
 | `/posts/%252e%252e/admin` | `unknown` | `undefined` |
@@ -357,7 +358,7 @@ Three steps, in order:
 
 `id` is the **second** path segment, not the last: `/orgs/o1/members/m2` derives `{ type: 'orgs', id: 'o1' }`.
 
-Pass it the path below the point where your gate is mounted, as Express's `req.path` is. Under a prefix, the whole path is checked as the prefix: `/api/admin/1` is the type `api`. Where the framework tells you which route matched, read the type and the id from that route instead, as the [Fastify hook](#gate-a-request) above does: a raw URL can end its path where the router does not.
+Up to 6.0.0 `undefined` was read as `/`, the type `root`, so a request with no path passed as the home page. Pass it the path below the point where your gate is mounted, as Express's `req.path` is, and refuse the empty path below a mount point yourself, as the wrappers do: `root` is the home page's type alone. Under a prefix, the whole path is checked as the prefix: `/api/admin/1` is the type `api`. Where the framework tells you which route matched, read the type and the id from that route instead, as the [Fastify hook](#gate-a-request) above does: a raw URL can end its path where the router does not.
 
 Step 1 refuses rather than resolves, and that is the whole design. A traversal has no safe resolution at this layer because the routers disagree with each other - Express served `/admin` for `/admin/../public` while a resolving helper had authorized `public`, and Nest read `admin` from a raw path that Hono and Next served as `/public`. Authorized as one resource, served as another.
 
