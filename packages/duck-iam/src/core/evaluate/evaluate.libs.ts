@@ -13,6 +13,8 @@ import {
   isOperator,
   leafHasForeignKey,
   MAX_CONDITION_DEPTH,
+  MAX_REGEX_INPUT_LENGTH,
+  MAX_REGEX_STEPS,
   OPERAND_TYPES,
   operandHasType,
   VALUELESS_OPERATORS,
@@ -23,6 +25,7 @@ import { IAM_RBAC_POLICY_ID, refuseRole, roleProblem } from '../rbac/rbac.libs'
 import { matchesAction, matchesResource } from '../resolve'
 import { isPlain, readField } from '../resolve/resolve'
 import type { AccessControl, IamRequest } from '../types'
+import { rulesPatternSteps } from '../validate/validate.libs'
 import type { Evaluate } from './evaluate.types'
 /**
  * `first-applicable` order: the operator's own policies, then the synthetic RBAC policy, as
@@ -734,6 +737,81 @@ export function ranksByPriority(algorithm: AccessControl.CombiningAlgorithm): bo
 /** Whether `value` is an `IRule.effect` the evaluators can act on; an unvalidated row may carry anything. */
 export function isRuleEffect(value: unknown): value is AccessControl.Effect {
   return value === 'allow' || value === 'deny'
+}
+
+/** The steps of each rule list's literal `matches` patterns, judged once while its length holds. */
+const patternStepsCache = new WeakMap<object, { readonly length: number; readonly steps: number }>()
+
+/** The steps the literal `matches` patterns of `policy` take together on one value; see `rulesPatternSteps`. */
+function patternStepsOf(policy: AccessControl.IPolicy): number {
+  const rules: unknown = policy.rules
+  if (!Array.isArray(rules)) return 0
+  const held = patternStepsCache.get(rules)
+  if (held !== undefined && held.length === rules.length) return held.steps
+  const steps = rulesPatternSteps(rules)
+  patternStepsCache.set(rules, { length: rules.length, steps })
+  return steps
+}
+
+/**
+ * The steps the patterns of the policies the check under way has read take together; `undefined` outside a check of
+ * many policies, as for one policy evaluated alone.
+ * NOTE: evaluation is synchronous, so a check sets this and puts back the one it found; see {@link openPatternBudget}.
+ */
+let checkPatternSteps: number | undefined
+
+/** Starts the pattern budget of one check over many policies; returns the one it replaces, for {@link closePatternBudget}. */
+export function openPatternBudget(): number | undefined {
+  const outer = checkPatternSteps
+  checkPatternSteps = 0
+  return outer
+}
+
+/** Ends the pattern budget {@link openPatternBudget} started, putting back the one it replaced. */
+export function closePatternBudget(outer: number | undefined): void {
+  checkPatternSteps = outer
+}
+
+/**
+ * Charges an applicable policy's literal `matches` patterns to the check under way, and throws when they would take it
+ * past {@link MAX_REGEX_STEPS}, the most one pattern may take.
+ * SECURITY: each pattern is held under that limit alone, so ten near copies of `foo.*bar.*baz`, in one policy or
+ * spread over many, cost a second of CPU on every check. A save refuses a policy past it, and a stored one is still
+ * read, so here such a policy is Indeterminate before any of its patterns runs: the deny it holds, or the default
+ * effect. The policy built from the roles is left out, as the table reads each grant on its own, and each role is
+ * held to the limit when it is saved.
+ * @throws `IAM_POLICY_COMPILE_FAILED`, naming the policy.
+ */
+export function chargePatternSteps(policy: AccessControl.IPolicy): void {
+  const refused = patternStepsRefusal(policy)
+  if (refused === undefined) return
+  throwIamError('IAM_POLICY_COMPILE_FAILED', {
+    policyId: typeof policy.id === 'string' ? policy.id : '<unnamed>',
+    detail: refused,
+  })
+}
+
+/** {@link chargePatternSteps}, answering why it refuses `policy` instead of throwing; it charges the check when not. */
+export function patternStepsRefusal(policy: AccessControl.IPolicy): string | undefined {
+  const steps = patternStepsOf(policy)
+  if (steps === 0 || isRbacPolicyToOrderLast(policy.id, policy.rules)) return undefined
+  const spent = checkPatternSteps ?? 0
+  if (spent + steps > MAX_REGEX_STEPS) {
+    const together =
+      spent === 0 ? 'its "matches" patterns take' : 'with the policies this check read before it, they take'
+    return `${together} more than ${MAX_REGEX_STEPS} steps together on a ${MAX_REGEX_INPUT_LENGTH}-character value, the most one check may spend on them`
+  }
+  if (checkPatternSteps !== undefined) checkPatternSteps = spent + steps
+  return undefined
+}
+
+/**
+ * Whether the fast path hands `policy` to the interpreter for its patterns: when {@link chargePatternSteps} may throw
+ * for it, or a check over many policies is under way, whose budget the interpreter charges.
+ */
+export function patternsNeedInterpreter(policy: AccessControl.IPolicy): boolean {
+  const steps = patternStepsOf(policy)
+  return steps > 0 && (checkPatternSteps !== undefined || steps > MAX_REGEX_STEPS)
 }
 
 /**

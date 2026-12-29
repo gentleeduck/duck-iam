@@ -1,12 +1,14 @@
 import { describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
+import { iamAssertSavablePolicy } from '../../../shared/rows'
+import { PolicyBuilder } from '../../builder'
 import { MAX_CONDITION_DEPTH } from '../../conditions/conditions.libs'
 import { IamEngine } from '../../engine/engine'
 import { IamError, metaOf } from '../../errors'
 import { evaluatePolicy } from '../../evaluate/evaluate'
 import { rolesToPolicy } from '../../rbac/rbac'
 import type { AccessControl } from '../../types'
-import { validatePolicy, validateRole } from '../validate'
+import { parsePolicyRow, parseRoleRow, validatePolicy, validateRole } from '../validate'
 import { POLICY_LIMITS } from '../validate.libs'
 
 // Boundary validators return `{ valid: false, issues }`; a throw would reach `admin.import` as a bare `TypeError`.
@@ -252,5 +254,70 @@ describe('validatePolicy() screens at most POLICY_LIMITS.matchesPerPolicy patter
       ],
     }
     expect(validateRole(role).issues.map((issue) => issue.code)).toContain('LIMIT_EXCEEDED')
+  })
+})
+
+// The limits on the patterns of one policy are new in this release. A stored row past one was read by 6.0.0, so it
+// is still read, and a save still refuses it.
+describe('a stored row past the pattern limits of one policy', () => {
+  const leafOf = (value: string) => ({ field: 'environment.userAgent', operator: 'matches' as const, value })
+  const policyOf = (values: readonly string[]): AccessControl.IPolicy => ({
+    algorithm: 'deny-overrides',
+    id: 'p',
+    name: 'p',
+    rules: [
+      {
+        actions: ['read'],
+        conditions: { any: values.map(leafOf) },
+        effect: 'deny',
+        id: 'r',
+        priority: 1,
+        resources: ['post'],
+      },
+    ],
+  })
+  const many = Array.from({ length: POLICY_LIMITS.matchesPerPolicy + 44 }, (_, i) => `^agent-${i}$`)
+
+  it.each([
+    ['too many patterns', many],
+    ['patterns that take too many steps together', ['foo.*bar.*baz', 'qux.*bar.*baz']],
+  ])('is read with %s', (_, values) => {
+    const row = policyOf(values)
+    expect(validatePolicy(row).valid).toBe(false)
+    expect(parsePolicyRow(row)).toBe(row)
+    expect(() => iamAssertSavablePolicy('memory', row)).toThrow('IAM_VALIDATION_FAILED')
+  })
+
+  it('is not read when a pattern past the count is one a save refused before', () => {
+    const values = [...many]
+    values[POLICY_LIMITS.matchesPerPolicy + 20] = '(a+)+$'
+    expect(parsePolicyRow(policyOf(values))).toBeNull()
+  })
+
+  it('is read for a role, and refused by build()', () => {
+    const role = {
+      id: 'r',
+      name: 'r',
+      permissions: [{ action: 'read', conditions: { any: many.map(leafOf) }, resource: 'post' }],
+    }
+    expect(parseRoleRow(role)).toBe(role)
+    const build = () =>
+      new PolicyBuilder('p')
+        .name('p')
+        .rule('r', (r) =>
+          r
+            .deny()
+            .on('read')
+            .of('post')
+            .when((w) => many.reduce((group, value) => group.matches('environment.userAgent', value), w)),
+        )
+        .build()
+    expect(build).toThrow('IAM_VALIDATION_FAILED')
+  })
+
+  it('says nothing about splitting it', () => {
+    for (const values of [many, ['foo.*bar.*baz', 'qux.*bar.*baz']]) {
+      for (const issue of validatePolicy(policyOf(values)).issues) expect(issue.message).not.toMatch(/split/)
+    }
   })
 })

@@ -5,9 +5,11 @@ import {
   combiners,
   isAlgorithm,
   isRuleEffect,
+  patternStepsRefusal,
   policyApplies,
   policyHasDenyRule,
   ranksByPriority,
+  ruleTargetsMatch,
   targetsProblem,
 } from '../evaluate/evaluate.libs'
 import { IAM_RBAC_POLICY_ID } from '../rbac/rbac'
@@ -189,6 +191,24 @@ export function tracePolicy(
       rules: [],
       result: defaultEffect,
       reason: `Policy "${policy.id}" targets do not match. Not applicable.`,
+    }
+  }
+
+  // SECURITY: charged where `evaluatePolicy` charges it, after both NotApplicable tests and before any pattern runs, so
+  // the two refuse the same policies. Refused, no rule is traced, since tracing runs the patterns.
+  if (policy.rules.some((rule) => ruleTargetsMatch(rule, req))) {
+    const refused = patternStepsRefusal(policy)
+    if (refused !== undefined) {
+      const hasDeny = policyHasDenyRule(policy)
+      return {
+        ...policyTraceHeader(policy),
+        targetMatch: true,
+        rules: [],
+        result: hasDeny ? 'deny' : defaultEffect,
+        reason: hasDeny
+          ? `Policy evaluation error: ${refused} - denied (indeterminate)`
+          : `Policy evaluation error: ${refused} - defaulted to ${defaultEffect} (indeterminate)`,
+      }
     }
   }
 

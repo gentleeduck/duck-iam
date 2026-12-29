@@ -6,8 +6,10 @@ import {
   assertPolicyAsTheEngine,
   assertPolicyCombine,
   assertReadableRequest,
+  closePatternBudget,
   firstApplicableOrder,
   isRbacPolicyToOrderLast,
+  openPatternBudget,
 } from '../evaluate/evaluate.libs'
 import type { AccessControl, IamRequest } from '../types'
 import { tracePolicy } from './explain.libs'
@@ -47,7 +49,14 @@ export function explainEvaluation(
 
   // As the engine and `iamEvaluate` read it: a request with no clock gets the current time.
   const evaluated = ensureEnvNow(request)
-  const policyTraces = policies.map((p) => tracePolicy(p, evaluated, defaultEffect, caches))
+  // The patterns of the policies one check reads share one budget, as in `evaluate`.
+  const outer = openPatternBudget()
+  let policyTraces: Explain.IPolicyTrace[]
+  try {
+    policyTraces = policies.map((p) => tracePolicy(p, evaluated, defaultEffect, caches))
+  } finally {
+    closePatternBudget(outer)
+  }
 
   let finalEffect: AccessControl.Effect = defaultEffect
   let finalReason = 'No policies configured'

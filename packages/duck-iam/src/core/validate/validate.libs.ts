@@ -13,7 +13,7 @@ import {
 } from '../conditions/conditions.libs'
 import { charReader } from '../conditions/regex/regex.chars'
 import { parseRegex } from '../conditions/regex/regex.parse'
-import { countSteps } from '../conditions/regex/regex.steps'
+import { countSteps, countWaysAhead, LOOKAHEAD_STEPS } from '../conditions/regex/regex.steps'
 import { toErrorText } from '../errors/normalize'
 import type { AccessControl } from '../types'
 
@@ -83,7 +83,8 @@ export const POLICY_LIMITS = {
   /**
    * Most literal `matches` patterns one policy or role may hold, as the engine's regex cache keeps 256.
    * PERF: the validator screens each pattern it meets, which takes up to a millisecond, on every save and on every
-   * read of an adapter that parses its rows. Past this many it screens no more.
+   * read of an adapter that parses its rows. Past this many it refuses the policy or role and screens no more, but for
+   * a stored row, which is still read and has every pattern screened.
    */
   matchesPerPolicy: 256,
 } as const
@@ -267,13 +268,21 @@ function namesRoot(path: string): boolean {
  * copies of `foo.*bar.*baz` cost a second of CPU on every check. The patterns of one policy share one budget of
  * {@link MAX_REGEX_STEPS}, the most one may take alone.
  * NOTE: the validators are synchronous, so a call sets this and restores the one it found; see {@link withPatternBudget}.
+ * Both limits are new in this release, so a stored row past one is still read, and the evaluator refuses such a
+ * policy alone; `stored` is set for a read.
  */
-let patternBudget: { count: number; steps: number; overCount: boolean; overSteps: boolean } | undefined
+let patternBudget:
+  | { count: number; steps: number; overCount: boolean; overSteps: boolean; readonly stored: boolean }
+  | undefined
 
-/** Runs `validate` with a fresh pattern budget; see {@link patternBudget}. */
-export function withPatternBudget<T>(validate: () => T): T {
+/**
+ * Runs `validate` with a fresh pattern budget; see {@link patternBudget}.
+ * @param stored - For a stored row: past {@link POLICY_LIMITS.matchesPerPolicy} patterns, the rest are still screened,
+ *   so a row with a pattern this release refused when it was saved is not read.
+ */
+export function withPatternBudget<T>(validate: () => T, stored = false): T {
   const outer = patternBudget
-  patternBudget = { count: 0, overCount: false, overSteps: false, steps: 0 }
+  patternBudget = { count: 0, overCount: false, overSteps: false, steps: 0, stored }
   try {
     return validate()
   } finally {
@@ -310,8 +319,7 @@ function verdictOf(pattern: string): IPatternVerdict {
   // SECURITY: compiled only when nothing else refused it, as some refused patterns take seconds to compile. A misread
   // modifier group is refused last, so a pattern refused for it alone passed everything else.
   const compiles = (result.safe || result.reason === MISREAD_MODIFIER_REASON) && isCompilableRegex(pattern)
-  const steps =
-    result.safe && compiles ? countSteps(parseRegex(pattern), charReader(pattern), MAX_REGEX_INPUT_LENGTH) : 0
+  const steps = result.safe && compiles ? stepsOf(pattern) : 0
   const verdict: IPatternVerdict = { compiles, reason: result.safe ? undefined : result.reason, steps }
   // A pattern past the length limit is refused before it is read, so keeping it would only hold its text.
   if (pattern.length > MAX_REGEX_LENGTH) return verdict
@@ -324,23 +332,73 @@ function verdictOf(pattern: string): IPatternVerdict {
 }
 
 /**
+ * The steps `pattern` takes on a value of {@link MAX_REGEX_INPUT_LENGTH} characters with what compiling it costs, as
+ * the screen adds them up for the limit on one pattern.
+ * WARN: the same total as `findTooManySteps` in the conditions; the two must not drift.
+ */
+function stepsOf(pattern: string): number {
+  const branches = parseRegex(pattern)
+  const charsOf = charReader(pattern)
+  return countSteps(branches, charsOf, MAX_REGEX_INPUT_LENGTH) + LOOKAHEAD_STEPS * countWaysAhead(branches, charsOf)
+}
+
+/** The keys of a condition group. */
+const GROUP_KEYS = ['all', 'any', 'none'] as const
+
+/**
+ * The steps the literal `matches` patterns of `rules` take together, as {@link screenPattern} adds them up. A pattern
+ * the screen refuses counts none, since the evaluator refuses it before it runs, and so does one read from the request.
+ * NOTE: it reads stored rows, so it walks a value of any shape without a throw, as deep as a condition may nest.
+ */
+export function rulesPatternSteps(rules: unknown): number {
+  if (!Array.isArray(rules)) return 0
+  let steps = 0
+  try {
+    for (const rule of rules) {
+      if (rule !== null && typeof rule === 'object') steps += conditionSteps(Reflect.get(rule, 'conditions'), 0)
+    }
+  } catch {
+    // A getter that throws: the evaluator meets it too, and refuses the policy for it.
+    return 0
+  }
+  return steps
+}
+
+function conditionSteps(item: unknown, depth: number): number {
+  if (item === null || typeof item !== 'object' || depth > MAX_CONDITION_DEPTH) return 0
+  const node = item as Record<string, unknown>
+  if (node.operator === 'matches') {
+    const value = node.value
+    return typeof value === 'string' && !value.startsWith('$') ? verdictOf(value).steps : 0
+  }
+  let steps = 0
+  for (const key of GROUP_KEYS) {
+    const list = node[key]
+    if (!Array.isArray(list)) continue
+    for (const child of list) steps += conditionSteps(child, depth + 1)
+  }
+  return steps
+}
+
+/**
  * Screens a literal `matches` pattern, against the budget of the policy or role it is in.
  * NOTE: a pattern refused only as a misread modifier group is read from a stored row, and so is one that does not
  * compile only if the evaluator refuses it as such. One that does not compile at all is `ERR_REGEX_INVALID`.
  */
 function screenPattern(pattern: string, path: string, issues: IamValidate.IIssue[]): void {
   const budget = patternBudget
-  if (budget !== undefined && ++budget.count > POLICY_LIMITS.matchesPerPolicy) {
-    if (budget.overCount) return
+  if (budget !== undefined && ++budget.count > POLICY_LIMITS.matchesPerPolicy && !budget.overCount) {
     budget.overCount = true
-    issues.push({
-      type: 'error',
-      code: 'LIMIT_EXCEEDED',
-      message: `Holds more than ${POLICY_LIMITS.matchesPerPolicy} "matches" patterns, which every check runs; split it`,
-      path,
-    })
-    return
+    issues.push(
+      readableWhenStored({
+        type: 'error',
+        code: 'LIMIT_EXCEEDED',
+        message: `Holds more than ${POLICY_LIMITS.matchesPerPolicy} "matches" patterns, the most one policy or role may hold`,
+        path,
+      }),
+    )
   }
+  if (budget?.overCount && !budget.stored) return
   const verdict = verdictOf(pattern)
   if (verdict.reason !== undefined && (verdict.compiles || verdict.reason !== MISREAD_MODIFIER_REASON)) {
     const issue: IamValidate.IIssue = {
@@ -366,14 +424,17 @@ function screenPattern(pattern: string, path: string, issues: IamValidate.IIssue
   budget.steps += verdict.steps
   if (budget.steps <= MAX_REGEX_STEPS || budget.overSteps) return
   budget.overSteps = true
-  issues.push({
-    type: 'error',
-    code: 'LIMIT_EXCEEDED',
-    message:
-      `Its "matches" patterns take more than ${MAX_REGEX_STEPS} steps together on a ${MAX_REGEX_INPUT_LENGTH}-character ` +
-      'value, the most one pattern may take, and one check runs them all; split it, or drop patterns that match alike',
-    path,
-  })
+  issues.push(
+    readableWhenStored({
+      type: 'error',
+      code: 'LIMIT_EXCEEDED',
+      message:
+        `Its "matches" patterns take more than ${MAX_REGEX_STEPS} steps together on a ${MAX_REGEX_INPUT_LENGTH}-character ` +
+        'value, the most one pattern may take, and one check may run them all; drop patterns that match alike, or ' +
+        'write simpler ones',
+      path,
+    }),
+  )
 }
 
 /** Keys `POLICY_JSON_SCHEMA` declares on a leaf condition. */

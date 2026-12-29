@@ -265,3 +265,38 @@ describe('the patterns of one policy share one step budget in validatePolicy()',
     expect(validatePolicy(policyOf(NEAR_THE_LIMIT)).valid).toBe(true)
   })
 })
+
+// The guard on one pattern adds what compiling it costs to the steps it takes; the budget of a policy adds the same.
+describe('the step budget of a policy counts what compiling its patterns costs', () => {
+  // Few steps to run, many ways for V8 to look ahead when it compiles: about 141 million in all.
+  const SLOW_TO_COMPILE = '(?:a|b|c|d|e){8}'
+  const policyOf = (count: number): AccessControl.IPolicy => ({
+    algorithm: 'deny-overrides',
+    id: 'p',
+    name: 'p',
+    rules: [
+      {
+        actions: ['read'],
+        conditions: {
+          any: Array.from({ length: count }, () => ({
+            field: 'environment.userAgent',
+            operator: 'matches' as const,
+            value: SLOW_TO_COMPILE,
+          })),
+        },
+        effect: 'deny',
+        id: 'r',
+        priority: 1,
+        resources: ['post'],
+      },
+    ],
+  })
+
+  it('takes three, and refuses four', () => {
+    expect(detectCatastrophicRegex(SLOW_TO_COMPILE)).toEqual({ safe: true })
+    expect(validatePolicy(policyOf(3)).valid).toBe(true)
+    expect(validatePolicy(policyOf(4)).issues).toEqual([
+      expect.objectContaining({ code: 'LIMIT_EXCEEDED', path: 'rules[0].conditions.any[3].value' }),
+    ])
+  })
+})

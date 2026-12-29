@@ -776,7 +776,7 @@ export function parsePolicyRow<
   TResource extends string = string,
   TRole extends string = string,
 >(raw: unknown): AccessControl.IPolicy<TAction, TResource, TRole> | null {
-  if (!validatePolicy(raw).issues.every(isReadableWhenStored)) return null
+  if (!withPatternBudget(() => checkPolicy(raw, undefined), true).issues.every(isReadableWhenStored)) return null
   return raw as AccessControl.IPolicy<TAction, TResource, TRole>
 }
 
@@ -787,6 +787,6 @@ export function parseRoleRow<
   TRole extends string = string,
   TScope extends string = string,
 >(raw: unknown): AccessControl.IRole<TAction, TResource, TRole, TScope> | null {
-  if (!validateRole(raw).issues.every(isReadableWhenStored)) return null
+  if (!withPatternBudget(() => checkRole(raw), true).issues.every(isReadableWhenStored)) return null
   return raw as AccessControl.IRole<TAction, TResource, TRole, TScope>
 }

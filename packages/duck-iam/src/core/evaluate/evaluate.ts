@@ -12,12 +12,16 @@ import { grantOriginOf } from '../rbac/rbac.libs'
 import { matchesAction, matchesResource } from '../resolve'
 import type { AccessControl, IamRequest } from '../types'
 import {
+  chargePatternSteps,
+  closePatternBudget,
   combiners,
   firstApplicableOrder,
   indexPolicy,
   isAlgorithm,
   isRbacPolicyToOrderLast,
   isRuleEffect,
+  openPatternBudget,
+  patternsNeedInterpreter,
   policyApplies,
   policyHasDenyRule,
   ranksByPriority,
@@ -102,6 +106,10 @@ export function evaluatePolicy(
       `Policy "${policy.id}" has no rule for this action/resource. Not applicable.`,
     )
   }
+
+  // SECURITY: before any pattern runs, and first after the NotApplicable tests, so `explain()` charges the policies
+  // `evaluate` charges, in the same order.
+  chargePatternSteps(policy)
 
   // SECURITY: targets it cannot read are Indeterminate, after the NotApplicable tests; see `targetsProblem`.
   refuseUnreadableTargets(policy)
@@ -218,6 +226,8 @@ function defaultDecision(
  * @param signals - Optional {@link IEvalSignals} out-parameter; `failOpen` is set on a default-effect allow.
  * @param caches - Optional per-Engine regex / path caches; falls back to the module-global ones.
  * @returns The merged {@link AccessControl.IDecision} across all policies.
+ * SECURITY: the literal `matches` patterns of the policies one check reads share one budget, as `chargePatternSteps`
+ * says; a policy that would go past it is Indeterminate.
  */
 export function evaluate(
   policies: AccessControl.IPolicy[],
@@ -227,6 +237,24 @@ export function evaluate(
   onPolicyError?: AccessControl.PolicyErrorHandler,
   signals?: IEvalSignals,
   caches?: { regex?: Map<string, RegExp>; path?: Map<string, string[] | null> },
+): AccessControl.IDecision {
+  const outer = openPatternBudget()
+  try {
+    return evaluateAll(policies, request, defaultEffect, combine, onPolicyError, signals, caches)
+  } finally {
+    closePatternBudget(outer)
+  }
+}
+
+/** {@link evaluate}, inside the pattern budget of one check. */
+function evaluateAll(
+  policies: AccessControl.IPolicy[],
+  request: IamRequest.IAccessRequest,
+  defaultEffect: AccessControl.Effect,
+  combine: AccessControl.PolicyCombine,
+  onPolicyError: AccessControl.PolicyErrorHandler | undefined,
+  signals: IEvalSignals | undefined,
+  caches: { regex?: Map<string, RegExp>; path?: Map<string, string[] | null> } | undefined,
 ): AccessControl.IDecision {
   const start = iamSteadyNow()
 
@@ -379,8 +407,9 @@ export function evaluatePolicyFast(
   const idx = indexPolicy(policy)
 
   // SECURITY: a policy with a throwable condition goes to the interpreter, since the early returns below can reach
-  // a verdict before the throwing rule runs and the two modes must agree. `mayThrow` is cached with the index.
-  if (idx.mayThrow) {
+  // a verdict before the throwing rule runs and the two modes must agree. `mayThrow` is cached with the index. So does
+  // one whose patterns the interpreter refuses or charges to a check; see `chargePatternSteps`.
+  if (idx.mayThrow || patternsNeedInterpreter(policy)) {
     const decision = evaluatePolicy(policy, request, defaultEffect, caches, onRuleError)
     if (voteSource) voteSource.fromDefault = decision.applicable !== false && decision.rule === undefined
     return decision.applicable === false ? null : decision.allowed
