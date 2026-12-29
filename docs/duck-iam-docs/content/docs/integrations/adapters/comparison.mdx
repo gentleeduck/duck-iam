@@ -4,7 +4,7 @@ description: Honest feature matrix across the six built-in adapters, a decision 
 section: Integrations
 ---
 
-All six built-in adapters pass the same compliance suite, so they agree on every decision your engine makes. What differs is durability, concurrency, which optional methods they implement, and how loudly they fail.
+All six built-in adapters pass the same compliance suite, so under `policyCombine: 'and'`, the default, and `'allow-overrides'` they agree on every decision your engine makes. Under `'first-applicable'`, which only development mode accepts, the first policy in the list decides, and the adapters list policies in different orders. The memory, file and Redis adapters and Drizzle on SQLite list them in the order they were saved. Postgres lists them in no set order and MySQL by id, through Drizzle and Prisma alike. See [import](/duck-iam/advanced/engine/admin#import). What differs is durability, concurrency, which optional methods they implement, and how loudly they fail.
 
 ## Feature matrix
 
