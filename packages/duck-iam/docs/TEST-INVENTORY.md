@@ -326,6 +326,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/validate/__tests__/role-grant-wildcards.test.ts` | 10 | a prefix grant the engine honours is not unreachable |
 | `core/validate/__tests__/validate-boundary-robustness.test.ts` | 29 | validatePolicy never throws on a malformed rule row |
 | `core/validate/__tests__/validate-control-chars.test.ts` | 28 | validatePolicy rejects control characters in action and resource names |
+| `core/validate/__tests__/validate-environment-ip.test.ts` | 47 | a condition on environment.ip written in another spelling |
 | `core/validate/__tests__/validate-every-item.test.ts` | 51 |  |
 | `core/validate/__tests__/validate-operand.test.ts` | 66 | condition operand presence |
 | `core/validate/__tests__/validate-role-permissions.test.ts` | 13 | validateRole: permission entry shape |
@@ -337,7 +338,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/validate/__tests__/validate-unreachable-target.test.ts` | 18 | validatePolicy() - unreachable targets |
 | `core/validate/__tests__/validate-value-length.test.ts` | 8 | validatePolicy condition value length cap |
 | `core/validate/__tests__/validate.test.ts` | 91 | validateRoles() |
-| **Subtotal** | **5795** | |
+| **Subtotal** | **5842** | |
 
 ---
 
@@ -403,41 +404,41 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 
 | File | Tests | Covers |
 |---|---|---|
-| `server/__tests__/adapter-failure-mode-parity.test.ts` | 29 | a throwing getUserId denies through the adapter, not the framework |
+| `server/__tests__/adapter-failure-mode-parity.test.ts` | 39 | a throwing getUserId denies through the adapter, not the framework |
 | `server/__tests__/admin-actor-parity.test.ts` | 36 | the actor an admin router authenticated |
 | `server/__tests__/admin-cross-adapter.test.ts` | 364 | a csrfCheck that is neither a function nor a boolean is refused at setup |
-| `server/__tests__/admin-request-validation-parity.test.ts` | 23 | the four admin routers refuse a write that a page on another site could send |
+| `server/__tests__/admin-request-validation-parity.test.ts` | 52 | the four admin routers refuse a write that a page on another site could send |
 | `server/__tests__/cross-adapter.test.ts` | 145 | the path-deriving integrations build the same tuple |
 | `server/__tests__/development-engine.test.ts` | 19 | the admin helpers with an engine in development mode |
 | `server/__tests__/e2e-http-servers.e2e.test.ts` | 173 | harness |
 | `server/__tests__/guard-resource-attributes.test.ts` | 17 | a guard and the row it has not loaded |
 | `server/__tests__/guard-resource-id.test.ts` | 34 | a guard and the instance it names |
 | `server/__tests__/guard-scope.test.ts` | 23 | a guard and the scope it runs under |
-| `server/__tests__/guard-wildcard-id.test.ts` | 93 | the Express guard reads the id a wildcard route matched |
+| `server/__tests__/guard-wildcard-id.test.ts` | 153 | the Express guard reads the id a wildcard route matched |
 | `server/__tests__/proceed-runs-outside-the-guard.test.ts` | 6 | an error from downstream is the framework’s, not the guard’s |
-| `server/__tests__/unknown-option-keys.test.ts` | 27 | every server integration refuses an option key it does not read |
+| `server/__tests__/unknown-option-keys.test.ts` | 84 | every server integration refuses an option key it does not read |
 | `server/express/__tests__/express-path-bypass.test.ts` | 33 | iamAccessMiddleware refuses a path it cannot map, even for a wildcard admin |
-| `server/express/__tests__/express.test.ts` | 277 | iamAccessMiddleware (express) |
+| `server/express/__tests__/express.test.ts` | 293 | iamAccessMiddleware (express) |
 | `server/generic/__tests__/admin-audit-target-id.test.ts` | 9 | admin audit targetId is read, not asserted |
-| `server/generic/__tests__/admin-authorize-actor-typing.test.ts` | 7 | an admin authorize may return the actor, in the type as well as at runtime |
+| `server/generic/__tests__/admin-authorize-actor-typing.test.ts` | 8 | an admin authorize may return the actor, in the type as well as at runtime |
 | `server/generic/__tests__/admin-body-status.test.ts` | 18 | IamError for a validation failure |
-| `server/generic/__tests__/admin-shared.test.ts` | 54 | iamDefaultCsrfCheck |
+| `server/generic/__tests__/admin-shared.test.ts` | 70 | iamDefaultCsrfCheck |
 | `server/generic/__tests__/extract-environment-ua-cap.test.ts` | 2 | iamExtractEnvironment user-agent cap |
-| `server/generic/__tests__/extract-environment-xff.test.ts` | 20 | iamExtractEnvironment XFF normalization under trustProxy |
-| `server/generic/__tests__/generic.test.ts` | 28 | generateIamPermissionMap() |
+| `server/generic/__tests__/extract-environment-xff.test.ts` | 62 | iamExtractEnvironment XFF normalization under trustProxy |
+| `server/generic/__tests__/generic.test.ts` | 37 | generateIamPermissionMap() |
 | `server/generic/__tests__/http-boundary-refusal.test.ts` | 145 | the unknown-action and unknown-resource sentinels are real refusals |
 | `server/generic/__tests__/iam-read-json-body.test.ts` | 3 | iamReadJsonBody |
-| `server/generic/__tests__/method-action-and-path.test.ts` | 27 | iamActionForMethod |
-| `server/hono/__tests__/hono.test.ts` | 87 | iamAccessMiddleware (hono) |
+| `server/generic/__tests__/method-action-and-path.test.ts` | 28 | iamActionForMethod |
+| `server/hono/__tests__/hono.test.ts` | 94 | iamAccessMiddleware (hono) |
 | `server/nest/__tests__/nest-authorize-meta-validation.test.ts` | 41 | a handler decorated with unreadable metadata is denied, not allowed |
 | `server/nest/__tests__/nest-guard-registration.test.ts` | 10 | the Nest guard body registered as it is still checks every route |
-| `server/nest/__tests__/nest-infer-resource-parity.test.ts` | 59 | no route template: agrees with iamDefaultResource |
-| `server/nest/__tests__/nest.test.ts` | 79 | @IamAuthorize decorator |
+| `server/nest/__tests__/nest-infer-resource-parity.test.ts` | 66 | no route template: agrees with iamDefaultResource |
+| `server/nest/__tests__/nest.test.ts` | 80 | @IamAuthorize decorator |
 | `server/next/__tests__/next-middleware-encoded-path.test.ts` | 6 | next middleware: a path with encoding residue |
 | `server/next/__tests__/next-middleware-environment.test.ts` | 8 | createIamNextMiddleware environment |
 | `server/next/__tests__/next-middleware-rule-matching.test.ts` | 55 | next middleware: a string rule pattern matches as a prefix |
 | `server/next/__tests__/next.test.ts` | 63 | withIamAccess |
-| **Subtotal** | **2020** | |
+| **Subtotal** | **2276** | |
 
 ---
 
@@ -499,12 +500,12 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Core / compiled engine | 13 | 286 |
 | Adapters | 61 | 3504 |
 | Clients | 12 | 172 |
-| Core | 208 | 5795 |
+| Core | 209 | 5842 |
 | Devtools | 16 | 329 |
 | Invalidators | 15 | 191 |
 | Observability | 3 | 24 |
-| Server | 34 | 2020 |
+| Server | 34 | 2276 |
 | Shared | 12 | 207 |
 | Package surface | 14 | 233 |
 | Other | 1 | 4 |
-| **Total** | **389** | **12765** |
+| **Total** | **390** | **13068** |
