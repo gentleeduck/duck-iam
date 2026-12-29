@@ -52,7 +52,8 @@ export interface IIamLoaderDeps<
    * Reports a role a subject holds that no stored role defines. The id stays an effective role, but its
    * `inherits` edges are gone, so a deny targeting a role it conferred stops applying with nothing to show it.
    */
-  reportUndefinedAssignedRole: (subjectId: string, roleId: string) => void
+  /** `given` when the subject is one a caller handed to `authorize()`. */
+  reportUndefinedAssignedRole: (subjectId: string, roleId: string, given?: boolean) => void
 
   /** Throws when a stored row cannot be read, and reports it, as building the compiled table does. */
   refuseBrokenRows: (policies: readonly AccessControl.IPolicy[], roles: readonly AccessControl.IRole[]) => void
@@ -775,12 +776,12 @@ export function reportUndefinedGiven(
   const byId = rolesById(allRoles)
   for (let i = 0; i < roles.length; i++) {
     const role = roles[i]
-    if (typeof role === 'string' && !byId.has(role)) deps.reportUndefinedAssignedRole(subjectId, role)
+    if (typeof role === 'string' && !byId.has(role)) deps.reportUndefinedAssignedRole(subjectId, role, true)
   }
   if (!Array.isArray(scoped)) return
   for (let i = 0; i < scoped.length; i++) {
     const role: unknown = scoped[i]?.role
-    if (typeof role === 'string' && !byId.has(role)) deps.reportUndefinedAssignedRole(subjectId, role)
+    if (typeof role === 'string' && !byId.has(role)) deps.reportUndefinedAssignedRole(subjectId, role, true)
   }
 }
 

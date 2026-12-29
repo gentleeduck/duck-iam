@@ -182,3 +182,9 @@ tested against the request scope instead, with the same answer.
 **A stored policy with a long rule name no longer slows every load on Bun.** The load-time report of targets no rule
 can match tried each separator of a rule's action or resource as the end of a prefix target, a new string each time,
 which on Bun costs the square of the name's length. It now tries only the lengths the policy's prefix targets have.
+
+**A subject holding many roles no stored role defines no longer warns for each on every check.** Past 1,024 such ids
+the engine forgot every one it had reported, so a subject handed to `authorize()` with more than that warned once per
+id on every call. Past the bound it now says once that it lists no more. The ids a caller hands to `authorize()` are
+counted apart from those of the subjects the engine loads, so a caller cannot use up the bound and silence a role a
+stored grant holds.

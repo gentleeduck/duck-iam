@@ -192,16 +192,25 @@ describe('a subject handed to authorize() that holds a role nothing defines is r
     expect(reported).toEqual([])
   })
 
-  // SECURITY: the ids come from the caller, so what was reported is forgotten past a bound, and a caller that passes
-  // a new id on every call cannot grow the engine's memory without end.
-  it('forgets what it reported past 1024 role ids, and reports again', async () => {
+  // SECURITY: the ids come from the caller, so what is remembered has a bound, and a caller that passes a new id on
+  // every call cannot grow the engine's memory without end. Past it one line says so, once, and what was reported
+  // stays reported: forgetting it all made a subject holding more ids than the bound warn for each on every check.
+  it('past 1024 role ids, says once that it lists no more, and does not report them again on every check', async () => {
     const { engine, reported } = build([CONTRACTOR, EDITOR], [])
-    const many = Array.from({ length: 1025 }, (_, i) => `r${i}`)
+    const many = Array.from({ length: 1030 }, (_, i) => `r${i}`)
     await engine.authorize(given(many))
     expect(reported).toHaveLength(1025)
-    await engine.authorize(given(['r1024']))
+    expect(reported[1024]).toContain('r1024|[@gentleduck/iam:engine] more than 1024 role ids')
+    await engine.authorize(given(many))
+    await engine.authorize(given(['r0', 'r2000']))
     expect(reported).toHaveLength(1025)
-    await engine.authorize(given(['r0']))
-    expect(reported).toHaveLength(1026)
+  })
+
+  it('a caller that fills the bound with ids of its own does not silence a role the store holds', async () => {
+    const { engine, reported } = build([CONTRACTOR, EDITOR], ['staff'])
+    await engine.authorize(given(Array.from({ length: 1100 }, (_, i) => `r${i}`)))
+    const before = reported.length
+    await engine.can('u1', 'delete', POST)
+    expect(reported.slice(before).map((line) => line.split('|')[0])).toEqual(['staff'])
   })
 })

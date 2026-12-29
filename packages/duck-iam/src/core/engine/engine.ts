@@ -1094,7 +1094,8 @@ export class IamEngine<
       maxPolicies: this._maxPolicies,
       maxRoles: this._maxRoles,
       maxConcurrentSubjectLoads: this._maxConcurrentSubjectLoads,
-      reportUndefinedAssignedRole: (subjectId, roleId) => this._reportUndefinedAssignedRole(subjectId, roleId),
+      reportUndefinedAssignedRole: (subjectId, roleId, given) =>
+        this._reportUndefinedAssignedRole(subjectId, roleId, given),
       refuseBrokenRows: (policies, roles) => this._readOrReport(() => assertReadableRows(policies, roles)),
       // One read, as the table build makes: `_readOrReport` logs again after any read that works.
       refuseUnusableRows: async (policies, roles) => {
@@ -1113,26 +1114,42 @@ export class IamEngine<
     return this._deps
   }
 
-  /** Keyed by role id, not by subject: the absent definition is the thing to repair, and every holder shares it. */
+  /**
+   * Keyed by role id, not by subject: the absent definition is the thing to repair, and every holder shares it. One set
+   * for the subjects the engine loads, and one for those a caller hands to `authorize()`.
+   */
   private _reportedUndefinedRoles = new Set<string>()
+  private _reportedGivenUndefinedRoles = new Set<string>()
 
   /**
    * @internal Reports a grant of a role nothing defines. The id still counts as an effective role, so an ABAC rule
    * naming it still matches; what is gone is everything it inherits, and with it any deny targeting those.
+   * @param given - Whether the subject is one a caller handed to `authorize()`.
    */
-  private _reportUndefinedAssignedRole(subjectId: string, roleId: string): void {
-    const reported = this._reportedUndefinedRoles
+  private _reportUndefinedAssignedRole(subjectId: string, roleId: string, given = false): void {
+    const reported = given ? this._reportedGivenUndefinedRoles : this._reportedUndefinedRoles
     if (reported.has(roleId)) return
     // SECURITY: the ids of a subject handed to `authorize()` come from its caller, which may pass a new one on every
-    // call. Past the bound what was reported is forgotten, and reported again when seen, so memory stays bounded.
-    if (reported.size >= MAX_REPORTED_UNDEFINED_ROLES) reported.clear()
+    // call, so what is remembered has a bound. Past it one line says so, once, and no id is listed again. Forgetting
+    // what was reported made a subject holding more ids than the bound warn for each on every check. Those ids have a
+    // set of their own, so a caller that fills it cannot silence a role a subject the engine loads holds.
+    if (reported.size > MAX_REPORTED_UNDEFINED_ROLES) return
     reported.add(roleId)
-    const err = new Error(
-      `[@gentleduck/iam:engine] subject ${quoted(subjectId)} holds role ${quoted(roleId)}, which no ` +
-        'stored role defines. The id still matches a rule naming it, but its `inherits` cannot be walked, so every ' +
-        'role it confers is absent - including one a deny targets. While a rule names the id, the grant is in force: ' +
-        'restore the role, or move its grants to the role that replaced it, and revoke only a grant meant to end.',
-    )
+    const err =
+      reported.size > MAX_REPORTED_UNDEFINED_ROLES
+        ? new Error(
+            `[@gentleduck/iam:engine] more than ${MAX_REPORTED_UNDEFINED_ROLES} role ids that no stored role defines ` +
+              `are held${given ? ' by subjects handed to authorize()' : ''}, the last ${quoted(roleId)} by subject ` +
+              `${quoted(subjectId)}. No more of them are reported. Each still matches a rule naming it, but confers ` +
+              'no role it inherits.',
+          )
+        : new Error(
+            `[@gentleduck/iam:engine] subject ${quoted(subjectId)} holds role ${quoted(roleId)}, which no ` +
+              'stored role defines. The id still matches a rule naming it, but its `inherits` cannot be walked, so ' +
+              'every role it confers is absent - including one a deny targets. While a rule names the id, the grant ' +
+              'is in force: restore the role, or move its grants to the role that replaced it, and revoke only a ' +
+              'grant meant to end.',
+          )
     // Advisory: it decides nothing, so a throwing hook must not become the verdict.
     if (reportToPolicyHook(this._hooks, err, roleId)) return
     try {
