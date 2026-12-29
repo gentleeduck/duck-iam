@@ -487,3 +487,61 @@ describe("resourceType('*')", () => {
     expect(typed.resourceType('post', 'doc').buildAll().all).toHaveLength(1)
   })
 })
+
+// A condition compares text, so each of these held only for the scope, role or type named that way, and a deny written
+// with it never fired.
+describe('a wildcard handed to a When method', () => {
+  it.each([
+    ['When.scope', () => when().scope('*')],
+    ['When.scopes', () => when().scopes('org-1', '*')],
+    ['When.role', () => when().role('*')],
+    ['When.roles', () => when().roles('admin', '*')],
+    ['When.resourceType', () => when().resourceType('billing:*')],
+    ['When.resourceType', () => when().resourceType('post', 'billing:invoice:*')],
+  ])('is refused by %s', (method, call) => {
+    const err = thrown(call)
+    expect(hasIamErrorCode(err, 'IAM_BUILDER_ARGUMENT_INVALID')).toBe(true)
+    expect(metaOf(err as IamError<'IAM_BUILDER_ARGUMENT_INVALID'>, 'IAM_BUILDER_ARGUMENT_INVALID')).toMatchObject({
+      method,
+      reason: 'wildcard',
+    })
+  })
+
+  it('leaves a deny on billing types to the rule, where the pattern matches', () => {
+    const rule = defineRule('freeze').deny().on('update').of('billing:*').build()
+    expect(verdict([rule], { ...REQUEST({}), resource: { attributes: {}, type: 'billing:invoice' } })).toBe(false)
+  })
+})
+
+// The id or key was written as it came, so `role(null)` held for nobody and `attr(undefined)` read
+// `subject.attributes.undefined`: a deny written with either never fired.
+describe('a role id or attribute key that is no text', () => {
+  const row = JSON.parse('{"name":"acme"}') as { role: string; key: string }
+
+  it.each([
+    ['When.role', () => when().role(null as never)],
+    ['When.role', () => when().role(row.role)],
+    ['When.roles', () => when().roles('admin', null as never)],
+    ['When.attr', () => when().attr(row.key as never, 'eq', true)],
+    ['When.attr', () => when().attr('' as never, 'eq', true)],
+    ['When.resourceAttr', () => when().resourceAttr(42 as never, 'eq', true)],
+    ['When.env', () => when().env(undefined as never, 'eq', true)],
+  ])('is refused by %s', (method, call) => {
+    const err = thrown(call)
+    expect(hasIamErrorCode(err, 'IAM_BUILDER_ARGUMENT_INVALID')).toBe(true)
+    expect(metaOf(err as IamError<'IAM_BUILDER_ARGUMENT_INVALID'>, 'IAM_BUILDER_ARGUMENT_INVALID')).toMatchObject({
+      method,
+      reason: 'not-text',
+    })
+  })
+
+  it('takes a nested key, as a dotted path', () => {
+    expect(
+      when()
+        .attr('profile.tier' as never, 'eq', 'gold')
+        .buildAll(),
+    ).toEqual({
+      all: [{ field: 'subject.attributes.profile.tier', operator: 'eq', value: 'gold' }],
+    })
+  })
+})

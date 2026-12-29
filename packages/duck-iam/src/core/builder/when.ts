@@ -1,7 +1,13 @@
 import { throwIamError } from '../errors'
 import { textCondition } from '../rbac/rbac.libs'
 import type { AccessControl, DotPath, IamPrimitives } from '../types'
-import { assertScopeText, refuseWildcardType } from './builder.libs'
+import {
+  assertAttributeKey,
+  assertRoleText,
+  assertScopeText,
+  refuseWildcardId,
+  refuseWildcardType,
+} from './builder.libs'
 
 /**
  * Shape of the callback passed to `When.and`/`.or`/`.not`, `RuleBuilder.when`/`.whenAny` and
@@ -171,28 +177,40 @@ export class When<
    * scope they asked in.
    */
   role(roleId: TRole): this {
+    assertRoleText('When.role', [roleId])
+    refuseWildcardId('When.role', [roleId])
     this._add(textCondition('subject.roles', 'contains', roleId))
     return this
   }
 
-  /** Asserts the subject holds at least one of `roleIds`. Throws when called with none. */
+  /**
+   * Asserts the subject holds at least one of `roleIds`. Throws when called with none, with an id that is no text, or
+   * with `'*'`, which a condition compares as text.
+   */
   roles(...roleIds: TRole[]): this {
     assertNonEmptyList('roles', roleIds)
+    assertRoleText('When.roles', roleIds)
+    refuseWildcardId('When.roles', roleIds)
     this._add({ field: 'subject.roles', operator: 'in', value: [...roleIds] })
     return this
   }
 
-  /** Asserts the request scope is `id`, compared as text even when it starts with `$`; see {@link When.role}. */
+  /**
+   * Asserts the request scope is `id`, compared as text even when it starts with `$`; see {@link When.role}. Throws for
+   * `'*'`: leave the condition out, or use `.forScope('*')` on the rule.
+   */
   scope(id: TScope): this {
     assertScopeText('When.scope', [id])
+    refuseWildcardId('When.scope', [id])
     this._add(textCondition('scope', 'eq', id))
     return this
   }
 
-  /** Asserts the request scope is one of `ids`. Throws when called with none. */
+  /** Asserts the request scope is one of `ids`. Throws when called with none, or with `'*'`. */
   scopes(...ids: TScope[]): this {
     assertNonEmptyList('scopes', ids)
     assertScopeText('When.scopes', ids)
+    refuseWildcardId('When.scopes', ids)
     this._add({ field: 'scope', operator: 'in', value: [...ids] })
     return this
   }
@@ -214,8 +232,8 @@ export class When<
   }
 
   /**
-   * Asserts `resource.type` is one of `types`. Throws when called with none, or with `'*'`: a condition cannot say "any
-   * type", so leave it out instead.
+   * Asserts `resource.type` is one of `types`. Throws when called with none, or with a type holding `'*'`: a condition
+   * compares text and cannot say "any type", so leave it out, or name the pattern in the rule's `.of()`.
    */
   resourceType(...types: TResource[]): this {
     assertNonEmptyList('resourceType', types)
@@ -239,6 +257,7 @@ export class When<
       | DotPath.ConditionValue<TContext, DotPath.AttrValue<DotPath.SubjectAttrShape<TContext>, K>>
       | DotPath.FlexibleDollarPaths<TContext>,
   ): this {
+    assertAttributeKey('When.attr', path)
     this._add({ field: `subject.attributes.${path}`, operator: op, value })
     return this
   }
@@ -258,6 +277,7 @@ export class When<
       | DotPath.ConditionValue<TContext, DotPath.AttrValue<DotPath.ResolvedResourceAttrs<TContext, TActiveResource>, K>>
       | DotPath.FlexibleDollarPaths<TContext>,
   ): this {
+    assertAttributeKey('When.resourceAttr', path)
     this._add({ field: `resource.attributes.${path}`, operator: op, value })
     return this
   }
@@ -277,6 +297,7 @@ export class When<
       | DotPath.ConditionValue<TContext, DotPath.AttrValue<DotPath.EnvAttrShape<TContext>, K>>
       | DotPath.FlexibleDollarPaths<TContext>,
   ): this {
+    assertAttributeKey('When.env', path)
     this._add({ field: `environment.${path}`, operator: op, value })
     return this
   }
