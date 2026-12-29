@@ -397,6 +397,9 @@ function idIsNotKey(id: string): string {
 
 /**
  * Persists the access store as a single JSON file; single-writer model (no external locking).
+ * WARN: keep writes to one process. A write checks the file again just before its rename, but another process's
+ * write that lands between that check and the rename is lost, a revoke included, so the grant is back on disk. Readers
+ * in other processes are fine; several writer processes belong on a database adapter.
  *
  * @template TAction - Constrains valid action strings.
  * @template TResource - Constrains valid resource strings.
