@@ -357,9 +357,14 @@ describe('condition operators', () => {
   describe('a list a set operator compares may not hold text over 16,383 characters', () => {
     const long = (n: number, i: number) => `${String(i).padStart(5, '0')}${'x'.repeat(n - 5)}`
     const holds = (field: unknown, operator: AccessControl.Operator, value: unknown, attributes = {}) =>
-      evalConditionGroup(makeReq({ resource: { attributes: { field, ...attributes }, type: 'post' } }), {
-        all: [{ field: 'resource.attributes.field', operator, value } as AccessControl.ICondition],
-      })
+      evalConditionGroup(
+        makeReq({
+          resource: { attributes: { field: field as IamPrimitives.AttributeValue, ...attributes }, type: 'post' },
+        }),
+        {
+          all: [{ field: 'resource.attributes.field', operator, value } as AccessControl.ICondition],
+        },
+      )
 
     const detailOf = (ask: () => unknown): string => {
       try {
