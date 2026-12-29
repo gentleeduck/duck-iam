@@ -75,9 +75,10 @@ A check the engine denies without evaluating it takes a shorter path:
 | The action or the resource type is the reserved `'unknown'` | `beforeEvaluate`, `afterEvaluate`, `onDeny`, `onMetrics` | `'input'` |
 | The load refused the `subjectId`: half of a surrogate pair on its own, U+0000, or a leading U+FEFF or U+FFFE | `onError`, `afterEvaluate`, `onDeny`, `onMetrics` | `'input'`. `permissions()` too |
 | The subject could not be loaded | `onError`, `afterEvaluate`, `onDeny`, `onMetrics` | `'resolution'` |
+| The request cannot be read, as before the hook or as `beforeEvaluate` returned it | `onError`, `onMetrics` | `'input'`, with the reason "invalid request", in what `check()` and `authorize()` answer. Up to 6.0.0 it was `'evaluation'` |
 | The evaluation threw, `beforeEvaluate` included, or the table cannot be built | `onError`, `onMetrics` | the two decision hooks do not fire |
 
-The metrics event reports `allowed: false` and `failOpen: false` in all five.
+The metrics event reports `allowed: false` and `failOpen: false` in all six.
 
 `onError` always gets an `Error` it can read. A call that fails with something that throws when it is read, such as a proxy or an error whose `code` is a throwing getter, is reported as `IAM_ENGINE_REJECTION_UNREADABLE` instead, and the check is denied. Before 6.0.1 such a value threw again inside the engine, so the check rejected instead of denying, and an admin write that failed with one left a rejection nobody handled, which ends Node.
 
@@ -88,7 +89,7 @@ Each entry in the batch runs the **full** per-check pipeline: its own `beforeEva
 Three batch-specific behaviours:
 
 - If the subject or the policies cannot be loaded, or the table cannot be built, `onError` fires **once** with a synthetic request (`roles: []`, the first check's action and resource) and the whole map comes back all-`false`. Every check in it still reaches `afterEvaluate`, `onDeny` and `onMetrics` as a deny, so an outage shows up as denies and not as traffic that stopped. `decision.failure` is `'evaluation'` when a policy or role does not compile and `'resolution'` otherwise.
-- A check that throws on its own denies only itself: `onError`, then `afterEvaluate`, `onDeny` and `onMetrics` with `failure: 'evaluation'`. The rest of the batch goes on.
+- A check that throws on its own denies only itself: `onError`, then `afterEvaluate`, `onDeny` and `onMetrics` with `failure: 'evaluation'`, or `'input'` for a request it cannot read. The rest of the batch goes on.
 - `{ telemetry: false }` suppresses the per-check `onMetrics` emission and the `performance.now()` calls behind it. Every other hook still fires.
 
 ### In explain()
