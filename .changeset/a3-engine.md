@@ -194,3 +194,8 @@ roles that are no list, or a request `beforeEvaluate` returned that way was deni
 reason "Evaluation error", which reads as a fault of the engine. A development decision now says `'input'` and
 "invalid request", in `check()`, `authorize()` and the decisions a `permissions()` batch hands its hooks. The hooks that
 fire are the same as before.
+
+**`iamScopeCovers` refuses a scope mode it does not know.** A misspelt `'Hierarchical'` was read as flat, without an
+error. It now throws `IAM_ENGINE_INVALID_CONFIG`, as the engine's config does. Its JSDoc also says it reads a scope a
+role or a permission declares, not a grant: the engine holds a grant stored at `'*'` at the scope `'*'` alone, and one
+at `''` nowhere, so an app's own reach check for a grant should not use it.

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import * as pkg from '../../../index'
 import { matchesScope } from '../../resolve/resolve'
-import { scopeAncestors, scopeCovers } from '../engine.libs'
+import { enrichSubjectWithScopedRoles, scopeAncestors, scopeCovers } from '../engine.libs'
 
 // `scopeCovers` routes its exact-match arm through `matchesScope`; this pins that the two cannot drift apart.
 const DECLARED = ['org-1', 'org-10', 'org-1.team-a', '*', ''] as const
@@ -81,5 +81,42 @@ describe('the scope walk is reachable from the package root', () => {
 
   it('returns a single-element walk for a scope with no ancestors', () => {
     expect(pkg.iamScopeAncestors('org-1')).toEqual(['org-1'])
+  })
+})
+
+// A misspelt mode was read as flat: `'Hierarchical'` answered as if the app had asked for exact matches.
+describe('a scope mode that is neither flat nor hierarchical', () => {
+  it.each(['Hierarchical', 'hierarchial', '', undefined])('is refused: %j', (mode) => {
+    for (const [declared, requested] of [
+      ['org-1', 'org-1.team-a'],
+      ['org-1', 'org-1'],
+      ['org-1', 'org-2'],
+    ]) {
+      const covers = () => scopeCovers(declared as string, requested, mode as never)
+      expect(covers).toThrow(expect.objectContaining({ code: 'IAM_ENGINE_INVALID_CONFIG' }))
+    }
+  })
+})
+
+// The helpers read a scope a role or a permission declares. The engine reads a grant otherwise: a grant stored at `'*'`
+// is held at the scope `'*'` alone, and one at `''` nowhere, so an app's own reach check must not use them for grants.
+describe('a grant is not read as the helpers read a declared scope', () => {
+  const engineHolds = (grantScope: string, requested: string) =>
+    enrichSubjectWithScopedRoles(
+      { attributes: {}, id: 'u1', roles: [], scopedRoles: [{ role: 'r', scope: grantScope }] },
+      requested,
+      'hierarchical',
+    ).roles.includes('r')
+
+  it("'*'", () => {
+    expect(pkg.iamScopeCovers('*', 'org-1', 'hierarchical')).toBe(true)
+    expect(engineHolds('*', 'org-1')).toBe(false)
+    expect(engineHolds('*', '*')).toBe(true)
+  })
+
+  it("''", () => {
+    expect(pkg.iamScopeCovers('', '', 'hierarchical')).toBe(true)
+    expect(pkg.iamScopeAncestors('')).toEqual([''])
+    expect(engineHolds('', '')).toBe(false)
   })
 })

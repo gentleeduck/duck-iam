@@ -1611,13 +1611,21 @@ export function reportUnreachableRoleTargets(
 /**
  * Whether a scope a role or permission declares reaches a request at `requestScope`.
  * `'flat'` is exact match; `'hierarchical'` also covers descendants, as {@link scopeAncestors} does for assignments, so
- * `''` covers `''` alone.
+ * `''` covers `''` alone. A declared `'*'` covers every scope.
+ * NOTE: not how the engine reads a grant. A grant is held at its own scope, and under `'hierarchical'` below it too: one
+ * stored at `'*'` is held at the scope `'*'` alone, and one at `''` nowhere. An app's own reach check for a grant must
+ * not use this.
+ * @throws `IAM_ENGINE_INVALID_CONFIG` for a `scopeMode` that is neither `'flat'` nor `'hierarchical'`, as the engine's
+ * config does. A misspelt `'Hierarchical'` was read as flat.
  */
 export function scopeCovers(
   declared: string,
   requestScope: string | undefined,
   scopeMode: 'flat' | 'hierarchical',
 ): boolean {
+  if (scopeMode !== 'flat' && scopeMode !== 'hierarchical') {
+    throwIamError('IAM_ENGINE_INVALID_CONFIG', { field: 'scopeMode', got: scopeMode, allowed: SCOPE_MODES })
+  }
   // WARN: the exact-match arm must stay `matchesScope`, which owns the scope contract (including `'*'` as global).
   if (matchesScope(declared, requestScope)) return true
   // NOTE: not `=== undefined`: untyped callers pass `null` for "no scope", and a throw here denies the whole check.
@@ -1627,8 +1635,12 @@ export function scopeCovers(
   return scopeMode === 'hierarchical' && declared !== '' && requestScope.startsWith(`${declared}.`)
 }
 
+/** The modes {@link scopeCovers} reads. */
+const SCOPE_MODES = ['flat', 'hierarchical'] as const
+
 /**
  * The scope and each ancestor, most specific first. `''` is the ancestor of none.
+ * NOTE: `scopeAncestors('')` is `['']`, but the engine holds no grant at `''`, and one stored at `'*'` only at `'*'`.
  *
  * @example
  * scopeAncestors('org-1.team-2.repo-3') // ['org-1.team-2.repo-3', 'org-1.team-2', 'org-1']
