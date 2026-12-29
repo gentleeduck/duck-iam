@@ -127,6 +127,8 @@ describe('a condition reading a path that can never resolve is reported', () => 
     const { engine, reported } = await build(tier)
     expect(await engine.can('u1', 'delete', POST)).toBe(true)
     expect(reported[0]).toMatch(/unless the operand is null or a list that holds null, which turns each answer round/)
+    // `not_exists` reads no operand, so a null there turns nothing round.
+    expect(reported[0]).toMatch(/except for "not_exists", which reads no operand/)
     const { issues } = validatePolicy(tier)
     expect(issues).toEqual([
       expect.objectContaining({

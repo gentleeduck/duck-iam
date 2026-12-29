@@ -1341,8 +1341,8 @@ function deadPathMessage(policy: AccessControl.IPolicy, rule: AccessControl.IRul
       : 'which resolves to null on every request - the root must be "subject", "resource" or "environment", ' +
         'and no segment may be a prototype key. So the condition gives every request the same answer: never ' +
         'true with "eq" or "in", always true with "neq", "nin", "not_contains" or "not_exists" - unless the ' +
-        'operand is null or a list that holds null, which turns each answer round, so an allow lets everyone ' +
-        'in. Fix the path.')
+        'operand is null or a list that holds null, which turns each answer round, except for "not_exists", which ' +
+        'reads no operand. So an allow lets everyone in. Fix the path.')
   )
 }
 
