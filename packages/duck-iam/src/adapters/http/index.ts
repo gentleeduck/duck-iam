@@ -374,7 +374,8 @@ export namespace IamHttp {
     /** Cooldown in ms before one half-open probe goes through; success closes, failure re-opens. Default `30_000`. */
     circuitBreakerCooldownMs?: number
     /**
-     * Allowed `baseUrl` hosts, case-insensitive: a bare host matches any port, `host:port` only that port.
+     * Allowed `baseUrl` hosts, case-insensitive: a bare host matches any port, `host:port` only that port, the scheme's
+     * default one included (`host:443` matches `https://host`).
      * SECURITY: SSRF defence in depth; construction throws on a mismatch, and omitting it logs a one-time warning.
      */
     allowedHosts?: string[]
@@ -770,13 +771,9 @@ export class IamHttpAdapter<
       // Two arms: bare hostname (any port) vs `hostname:port` (exact match).
       // Both sides normalised: lower-case, no FQDN trailing dot, IDN punycoded.
       const urlHostname = _normaliseHostForAllowlist(parsed.hostname)
-      // For host (with port) we split, normalise host, then re-attach port.
-      const rawHost = parsed.host.toLowerCase()
-      const colonIdx = rawHost.lastIndexOf(':')
-      const urlHost =
-        colonIdx > 0 && !rawHost.startsWith('[')
-          ? `${_normaliseHostForAllowlist(rawHost.slice(0, colonIdx))}:${rawHost.slice(colonIdx + 1)}`
-          : _normaliseHostForAllowlist(rawHost)
+      // The port as the request uses it. `URL` drops the scheme's default one, so an entry naming `host:443` never
+      // matched `https://host`, and construction refused the host it named.
+      const urlHost = `${urlHostname}:${parsed.port || (parsed.protocol === 'https:' ? '443' : '80')}`
       const normEntries = config.allowedHosts.map((h) => {
         const lower = h.toLowerCase()
         const ci = lower.lastIndexOf(':')
@@ -1275,7 +1272,7 @@ async function readBodyCapped(res: Response, signal?: AbortSignal): Promise<stri
 /**
  * Reads a JSON body as `unknown` for callers to validate; an empty body is `undefined`, not a parse error. Throws the
  * signal's reason once `signal` aborts.
- * SECURITY: refuses bodies past 4 MiB while streaming, so a hostile remote cannot OOM us before `JSON.parse`.
+ * SECURITY: refuses a body over 4 MiB while streaming, so a hostile remote cannot OOM us before `JSON.parse`.
  */
 async function readJsonCapped(res: Response, signal?: AbortSignal): Promise<unknown> {
   const MAX_BYTES = 4 * 1024 * 1024
@@ -1284,20 +1281,23 @@ async function readJsonCapped(res: Response, signal?: AbortSignal): Promise<unkn
   const reader = res.body?.getReader()
   if (!reader) {
     const raw = await untilAborted(res.text(), signal)
+    // A response of a caller's `fetch` with no body stream is read whole first; it is held to the same cap.
+    if (raw.length > MAX_BYTES / 3 && utf8Length(raw) > MAX_BYTES) {
+      throwIamError('IAM_HTTP_RESPONSE_TOO_LARGE', { capBytes: MAX_BYTES })
+    }
     return raw === '' ? undefined : JSON.parse(raw)
   }
   const decoder = new TextDecoder()
   let text = ''
   let bytes = 0
   try {
-    while (bytes < MAX_BYTES) {
+    for (;;) {
       const { value, done } = await untilAborted(reader.read(), signal)
       if (done) break
       bytes += value.byteLength
+      // Over the cap, not at it: a body of exactly 4 MiB is read, as the docs say.
+      if (bytes > MAX_BYTES) throwIamError('IAM_HTTP_RESPONSE_TOO_LARGE', { capBytes: MAX_BYTES })
       text += decoder.decode(value, { stream: true })
-      if (bytes >= MAX_BYTES) {
-        throwIamError('IAM_HTTP_RESPONSE_TOO_LARGE', { capBytes: MAX_BYTES })
-      }
     }
     text += decoder.decode()
   } finally {

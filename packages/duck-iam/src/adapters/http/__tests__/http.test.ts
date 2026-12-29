@@ -1191,3 +1191,51 @@ describe('iamHttpAdapter factory', () => {
     expect(throwsBaseUrlInvalid(() => iamHttpAdapter({ baseUrl: 'ftp://api.example.com' }), 'bad-scheme')).toBe(true)
   })
 })
+
+// The docs say the adapter refuses a response over 4 MiB; it refused one of exactly 4 MiB too.
+describe('IamHttpAdapter response size cap', () => {
+  const MIB4 = 4 * 1024 * 1024
+  /** A JSON list of one role id, `bytes` long in all. */
+  const listOf = (bytes: number): string => `["${'a'.repeat(bytes - 4)}"]`
+  const adapterAnswering = (text: string) =>
+    new IamHttpAdapter<A, R, Ro, S>({
+      baseUrl: 'https://api.example.com',
+      fetch: (async () => new Response(text, { status: 200 })) as unknown as typeof globalThis.fetch,
+      retries: 0,
+    })
+
+  it('reads a response of exactly 4 MiB', async () => {
+    const roles = await adapterAnswering(listOf(MIB4)).getSubjectRoles('u')
+    expect(roles).toHaveLength(1)
+  })
+
+  it('refuses a response one byte over 4 MiB', async () => {
+    const err = await toErr(adapterAnswering(listOf(MIB4 + 1)).getSubjectRoles('u'))
+    expect(hasIamErrorCode(err, 'IAM_HTTP_RESPONSE_TOO_LARGE')).toBe(true)
+  })
+})
+
+// URL.host drops the scheme's default port, so an entry naming it never matched and construction refused its own host.
+describe('IamHttpAdapter allowedHosts entry naming the default port', () => {
+  it.each([
+    ['https://api.example.com', 'api.example.com:443'],
+    ['https://api.example.com:443', 'api.example.com:443'],
+    ['http://api.example.com', 'api.example.com:80'],
+    ['http://api.example.com/iam', 'API.EXAMPLE.COM:80'],
+  ])('takes %s for the entry %s', (baseUrl, entry) => {
+    expect(() => new IamHttpAdapter<A, R, Ro, S>({ allowedHosts: [entry], baseUrl })).not.toThrow()
+  })
+
+  it.each([
+    ['http://api.example.com', 'api.example.com:443'],
+    ['https://api.example.com', 'api.example.com:80'],
+    ['https://api.example.com:8443', 'api.example.com:443'],
+  ])('still refuses %s for the entry %s', (baseUrl, entry) => {
+    expect(
+      throwsBaseUrlInvalid(
+        () => new IamHttpAdapter<A, R, Ro, S>({ allowedHosts: [entry], baseUrl }),
+        'host-not-allowed',
+      ),
+    ).toBe(true)
+  })
+})
