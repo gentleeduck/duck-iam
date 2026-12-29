@@ -207,3 +207,51 @@ describe('hookTimeoutMs', () => {
     )
   })
 })
+
+// `await` reads a value's `then` again, after the engine read it once to tell a promise from a value. A result whose
+// `then` appears only on that second read was adopted as a thenable that never settles, past `hookTimeoutMs`.
+describe('a hook result is read once, so its then cannot appear after the timeout is armed', () => {
+  const lateThen = <T extends object>(value: T): T => {
+    let reads = 0
+    return Object.defineProperty(value, 'then', {
+      get: () => (++reads === 1 ? undefined : (_ok: unknown, _no: unknown) => undefined),
+    })
+  }
+  const withinASecond = <T>(p: Promise<T>): Promise<T | 'hung'> =>
+    Promise.race([p, new Promise<'hung'>((resolve) => setTimeout(() => resolve('hung'), 1_000))])
+
+  it('beforeEvaluate', async () => {
+    const engine = engineWith({ beforeEvaluate: (req) => lateThen({ ...req }) })
+    expect(await withinASecond(engine.can('u1', 'read', post))).toBe(true)
+  })
+
+  it('a then that appears only on the first read is a promise for the timeout', async () => {
+    let reads = 0
+    const result = Object.defineProperty({}, 'then', {
+      get: () => (++reads === 1 ? () => undefined : undefined),
+    })
+    const engine = engineWith({ beforeEvaluate: () => result as never })
+    expect(await withinASecond(engine.can('u1', 'read', post))).toBe(false)
+  })
+})
+
+// `Promise.resolve` reads the `constructor` of a promise, outside the hook wrapper's `try`, so a throwing getter there
+// rejected the check the hook belonged to.
+describe('a hook promise whose constructor cannot be read', () => {
+  it.each(['afterEvaluate', 'onDeny', 'onMetrics'] as const)('%s is swallowed like any hook throw', async (name) => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const odd = () =>
+        Object.defineProperty(Promise.resolve(), 'constructor', {
+          get: () => {
+            throw new Error('no constructor')
+          },
+        })
+      const engine = engineWith({ [name]: odd } as IamEngineTypes.IHooks<Action, Res>)
+      expect(await engine.can('u1', 'delete', post)).toBe(false)
+      expect(await engine.can('u1', 'read', post)).toBe(true)
+    } finally {
+      error.mockRestore()
+    }
+  })
+})

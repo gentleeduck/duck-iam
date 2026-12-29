@@ -99,3 +99,8 @@ is logged.** This is a weakness that 6.0.0 has. The engine took these hooks off 
 so a method that read its own fields threw, and at the engine's own report sites the throw was swallowed with no log.
 They are now called as methods of the hooks object, and a throwing `onPolicyError` is logged once per hook, as
 `hooks.mdx` says. No app needs to change.
+
+**A hook's promise is settled by the `then` the engine read from it once.** This is a weakness that 6.0.0 has. A
+`beforeEvaluate` result whose `then` appeared only when `await` read it a second time was adopted as a promise that
+never settled, past `hookTimeoutMs`, so the check hung. A hook promise whose `constructor` getter threw escaped the
+hook wrapper and rejected the check it belonged to. Both are now read once, inside the wrapper. No app needs to change.

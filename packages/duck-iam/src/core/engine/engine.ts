@@ -21,7 +21,14 @@ import { lookup } from './compiled/compiled.lookup'
 import type { CompiledTable } from './compiled/compiled.types'
 import { type Bound, buildBoundEngine, type ISharedTarget } from './engine.bound'
 import { readEngineConfig, warnFailOpenOnce } from './engine.config'
-import { DEFAULT_HOOK_TIMEOUT_MS, emitMetrics, isThenable, reportToPolicyHook, safeHookCall } from './engine.hooks'
+import {
+  DEFAULT_HOOK_TIMEOUT_MS,
+  emitMetrics,
+  reportToPolicyHook,
+  safeHookCall,
+  settledBox,
+  thenOf,
+} from './engine.hooks'
 import {
   applyInvalidateEvent,
   type IEngineCacheBag,
@@ -1491,11 +1498,16 @@ export class IamEngine<
   /** Runs `beforeEvaluate` bounded by `hookTimeoutMs`; a timeout rejects into the caller's fail-closed catch. */
   private async _runBeforeEvaluate(
     req: IamRequest.IAccessRequest<TAction, TResource, TScope>,
-  ): Promise<IamRequest.IAccessRequest<TAction, TResource, TScope>> {
+  ): Promise<{ readonly value: unknown }> {
     const hooks = this._hooks
-    if (hooks.beforeEvaluate === undefined) return req
-    const next = hooks.beforeEvaluate(req)
-    if (this._hookTimeoutMs <= 0 || !isThenable(next)) return next
+    if (hooks.beforeEvaluate === undefined) return { value: req }
+    const next: unknown = hooks.beforeEvaluate(req)
+    // SECURITY: boxed, by the `then` read once; see settledBox. Returned bare, the `await` of the caller read `then`
+    // again, and one that appeared only then was adopted past the timeout and never settled.
+    const then = thenOf(next)
+    if (then === undefined) return { value: next }
+    const settled = settledBox(next, then)
+    if (this._hookTimeoutMs <= 0) return settled
     const timeoutMs = this._hookTimeoutMs
     let timer: ReturnType<typeof setTimeout> | undefined
     const expired = new Promise<never>((_, reject) => {
@@ -1508,7 +1520,7 @@ export class IamEngine<
       }, timeoutMs)
     })
     try {
-      return await Promise.race([next, expired])
+      return await Promise.race([settled, expired])
     } finally {
       clearTimeout(timer)
     }
@@ -1527,7 +1539,10 @@ export class IamEngine<
     hooked: boolean,
   ): Promise<IamRequest.IAccessRequest<TAction, TResource, TScope>> {
     if (hooked) {
-      req = pinnedRequest(await this._runBeforeEvaluate(req), req)
+      req = pinnedRequest(
+        (await this._runBeforeEvaluate(req)).value as IamRequest.IAccessRequest<TAction, TResource, TScope>,
+        req,
+      )
       // SECURITY: a hook can lose the role list. Read as "no roles", every deny that targets a role is skipped.
       if (!Array.isArray(req.subject.roles)) {
         throwIamError('IAM_VALIDATION_FAILED', {

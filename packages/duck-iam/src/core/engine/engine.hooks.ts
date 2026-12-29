@@ -11,6 +11,35 @@ export function isThenable(value: unknown): value is PromiseLike<unknown> {
   return typeof Reflect.get(value, 'then') === 'function'
 }
 
+/**
+ * The `then` of `value`, read once, when it is a function: what `await` would adopt `value` by. Reading it can throw,
+ * so call it inside a `try`.
+ */
+export function thenOf(value: unknown): ((onFulfilled: unknown, onRejected: unknown) => unknown) | undefined {
+  if ((typeof value !== 'object' && typeof value !== 'function') || value === null) return undefined
+  const then: unknown = Reflect.get(value, 'then')
+  return typeof then === 'function' ? (then as (onFulfilled: unknown, onRejected: unknown) => unknown) : undefined
+}
+
+/**
+ * What `value` settles to, boxed, by the `then` read from it once.
+ * SECURITY: `await` and `Promise.resolve` read `then` again, and a native promise's `constructor` too. A value whose
+ * `then` appeared only on that second read was adopted past the timeout and never settled, and a `constructor` getter
+ * that threw escaped the hook wrapper. The box keeps a value that is itself a thenable from being adopted either.
+ */
+export function settledBox<T>(
+  value: unknown,
+  then: (onFulfilled: unknown, onRejected: unknown) => unknown,
+): Promise<{ readonly value: T }> {
+  return new Promise((resolve, reject) => {
+    try {
+      Reflect.apply(then, value, [(settled: T) => resolve({ value: settled }), reject])
+    } catch (err) {
+      reject(err)
+    }
+  })
+}
+
 /** `IConfig.hookTimeoutMs` when unset. */
 export const DEFAULT_HOOK_TIMEOUT_MS = 5_000
 
@@ -19,22 +48,23 @@ export const DEFAULT_HOOK_TIMEOUT_MS = 5_000
  * A returned promise is awaited for at most `timeoutMs` (`0` waits indefinitely); a sync return is not timed.
  */
 export async function safeHookCall(fn: () => unknown, hookName: string, timeoutMs = 0): Promise<void> {
-  let pending: PromiseLike<unknown>
+  let settled: Promise<true>
   try {
     const returned = fn()
-    if (!isThenable(returned)) return
-    pending = returned
+    const then = thenOf(returned)
+    if (then === undefined) return
+    // See settledBox: by the `then` read once, never by what `Promise.resolve` reads again.
+    settled = settledBox(returned, then).then(
+      () => true,
+      (err: unknown) => {
+        logHookThrow(hookName, err)
+        return true
+      },
+    )
   } catch (err) {
     logHookThrow(hookName, err)
     return
   }
-  const settled = Promise.resolve(pending).then(
-    () => true,
-    (err: unknown) => {
-      logHookThrow(hookName, err)
-      return true
-    },
-  )
   if (timeoutMs <= 0) {
     await settled
     return
