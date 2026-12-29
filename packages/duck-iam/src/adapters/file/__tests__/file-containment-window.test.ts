@@ -296,3 +296,99 @@ describe('a dangling link on the way to the store', () => {
     expect(Object.keys(JSON.parse(disk.files.get('/root/real.json') ?? '{}').policies)).toEqual(['p1'])
   })
 })
+
+/** A disk with stamps and links, whose `realpath` can be held after it has looked, as a slow one is. */
+function linkedDisk(links: Record<string, string>) {
+  const files = new Map<string, { data: string; mtimeMs: number }>()
+  const realpaths = new Map<string, string>(Object.entries(links))
+  let clock = 1
+  let held: Promise<void> | undefined
+  const missing = (): never => {
+    throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+  }
+  const driver = (): IamFile.IFS => ({
+    async mkdir() {
+      throw Object.assign(new Error('EEXIST'), { code: 'EEXIST' })
+    },
+    async readFile(path: string) {
+      return (files.get(realpaths.get(path) ?? path) ?? files.get(path) ?? missing()).data
+    },
+    async realpath(path: string) {
+      const answer = realpaths.get(path) ?? missing()
+      if (held !== undefined) await held
+      return answer
+    },
+    async stat(path: string) {
+      const file = files.get(realpaths.get(path) ?? path) ?? files.get(path) ?? missing()
+      return { ino: 1, mode: 0o600, mtimeMs: file.mtimeMs, size: file.data.length }
+    },
+    async writeFile(path: string, data: string) {
+      files.set(realpaths.get(path) ?? path, { data, mtimeMs: clock++ })
+    },
+  })
+  return {
+    driver,
+    hold: () => {
+      let release = () => {}
+      held = new Promise<void>((r) => {
+        release = r
+      })
+      return () => {
+        held = undefined
+        release()
+      }
+    },
+    put: (path: string, data: unknown) => files.set(path, { data: JSON.stringify(data), mtimeMs: clock++ }),
+    realpaths,
+  }
+}
+
+const viewerRole = { id: 'viewer', name: 'Viewer', permissions: [] }
+
+// A rootDir not there yet, under a linked folder (`/var` to `/private/var` on macOS), was resolved to its own text and
+// kept, so the store, resolved through the link, was refused as escaping the root, and stayed so until restart.
+describe('a rootDir that is not there yet, under a linked folder', () => {
+  it('is resolved through the link, and again once it is there', async () => {
+    const d = linkedDisk({ '/var': '/private/var' })
+    const fs = d.driver()
+    const adapter = new IamFileAdapter({ fs, path: '/var/app/store.json', rootDir: '/var/app' })
+    expect(await adapter.listRoles()).toEqual([])
+    d.realpaths.set('/var/app', '/private/var/app')
+    d.put('/private/var/app/store.json', { roles: {} })
+    d.realpaths.set('/var/app/store.json', '/private/var/app/store.json')
+    await adapter.saveRole(viewerRole)
+    expect((await adapter.listRoles()).map((r) => r.id)).toEqual(['viewer'])
+  })
+
+  it('CONTROL: still refuses a store that leaves the root once the root is there', async () => {
+    const d = linkedDisk({ '/var': '/private/var', '/var/app': '/private/var/app' })
+    d.put('/elsewhere/store.json', { roles: {} })
+    d.realpaths.set('/var/app/store.json', '/elsewhere/store.json')
+    const adapter = new IamFileAdapter({ fs: d.driver(), path: '/var/app/store.json', rootDir: '/var/app' })
+    expect(await rejectsWithPathInvalid(adapter.listRoles())).toBe(true)
+  })
+})
+
+// The root check of an adapter answering from a state another adapter read was taken as covering whatever was
+// published while it ran, so a state read through a link out of the root during the check was answered unchecked.
+describe('a state published while the root check runs', () => {
+  it('is checked at the next call', async () => {
+    const d = linkedDisk({ '/root': '/root', '/root/store.json': '/root/store.json' })
+    d.put('/root/store.json', { roles: { viewer: viewerRole } })
+    d.put('/outside/store.json', { roles: { admin: { id: 'admin', name: 'Admin', permissions: [] } } })
+    const fs = d.driver()
+    // No rootDir: it reads what the path leads to, wherever that is.
+    const loose = new IamFileAdapter({ fs, path: '/root/store.json' })
+    const guarded = new IamFileAdapter({ fs, path: '/root/store.json', rootDir: '/root' })
+    await loose.listRoles()
+    const release = d.hold()
+    const checked = guarded.listRoles()
+    await new Promise((r) => setTimeout(r, 5))
+    // While the check waits on its realpath, the store becomes a link out of the root, and the other adapter reads it.
+    d.realpaths.set('/root/store.json', '/outside/store.json')
+    expect((await loose.listRoles()).map((r) => r.id)).toEqual(['admin'])
+    release()
+    await checked
+    expect(await rejectsWithPathInvalid(guarded.listRoles())).toBe(true)
+  })
+})

@@ -566,10 +566,13 @@ export class IamFileAdapter<
 
   /** Checks `rootDir` for this adapter when another read or wrote the state it answers from. */
   private async _checkedFor(): Promise<void> {
-    if (this._rootCheckedGen !== this._shared.gen) {
+    const gen = this._shared.gen
+    if (this._rootCheckedGen !== gen) {
       // Another adapter read it, maybe with no rootDir or another one: this adapter checks its own before it answers.
       await this._assertWithinRoot()
-      this._rootCheckedGen = this._shared.gen
+      // SECURITY: the generation from before the check. Taken after it, a state another adapter read through a link
+      // out of the root while the check ran counted as checked, and was answered from at the next call.
+      this._rootCheckedGen = gen
     }
     this._hasRead = true
   }
@@ -693,18 +696,35 @@ export class IamFileAdapter<
   }
 
   /**
-   * `root` with symlinks resolved, cached for the adapter's lifetime (a failed resolution caches the textual form).
-   * NOTE: assumes the root never moves; if it does, containment fails closed and writes are refused until restart.
+   * `root` with symlinks resolved, cached for the adapter's lifetime once `root` itself resolves. A root that is not
+   * there yet is the nearest folder above it that is, resolved, with the rest joined on, and is resolved again at the
+   * next check.
+   * SECURITY: up to 6.0.1 a root not there yet was kept as its own text, so under a linked folder (`/var` to
+   * `/private/var` on macOS) the store, resolved through the link, was refused as escaping it until restart. Any
+   * failure but ENOENT propagates: a containment check that cannot run must not pass.
+   * NOTE: assumes the root never moves once it is there; if it does, containment fails closed and writes are refused
+   * until restart.
    */
   private async _canonicalRootDir(root: string): Promise<string> {
     if (this._canonicalRoot !== null) return this._canonicalRoot
-    try {
-      this._canonicalRoot = this._fs.realpath ? await this._fs.realpath(root) : root
-    } catch {
-      // Root not created yet: fall back to the textual form the constructor validated.
-      this._canonicalRoot = root
+    const realpath = this._fs.realpath
+    if (!realpath) return root
+    const missing: string[] = []
+    for (let at = root; ; ) {
+      try {
+        const real = await realpath.call(this._fs, at)
+        if (missing.length > 0) return nodePath.join(real, ...missing)
+        this._canonicalRoot = real
+        return real
+      } catch (err) {
+        const code = errorCode(err)
+        if (code && code !== 'ENOENT') throw err
+        const up = nodePath.dirname(at)
+        if (up === at) return root
+        missing.unshift(nodePath.basename(at))
+        at = up
+      }
     }
-    return this._canonicalRoot
   }
 
   /**
