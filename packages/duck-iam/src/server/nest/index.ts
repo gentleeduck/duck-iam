@@ -122,13 +122,14 @@ export namespace IamNest {
 
   /**
    * The guard {@link iamNestAccessGuard} builds: a `canActivate` body, which is a Nest `CanActivate` itself as well, so
-   * it may be registered as it is, with `APP_GUARD`, `useGlobalGuards` or `@UseGuards`, with no cast. Nest builds a
-   * function given to `@UseGuards` as a class when the app starts, which this one allows; it is still the function
-   * Nest calls.
+   * it may be registered as it is, with `APP_GUARD` (`useValue` or `useClass`), `useGlobalGuards` or `@UseGuards`,
+   * with no cast. Nest builds a function given to `@UseGuards` or `useClass` as a class when the app starts; an
+   * instance it builds is a guard too, and checks each request the same way.
    */
-  export type AccessGuard = ((context: NestExecutionContext) => Promise<boolean>) & {
-    readonly canActivate: (context: NestExecutionContext) => Promise<boolean>
-  }
+  export type AccessGuard = ((context: NestExecutionContext) => Promise<boolean>) &
+    (new () => { readonly canActivate: (context: NestExecutionContext) => Promise<boolean> }) & {
+      readonly canActivate: (context: NestExecutionContext) => Promise<boolean>
+    }
 
   /**
    * Options for {@link iamNestAccessGuard}; every extractor has a default.
@@ -762,19 +763,23 @@ export function iamNestAccessGuard<
   }
   /**
    * The guard: a plain function, so Nest can build it as a class.
-   * NOTE: `@UseGuards(guard)` takes a function as a class, which Nest builds with `new` when the app starts. An async
-   * arrow function is no constructor, so the app did not start. Built so, it makes nothing: Nest then calls the
-   * function's own `canActivate`, not the instance's.
+   * NOTE: Nest takes a function handed to `@UseGuards` or to `useClass` as a class, and builds it with `new` when the
+   * app starts. An async arrow function is no constructor, so the app did not start.
    */
   function guard(context: NestExecutionContext): Promise<boolean> {
     if (new.target !== undefined) return undefined as never
     return check(context)
   }
+  // SECURITY: an instance Nest builds is a guard of its own, which checks each request. Under
+  // `{ provide: APP_GUARD, useClass: guard }` Nest calls the instance's `canActivate`; with none, it skipped the guard
+  // without a word, and every `@IamAuthorize` route ran unchecked.
+  ;(guard.prototype as { canActivate: typeof check }).canActivate = check
   // SECURITY: Nest keeps a guard only when it has a `name` or a `canActivate`, and drops any other without a word. An
   // anonymous function registered as it is, through `APP_GUARD` or `useGlobalGuards`, was dropped, so every
   // `@IamAuthorize` route ran unchecked. With a `canActivate` that is itself, it is a guard in every one of those places,
   // `@UseGuards` included, and still the body a guard class assigns to its own `canActivate`.
-  return Object.assign(guard, { canActivate: guard })
+  // NOTE: a function declaration is a constructor at run time, which TypeScript does not type; the cast says so.
+  return Object.assign(guard, { canActivate: guard }) as IamNest.AccessGuard
 }
 
 /** What the guard reports for a decorated handler that runs on a transport other than HTTP. */

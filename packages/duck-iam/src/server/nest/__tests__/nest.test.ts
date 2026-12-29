@@ -1145,10 +1145,11 @@ describe('the Nest guard on Express, once the app answered the request', () => {
   })
 })
 
-// SECURITY note aside, a start-up failure: `@UseGuards(guard)` takes a function as a class, which Nest builds with
-// `new` when the app starts. The guard was an async arrow function, so the app did not start ("is not a
-// constructor"), though the docs register it there as it is.
-describe('the guard registered with @UseGuards as it is', () => {
+// SECURITY: Nest takes a function handed to `@UseGuards` or to `useClass` as a class, and builds it with `new` when the
+// app starts. The guard was an async arrow function, so such an app did not start ("is not a constructor"), though the
+// docs register it as it is; and an instance with no `canActivate` of its own is a guard Nest may skip or fail on.
+// Each registration is checked in a Nest app built in process, with no port.
+describe('the guard registered with Nest as it is', () => {
   /** Sends a request through the app's Express instance, as Node hands one over, with no port. */
   function send(app: unknown, method: string, url: string, user?: string): Promise<number> {
     const socket = new PassThrough()
@@ -1167,9 +1168,11 @@ describe('the guard registered with @UseGuards as it is', () => {
     })
   }
 
-  it('lets the app start, and checks each route', async () => {
+  type Registration = 'UseGuards' | 'APP_GUARD useClass' | 'APP_GUARD useValue' | 'useGlobalGuards'
+
+  async function statusesUnder(registration: Registration): Promise<number[]> {
     const { Controller, Delete, Get, Module, UseGuards } = await import('@nestjs/common')
-    const { NestFactory } = await import('@nestjs/core')
+    const { APP_GUARD, NestFactory } = await import('@nestjs/core')
     const adapter = new IamMemoryAdapter<string, string, string, string>({
       assignments: { alice: ['reader'] },
       roles: [{ id: 'reader', name: 'Reader', permissions: [{ action: 'read', resource: 'posts' }] }],
@@ -1198,20 +1201,46 @@ describe('the guard registered with @UseGuards as it is', () => {
       route(Posts.prototype, key, descriptor)
       Object.defineProperty(Posts.prototype, key, descriptor)
     }
-    UseGuards(guard)(Posts)
+    if (registration === 'UseGuards') UseGuards(guard)(Posts)
     Controller('posts')(Posts)
     class AppModule {}
-    Module({ controllers: [Posts] })(AppModule)
+    const providers =
+      registration === 'APP_GUARD useClass'
+        ? [{ provide: APP_GUARD, useClass: guard }]
+        : registration === 'APP_GUARD useValue'
+          ? [{ provide: APP_GUARD, useValue: guard }]
+          : []
+    Module({ controllers: [Posts], providers })(AppModule)
     // Throws what stops the start, rather than ending the process.
     const app = await NestFactory.create(AppModule, { abortOnError: false, logger: false })
     try {
+      if (registration === 'useGlobalGuards') app.useGlobalGuards(guard)
       await app.init()
       const express = app.getHttpAdapter().getInstance()
-      expect(await send(express, 'GET', '/posts/1', 'alice')).toBe(200)
-      expect(await send(express, 'DELETE', '/posts/1', 'alice')).toBe(403)
-      expect(await send(express, 'GET', '/posts/1')).toBe(401)
+      return [
+        await send(express, 'GET', '/posts/1', 'alice'),
+        await send(express, 'DELETE', '/posts/1', 'alice'),
+        await send(express, 'GET', '/posts/1'),
+      ]
     } finally {
       await app.close()
     }
+  }
+
+  it.each<Registration>(['UseGuards', 'APP_GUARD useClass', 'APP_GUARD useValue', 'useGlobalGuards'])(
+    'under %s the app starts, a reader reads, a delete is refused and a signed-out request gets 401',
+    async (registration) => {
+      expect(await statusesUnder(registration)).toEqual([200, 403, 401])
+    },
+  )
+
+  it('an instance Nest builds of it is a guard itself', async () => {
+    const guard = iamNestAccessGuard(makeEngine())
+    const instance = new (guard as unknown as new () => { canActivate?: unknown })()
+    expect(typeof instance.canActivate).toBe('function')
+    const handler = function h() {}
+    Object.defineProperty(handler, '__accessMeta', { value: { action: 'delete', resource: 'post' } })
+    const canActivate = instance.canActivate as (ctx: unknown) => Promise<boolean>
+    await expect(canActivate.call(instance, makeCtx({ handler }))).rejects.toMatchObject({ status: 401 })
   })
 })
