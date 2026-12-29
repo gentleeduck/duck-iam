@@ -231,6 +231,102 @@ export function runAdapterCompliance(
       })
     })
 
+    describe('reads after a second write', () => {
+      // SECURITY: a second save replaces the whole row. An adapter that kept rules, permissions or inherits in child
+      // tables written with `ON CONFLICT DO NOTHING` kept what the second save left out, so taking access away did
+      // nothing; one whose rules table was keyed on the rule id alone moved a rule into another policy; and one whose
+      // role list kept a deleted role offered it as a parent again. Both lists are read before the first write, so a
+      // cache of them that the writes never clear shows too.
+      it('reads every role and policy back whole after each save and delete', async () => {
+        const a = await factory()
+        expect([await a.listRoles(), await a.listPolicies()]).toEqual([[], []])
+        const viewer: AccessControl.IRole = {
+          id: 'viewer',
+          name: 'Viewer',
+          permissions: [{ action: 'read', resource: 'post' }],
+        }
+        const read = { action: 'read', resource: 'post' }
+        const staff = (inherits: string[], permissions: AccessControl.IPermission[]): AccessControl.IRole => ({
+          id: 'staff',
+          inherits,
+          name: 'Staff',
+          permissions,
+        })
+        const rule = (id: string, effect: 'allow' | 'deny', action: string): AccessControl.IRule => ({
+          actions: [action],
+          conditions: { all: [] },
+          effect,
+          id,
+          priority: 10,
+          resources: ['post'],
+        })
+        const policy = (id: string, rules: AccessControl.IRule[]): AccessControl.IPolicy => ({
+          algorithm: 'deny-overrides',
+          id,
+          name: `Policy ${id}`,
+          rules,
+          version: 1,
+        })
+        const byId = <T extends { id: string }>(rows: readonly T[]): T[] =>
+          [...rows].sort((x, y) => (x.id < y.id ? -1 : x.id > y.id ? 1 : 0))
+        /** Every read of the store, to compare whole with what was written. */
+        const stored = async () => ({
+          policies: byId(await a.listPolicies()),
+          policyA: await a.getPolicy('p-a'),
+          policyB: await a.getPolicy('p-b'),
+          roles: byId(await a.listRoles()),
+          staff: await a.getRole('staff'),
+        })
+
+        await a.saveRole(sampleRole)
+        await a.saveRole(viewer)
+        const wide = staff(['editor', 'viewer'], [read, { action: 'delete', resource: 'post' }])
+        const both = policy('p-a', [rule('r1', 'allow', 'read'), rule('r2', 'deny', 'delete')])
+        await a.saveRole(wide)
+        await a.savePolicy(both)
+        expect(await stored()).toEqual({
+          policies: [both],
+          policyA: both,
+          policyB: null,
+          roles: [sampleRole, wide, viewer],
+          staff: wide,
+        })
+
+        const narrow = staff(['viewer'], [read])
+        const one = policy('p-a', [rule('r1', 'allow', 'read')])
+        await a.saveRole(narrow)
+        await a.savePolicy(one)
+        expect(await stored()).toEqual({
+          policies: [one],
+          policyA: one,
+          policyB: null,
+          roles: [sampleRole, narrow, viewer],
+          staff: narrow,
+        })
+
+        // A rule id belongs to its policy: another policy may use it too.
+        const other = policy('p-b', [rule('r1', 'deny', 'export')])
+        await a.savePolicy(other)
+        expect(await stored()).toEqual({
+          policies: [one, other],
+          policyA: one,
+          policyB: other,
+          roles: [sampleRole, narrow, viewer],
+          staff: narrow,
+        })
+
+        await a.deleteRole('staff')
+        await a.deletePolicy('p-b')
+        expect(await stored()).toEqual({
+          policies: [one],
+          policyA: one,
+          policyB: null,
+          roles: [sampleRole, viewer],
+          staff: null,
+        })
+      })
+    })
+
     // Cases where adapters were measured disagreeing. Kept here, not per adapter, so a new adapter cannot miss them.
     describe('cross-adapter edge cases', () => {
       it('deleting a row that is not there is a no-op, not a throw', async () => {
