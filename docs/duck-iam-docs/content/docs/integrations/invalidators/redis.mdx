@@ -136,8 +136,16 @@ const invalidator = createIamRedisInvalidator({
 
 const engine = new IamEngine({ adapter, invalidator })
 
-process.on('SIGTERM', () => engine.dispose())
+// On shutdown, stop taking requests first, then let the subscription go. `server` is your app's HTTP server.
+process.once('SIGTERM', () =>
+  server.close(() => {
+    engine.dispose()
+    process.exit(0)
+  }),
+)
 ```
+
+Dispose the engine only once the server has stopped taking requests. A `SIGTERM` handler replaces Node's own exit, so a handler that only calls `engine.dispose()` left the process serving checks that heard no revoke and published none, each revoke honored up to `cacheTTL` there and on every peer. `healthCheck()` of a disposed engine reports `invalidator: { subscribed: false }`.
 
 `await sub.subscribe(ch)` is load-bearing. The invalidator awaits whatever `subscribe` returns and only latches `subscribed` once it resolves, so awaiting is what makes a NOAUTH or a bad ACL reach `onSubscribeError` instead of vanishing into an unobserved promise.
 
