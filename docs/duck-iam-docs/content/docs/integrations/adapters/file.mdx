@@ -49,6 +49,8 @@ const allowed = await engine.can('user-1', 'read', { type: 'post', attributes: {
 
 <Callout tone="warning" title="Only the last directory is created">
   The adapter calls `mkdir` on the immediate parent **without** `{ recursive: true }`, so a missing grandparent is an error rather than a silently created deep tree. Here the first write creates `/var/lib/myapp` when it is missing. If `/var/lib` is missing too, that write fails with `IAM_FILE_MKDIR_FAILED` (`meta: { path: '/var/lib/myapp', code: 'ENOENT' }`). Create the deeper path in your deploy step.
+
+  The folder is made with mode `0700`, as a new store is made `0600`. Up to 6.0.0 it was made with no mode, so under umask 0 it was `0777` with no sticky bit, and another local user could replace the store in it. A driver whose `mkdir` takes no options makes it as before.
 </Callout>
 
 ## API reference
@@ -98,8 +100,8 @@ export interface IFS {
     data: string,
     options: 'utf8' | { encoding: 'utf8'; mode?: number; flag?: 'wx' },
   ): Promise<void>
-  /** Always called WITHOUT options, so it creates the store's own folder and nothing above it. */
-  mkdir(path: string, options?: { recursive?: boolean }): Promise<unknown>
+  /** Gets `{ mode: 0o700 }`, never `recursive`, so it creates the store's own folder and nothing above it. */
+  mkdir(path: string, options?: { recursive?: boolean; mode?: number }): Promise<unknown>
   /** Optional. Used for the rootDir symlink check when available. */
   realpath?(path: string): Promise<string>
   /** Optional, used with realpath. Tells a link whose target is not there yet from nothing at all. */
