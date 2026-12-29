@@ -447,3 +447,47 @@ describe('the real node:fs/promises', () => {
     }
   })
 })
+
+// The registry of shared stores was keyed by the path as written, so two adapters in one process on one file spelled
+// two ways (through a link, or in another case on a case-insensitive volume) kept two states and two queues, and one's
+// write could put back a grant the other revoked.
+describe('one file store spelled two ways in one process', () => {
+  /** A disk where `/link` leads to `/data`, with no stamps, so each adapter trusts the state it shares. */
+  const linkedDisk = () => {
+    const files = new Map<string, string>([['/data/iam.json', JSON.stringify(seeded)]])
+    const real = (path: string) => path.replace(/^\/link\//, '/data/')
+    const missing = (): never => {
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+    }
+    const fs: IamFile.IFS = {
+      async mkdir() {
+        throw Object.assign(new Error('EEXIST'), { code: 'EEXIST' })
+      },
+      async readFile(path: string) {
+        return files.get(real(path)) ?? missing()
+      },
+      async realpath(path: string) {
+        const at = real(path)
+        if (at === '/data' || files.has(at)) return at
+        return missing()
+      },
+      async writeFile(path: string, data: string) {
+        files.set(real(path), data)
+      },
+    }
+    return fs
+  }
+
+  it('shares one state, so a revoke through one spelling holds through the other', async () => {
+    const fs = linkedDisk()
+    const direct = new IamFileAdapter({ fs, path: PATH, rootDir: ROOT })
+    const linked = new IamFileAdapter({ fs, path: '/link/iam.json' })
+    expect(await direct.getSubjectRoles('alice')).toEqual(['viewer'])
+    expect(await linked.getSubjectRoles('alice')).toEqual(['viewer'])
+    await linked.revokeRole('alice', 'viewer')
+    expect(await direct.getSubjectRoles('alice')).toEqual([])
+    // A write through the first spelling starts from the revoke, so it does not put the grant back.
+    await direct.setSubjectAttributes('bob', { tier: 'gold' })
+    expect(await linked.getSubjectRoles('alice')).toEqual([])
+  })
+})

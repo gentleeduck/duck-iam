@@ -430,8 +430,13 @@ export class IamFileAdapter<
   private _canonicalRoot: string | null = null
   private readonly _fs: TFS
   private readonly _reportPolicyError: (err: Error, rowId: string) => void
-  /** What this adapter shares with every other over the same file in this realm. */
-  private readonly _shared: ISharedStore
+  /**
+   * What this adapter shares with every other over the same file in this realm: the one for the path as written until
+   * {@link IamFileAdapter._sharedByIdentity} has found the file's own path, before the adapter's first read or write.
+   */
+  private _shared: ISharedStore
+  /** {@link IamFileAdapter._sharedByIdentity} while it runs; `null` once the shared store is the file's own. */
+  private _identity: Promise<void> | null | undefined
   /** The {@link ISharedStore.gen} whose state this adapter checked `rootDir` for; another adapter may have read it. */
   private _rootCheckedGen = -1
   /** Whether this adapter has read the file, or used what another read; without a stamp, its first call reads it. */
@@ -490,6 +495,43 @@ export class IamFileAdapter<
   }
 
   /**
+   * Makes {@link IamFileAdapter._shared} the store for the file's own path: the store with every link resolved, or,
+   * when it is not there yet, its folder's with the name joined on. Runs once, before the adapter's first read or
+   * write; a driver without `realpath`, or a path that does not resolve, keeps the path as written.
+   * SECURITY: up to 6.0.1 the registry was keyed by the path as written, so two adapters in one process on one file
+   * spelled two ways, through a link or in another case on a case-insensitive volume, kept two states and two queues,
+   * and one's write could put back a grant the other revoked.
+   * NOTE: a store not there yet, spelled in two cases, is two stores until a new adapter finds the file.
+   */
+  private _sharedByIdentity(): Promise<void> {
+    this._identity ??= (async () => {
+      const realpath = this._fs.realpath
+      let own: string | null = null
+      if (realpath) {
+        for (const [at, name] of [
+          [this._path, ''],
+          [this._parentDir, nodePath.basename(this._path)],
+        ] as const) {
+          try {
+            own = nodePath.join(await realpath.call(this._fs, at), name)
+            break
+          } catch (err) {
+            const code = errorCode(err)
+            if (code && code !== 'ENOENT') throw err
+          }
+        }
+      }
+      if (own !== null && own !== this._path) this._shared = sharedStoreFor(this._fs, own)
+      this._identity = null
+    })().catch((err: unknown) => {
+      // Not resolved: the next call tries again, and this one fails rather than share a store it could not name.
+      this._identity = undefined
+      throw err
+    })
+    return this._identity
+  }
+
+  /**
    * The store file's stamp now: {@link ABSENT} when it is not there, `null` when the driver cannot tell.
    * NOTE: taken by every call, never shared with one in flight: a stat that began before a write another process
    * finished, and announced, would miss it.
@@ -514,6 +556,7 @@ export class IamFileAdapter<
    * in the queue. `rootDir` is checked for this adapter either way.
    */
   private async _base(): Promise<IBase> {
+    if (this._identity !== null) await this._sharedByIdentity()
     const shared = this._shared
     const stamp = await this._stampNow()
     const known = shared.state
@@ -590,7 +633,10 @@ export class IamFileAdapter<
    * read before another process's revoke put the revoked grant back. Now a write runs in the queue, starts from the
    * file as it is, and starts again when the file changed before its rename, up to {@link MAX_WRITE_ATTEMPTS} times.
    */
-  private _mutate(apply: (draft: IamFile.IState<TAction, TResource, TRole, TScope>) => boolean): Promise<boolean> {
+  private async _mutate(
+    apply: (draft: IamFile.IState<TAction, TResource, TRole, TScope>) => boolean,
+  ): Promise<boolean> {
+    if (this._identity !== null) await this._sharedByIdentity()
     const fresh = this._fresh(this._shared.gen)
     return this._inQueue(async () => {
       for (let attempt = 1; ; attempt++) {

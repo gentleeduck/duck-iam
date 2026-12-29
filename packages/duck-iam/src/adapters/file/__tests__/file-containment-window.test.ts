@@ -381,6 +381,9 @@ describe('a state published while the root check runs', () => {
     const loose = new IamFileAdapter({ fs, path: '/root/store.json' })
     const guarded = new IamFileAdapter({ fs, path: '/root/store.json', rootDir: '/root' })
     await loose.listRoles()
+    await guarded.listRoles()
+    // A write the guarded adapter has not checked for, so its next call checks again.
+    await loose.saveRole({ id: 'editor', name: 'Editor', permissions: [] })
     const release = d.hold()
     const checked = guarded.listRoles()
     await new Promise((r) => setTimeout(r, 5))
