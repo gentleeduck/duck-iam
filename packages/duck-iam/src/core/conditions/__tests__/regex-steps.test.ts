@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { detectCatastrophicRegex, EMPTY_ROUND_REASON } from '../conditions.libs'
+import { detectCatastrophicRegex, EMPTY_ROUND_REASON, MAX_REGEX_STEPS, patternSteps } from '../conditions.libs'
 
 // A matcher that backtracks tries every way to read a value before it answers no. Two parts that can read the same
 // characters give it a way for every place to split them, so a short pattern can keep it busy for seconds, or for good.
@@ -274,4 +274,23 @@ describe('a pattern that can take too many steps is refused', () => {
       expect(detectCatastrophicRegex(pattern)).toEqual({ safe: true })
     })
   }
+})
+
+// The validators add up what the patterns of a policy cost with the total the guard holds each pattern to, so the two
+// read one function and cannot drift.
+describe('patternSteps', () => {
+  it('is the total the guard holds a pattern to', () => {
+    for (const patterns of Object.values(FINE)) {
+      for (const pattern of patterns) expect(patternSteps(pattern), pattern).toBeLessThanOrEqual(MAX_REGEX_STEPS)
+    }
+    for (const pattern of [raw`.*foo.*$`, `${OPTIONAL.slice(0, 72)}xyzXYZ_-`, raw`^(\d+)(\d+)(\d+)x`]) {
+      expect(patternSteps(pattern), pattern).toBeGreaterThan(MAX_REGEX_STEPS)
+    }
+  })
+
+  it('counts what compiling costs as well as what running costs', () => {
+    const optional = 'b?c?d?e?f?g?h?i?j?k?l?m?n?o?p?q?r?s?t?u?'
+    expect(patternSteps(`^x${optional}y`)).toBeGreaterThan(patternSteps(`^x${optional.slice(0, 20)}y`))
+    expect(patternSteps('^admin$')).toBeGreaterThan(0)
+  })
 })

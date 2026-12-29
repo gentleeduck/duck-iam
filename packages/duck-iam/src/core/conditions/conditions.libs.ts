@@ -432,16 +432,39 @@ const LATE_START =
 
 /** Judges the pattern as a whole. The rules above name the usual mistakes; this one knows what any other costs. */
 function findTooManySteps(branches: Branches, charsOf: CharsOf): string | null {
-  const steps = countSteps(branches, charsOf, MAX_REGEX_INPUT_LENGTH)
+  const steps = runSteps(branches, charsOf)
   // SECURITY: asked this way round because a pattern without a useful limit counts `Infinity` or `NaN`.
   if (!(steps <= MAX_REGEX_STEPS)) return TOO_MANY_STEPS
   // Only now, since this writes the pattern out once more, without the limits of the count.
-  const compiling = LOOKAHEAD_STEPS * countWaysAhead(branches, charsOf)
+  const compiling = compileSteps(branches, charsOf)
   if (!(steps + compiling <= MAX_REGEX_STEPS)) return compiling > steps ? SLOW_TO_COMPILE : TOO_MANY_STEPS
   // SECURITY: Bun takes each step of such a pattern about 8 times as long as V8, so `(?:a?){6}[a-z]+[a-z]$`, which the
   // count let through, took 1.2 seconds a check there on a value of 2,048 characters. Asked last, so a pattern refused
   // for this alone is one 6.0.0 accepted; see `EMPTY_ROUND_REASON`.
   return steps * stepWeight(branches) <= MAX_REGEX_STEPS ? null : EMPTY_ROUND_REASON
+}
+
+/** The steps a pattern may take on a value of {@link MAX_REGEX_INPUT_LENGTH} characters, as {@link countSteps} bounds them. */
+function runSteps(branches: Branches, charsOf: CharsOf): number {
+  return countSteps(branches, charsOf, MAX_REGEX_INPUT_LENGTH)
+}
+
+/** What compiling a pattern costs, in the same steps. Writes the pattern out without the limits of the count. */
+function compileSteps(branches: Branches, charsOf: CharsOf): number {
+  return LOOKAHEAD_STEPS * countWaysAhead(branches, charsOf)
+}
+
+/**
+ * The steps `pattern` takes on a value of {@link MAX_REGEX_INPUT_LENGTH} characters with what compiling it costs: the
+ * total {@link detectCatastrophicRegex} holds each pattern to {@link MAX_REGEX_STEPS}, for a limit on many patterns
+ * together. `Infinity` for a pattern whose steps alone pass the limit, which is not compiled.
+ * NOTE: the validators read it, so the limit on one pattern and the limit on a policy's patterns cannot drift.
+ */
+export function patternSteps(pattern: string): number {
+  const branches = parseRegex(pattern)
+  const charsOf = charReader(pattern)
+  const steps = runSteps(branches, charsOf)
+  return steps <= MAX_REGEX_STEPS ? steps + compileSteps(branches, charsOf) : Number.POSITIVE_INFINITY
 }
 
 /**
