@@ -130,6 +130,9 @@ export async function inviteMember(workspaceId: string, email: string, role: str
   const { users } = await import('@/lib/db/schema')
   const [user] = await db.select().from(users).where(eq(users.email, parsed.data.email)).limit(1)
   if (!user) throw new Error('User not found')
+  // SECURITY: signing up does not prove an address. Whoever registers a colleague's email first holds that user row,
+  // so an invite by email would add them. Only an address verified through the link `lib/auth.ts` sends is invited.
+  if (!user.emailVerified) throw new Error('That user has not verified their email address yet')
 
   // Check if already a member
   const existing = await getWorkspaceMembership(workspaceId, user.id)

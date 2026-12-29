@@ -144,11 +144,13 @@ async function seed() {
   console.log('Seeding users...')
   // Password hash for "password123" using better-auth's default bcrypt
   // In seed we insert directly - users can also register via the UI
+  // The demo accounts count as verified, so they can be invited. A user who registers verifies through the link the
+  // server logs (see lib/auth.ts) before an invite can add them.
   const demoUsers = [
-    { id: 'user-alice', name: 'Alice Johnson', email: 'alice@example.com' },
-    { id: 'user-bob', name: 'Bob Smith', email: 'bob@example.com' },
-    { id: 'user-charlie', name: 'Charlie Davis', email: 'charlie@example.com' },
-    { id: 'user-diana', name: 'Diana Lee', email: 'diana@example.com' },
+    { id: 'user-alice', name: 'Alice Johnson', email: 'alice@example.com', emailVerified: true },
+    { id: 'user-bob', name: 'Bob Smith', email: 'bob@example.com', emailVerified: true },
+    { id: 'user-charlie', name: 'Charlie Davis', email: 'charlie@example.com', emailVerified: true },
+    { id: 'user-diana', name: 'Diana Lee', email: 'diana@example.com', emailVerified: true },
   ]
 
   await db.insert(users).values(demoUsers)
