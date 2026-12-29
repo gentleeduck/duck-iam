@@ -446,12 +446,16 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `shared/__tests__/assignment-target.test.ts` | 12 | iamIsForeignKeyViolation recognises every dialect its docblock claims |
 | `shared/__tests__/attribute-narrowing.test.ts` | 24 | iamIsAttributeValue |
 | `shared/__tests__/cache.test.ts` | 43 | IamLRUCache |
+| `shared/__tests__/duplicate-json-key.test.ts` | 13 | iamDuplicateJsonKey |
+| `shared/__tests__/json-number-kept.test.ts` | 19 | iamKeepsJsonNumber and large whole numbers |
 | `shared/__tests__/keys-canonical-image.test.ts` | 17 | iamParsePermissionKey rejects anything outside the builder image |
 | `shared/__tests__/keys.test.ts` | 29 | iamBuildPermissionKey() |
 | `shared/__tests__/permission-map-scope-blindness.test.ts` | 7 | allowedActions and hasAnyOn ignore scope and record id; can() does not |
+| `shared/__tests__/pg-grant-key.test.ts` | 4 | iamAssertPgGrantKeyFits |
+| `shared/__tests__/row-copy-realm.test.ts` | 4 | row copies and errors of another realm |
 | `shared/__tests__/row-error-reporter.test.ts` | 4 | iamRowErrorReporter |
 | `shared/__tests__/shared-errors.test.ts` | 15 | iamAssertAssignableScope |
-| **Subtotal** | **151** | |
+| **Subtotal** | **191** | |
 
 ---
 
@@ -501,4 +505,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 8 | 151 |
 | Package surface | 14 | 232 |
 | Other | 1 | 4 |
-| **Total** | **383** | **12019** |
+| **Total** | **387** | **12059** |
