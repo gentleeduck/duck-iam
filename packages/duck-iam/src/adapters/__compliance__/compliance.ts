@@ -30,6 +30,12 @@ const sampleRole: AccessControl.IRole = {
   permissions: [{ action: 'read', resource: 'post' }],
 }
 
+/**
+ * Ids that begin with ones the clauses ask about: `org-10` begins with `org-1`, and `user-10` with `user-1`. A clause
+ * holds one beside the id it asks about, so a read or a revoke that matches by prefix reaches it and fails there.
+ */
+const PREFIXED = { scope: 'org-10', subject: 'user-10' } as const
+
 /** Parses a row as one arrives at runtime (HTTP body, config file), so tests can pass shapes the types forbid. */
 function fromJson(json: string) {
   return JSON.parse(json)
@@ -605,14 +611,16 @@ export function runAdapterCompliance(
         })
       }
 
+      // SECURITY: the grant at `org-10` stays. A revoke that matched the scope by prefix lifted a ban there too.
       it('revokeRole with scope removes only the scoped assignment', async () => {
         const a = await seeded(factory)
         await a.assignRole('user-1', 'editor')
         await a.assignRole('user-1', 'editor', 'org-1')
+        await a.assignRole('user-1', 'editor', PREFIXED.scope)
         await a.revokeRole('user-1', 'editor', 'org-1')
         expect(await a.getSubjectRoles('user-1')).toEqual(['editor'])
         if (supports.getSubjectScopedRoles) {
-          expect(await requireScoped(a)('user-1')).toEqual([])
+          expect(await requireScoped(a)('user-1')).toEqual([{ role: 'editor', scope: PREFIXED.scope }])
         }
       })
 
@@ -877,20 +885,26 @@ export function runAdapterCompliance(
         expect((await a.getSubjectAttributes('user-1')).team).toBe('B')
       })
 
+      // SECURITY: `user-10` begins with `user-1`. A read that matched the subject by prefix handed one the other's grants.
       it('assignments are isolated per subject', async () => {
         const a = await seeded(factory)
         await a.assignRole('user-1', 'editor')
-        await a.assignRole('user-2', 'viewer')
+        await a.assignRole(PREFIXED.subject, 'viewer')
+        await a.assignRole(PREFIXED.subject, 'editor', 'org-1')
         expect((await a.getSubjectRoles('user-1')).sort()).toEqual(['editor'])
-        expect((await a.getSubjectRoles('user-2')).sort()).toEqual(['viewer'])
+        expect((await a.getSubjectRoles(PREFIXED.subject)).sort()).toEqual(['viewer'])
+        if (supports.getSubjectScopedRoles) {
+          expect(await requireScoped(a)('user-1')).toEqual([])
+          expect(await requireScoped(a)(PREFIXED.subject)).toEqual([{ role: 'editor', scope: 'org-1' }])
+        }
       })
 
       it('attributes are isolated per subject', async () => {
         const a = await factory()
         await a.setSubjectAttributes('user-1', { team: 'A' })
-        await a.setSubjectAttributes('user-2', { team: 'B' })
-        expect((await a.getSubjectAttributes('user-1')).team).toBe('A')
-        expect((await a.getSubjectAttributes('user-2')).team).toBe('B')
+        await a.setSubjectAttributes(PREFIXED.subject, { plan: 'pro', team: 'B' })
+        expect(await a.getSubjectAttributes('user-1')).toEqual({ team: 'A' })
+        expect(await a.getSubjectAttributes(PREFIXED.subject)).toEqual({ plan: 'pro', team: 'B' })
       })
     })
   })
