@@ -3,7 +3,7 @@ title: Next.js app router
 description: Route handler wrapper, server component checks, permission maps, edge middleware, and admin handlers for the Next.js app router
 section: Integrations
 ---
-`@gentleduck/iam/server/next` covers four places a Next.js app router application can ask for a decision: `middleware.ts` at the edge, a route handler, a server component or server action, and a layout that hydrates the client. Everything is built on the fetch-API `Request`, so nothing here imports `next`. The shared extraction and audit behaviour lives in [generic helpers](/duck-iam/integrations/server/generic); this page documents only what Next.js adds.
+`@gentleduck/iam/server/next` covers four places a Next.js app router application can ask for a decision: the proxy before routing (`proxy.ts` in Next 16, `middleware.ts` before it), a route handler, a server component or server action, and a layout that hydrates the client. Everything is built on the fetch-API `Request`, so nothing here imports `next`. The shared extraction and audit behaviour lives in [generic helpers](/duck-iam/integrations/server/generic); this page documents only what Next.js adds.
 
 ## Install
 
@@ -27,7 +27,7 @@ All the runtime exports carry the `iam` prefix since 5.0.0. `withAccess`, `check
 
 | Helper | Where it runs | Granularity | Resource id | Environment |
 | --- | --- | --- | --- | --- |
-| `createIamNextMiddleware` | `middleware.ts`, before routing | path prefix or regex | only what `getResourceId` reads from the URL | from the request |
+| `createIamNextMiddleware` | the proxy, before routing | path prefix or regex | only what `getResourceId` reads from the URL | from the request |
 | `withIamAccess` | route handler | route plus resource id | `params.id`, or `getResourceId` | from the request |
 | `checkIamAccess`, `checkIamAccessWith` | server component, server action | one explicit check | you pass it | you pass it |
 | `getIamPermissions` | layout, server component | batch for client hydration | per check | you pass it |
@@ -52,9 +52,9 @@ shared.duckIamEngine ??= new IamEngine({ adapter: new IamMemoryAdapter() })
 export const engine: IamEngine = shared.duckIamEngine
 ```
 
-A module-scope `export const engine = new IamEngine(...)` gives each bundle an engine of its own, with its own caches. An `engine.admin` write clears only its own, so a revoke through the admin handlers stays granted in the proxy and the server components until their `cacheTTL` runs out, 60 seconds by default. Over the memory adapter each copy even has its own store, and over the [file adapter](/duck-iam/integrations/adapters/file) up to 6.0.1 each kept its own copy of the file. Up to 6.0.1 this page showed the module-scope engine.
+A module-scope `export const engine = new IamEngine(...)` gives each bundle an engine of its own, with its own caches. An `engine.admin` write clears only its own, so a revoke through the admin handlers stays granted in the proxy and the server components until their `cacheTTL` runs out, 60 seconds by default. Over the memory adapter each copy even has its own store, and over the [file adapter](/duck-iam/integrations/adapters/file) up to 6.0.0 each kept its own copy of the file. Up to 6.0.0 this page showed the module-scope engine.
 
-That covers everything on the nodejs runtime: the proxy (`proxy.ts` in Next 16, or a middleware with `runtime: 'nodejs'`), route handlers, server components, server actions and the Pages Router. Edge middleware runs in a realm of its own and cannot share it. Give the engine there a short `cacheTTL`, such as 5 seconds, or an [invalidator](/duck-iam/integrations/invalidators/redis) whose bus reaches it, so a write made on the nodejs side reaches the gate.
+That covers everything on the nodejs runtime: the proxy (`proxy.ts` in Next 16, or a `middleware.ts` with `runtime: 'nodejs'`), route handlers, server components, server actions and the Pages Router. Code on the Edge runtime cannot share it: a middleware on the edge, and a route handler or page with `export const runtime = 'edge'`. Each Edge realm builds an engine of its own. It sees a write made on the nodejs side only through a store both runtimes read, such as the [HTTP adapter](/duck-iam/integrations/adapters/http) or a database driver built for the edge, never the memory or file adapter, whose store is its own. No invalidator in the package runs on the Edge runtime, so give the engine there a short `cacheTTL`, such as 5 seconds: a revoke reaches it when its cache entry expires. Keep the gate on nodejs, as the [proxy sample](#createiamnextmiddleware) does, unless it has to run at the edge.
 
 <Step>Write one `getUserId` and reuse it</Step>
 
@@ -93,7 +93,7 @@ The engine keeps its own caches for `cacheTTL`, and an admin write clears them. 
 
 ## One guarded request
 
-This sequence diagram traces `DELETE /api/posts/42` through both server-side layers: `middleware.ts` first, then the wrapped route handler. Each layer runs its own `getUserId` and its own `engine.can()`.
+This sequence diagram traces `DELETE /api/posts/42` through both server-side layers: the proxy first, then the wrapped route handler. Each layer runs its own `getUserId` and its own `engine.can()`.
 
 <MermaidDiagram chart={`sequenceDiagram
     participant C as Client
@@ -128,7 +128,7 @@ This sequence diagram traces `DELETE /api/posts/42` through both server-side lay
         R-->>C: 403 Forbidden
     end`} />
 
-The two layers are independent: the middleware runs before routing, so it knows no resource id unless `getResourceId` reads one from the URL, and the wrapper never sees which rule matched. A request that only the middleware protects is gated by route shape alone; a request that only `withIamAccess` protects still reaches the Next.js router. Running both is the normal arrangement: a cheap shape check at the edge, a precise check with `params.id` in the handler.
+The two layers are independent: the middleware runs before routing, so it knows no resource id unless `getResourceId` reads one from the URL, and the wrapper never sees which rule matched. A request that only the middleware protects is gated by route shape alone, and only when the proxy runs on it: see the `matcher` warning under [`createIamNextMiddleware`](#createiamnextmiddleware). A request that only `withIamAccess` protects still reaches the Next.js router. Running both is the normal arrangement: a shape check in the proxy, a precise check with `params.id` in the handler. A server action is never covered by a proxy rule, so check inside it; see [Which path a rule sees](#which-path-a-rule-sees).
 
 ## `withIamAccess`
 
@@ -358,11 +358,11 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
 
 The `<Suspense>` is there for [Cache Components](#checkiamaccess), as in the page above: the pages under it render once the map is built. Build the map on each request, never inside `"use cache"` or `unstable_cache`, which would keep a revoked grant in it for their cache life.
 
-The result holds only the keys you asked for, so consume it as `IamClient.PartialPermissionMap` on the client. A rule on `environment.*` needs the `environment` argument, and a rule on `resource.attributes.*` needs `attributes` on the check itself. Without them a condition that needs a value is false and a negated one (`neq`, `nin`, `not_contains`, `not_exists`) is true, so the map can differ from what `can()` answers in the handler. `engine.permissions()` throws when `subjectId` is empty or longer than 1024 characters or when the batch exceeds 1024 checks. Key format, escaping, and staleness are on the [PermissionMap reference](/duck-iam/integrations/client/permission-map); the consuming side is [client/react](/duck-iam/integrations/client/react).
+The result holds only the keys you asked for, so consume it as `IamClient.PartialPermissionMap` on the client. A rule on `environment.*` needs the `environment` argument, and a rule on `resource.attributes.*` needs `attributes` on the check itself. Without them a condition that needs a value is false and a negated one (`neq`, `nin`, `not_contains`, `not_exists`) is true, so the map can differ from what `can()` answers in the handler. `engine.permissions()` throws when `subjectId` is empty or longer than 1024 characters, when the batch exceeds 1024 checks, and with `IAM_VALIDATION_FAILED` when a check holds something other than text, such as a numeric id from a SQL row, or a scope longer than 1024 characters. Pass `String(row.id)`. Key format, escaping, and staleness are on the [PermissionMap reference](/duck-iam/integrations/client/permission-map); the consuming side is [client/react](/duck-iam/integrations/client/react).
 
 ## `createIamNextMiddleware`
 
-Builds an `async (req) => Response | null` for `middleware.ts`. `null` means "not my problem, carry on".
+Builds an `async (req) => Response | null` for the proxy, `proxy.ts` in Next 16 or `middleware.ts` before it. `null` means "not my problem, carry on".
 
 ```ts
 export function createIamNextMiddleware<
@@ -391,17 +391,18 @@ export function createIamNextMiddleware<
 
 A hook must answer with a `Response`. One that answers nothing, as a hook that only logs does in plain JavaScript or through a cast, gets the default response. Before 6.0.0 the middleware gave back nothing too, which `?? NextResponse.next()` reads as "go on", so a refused request reached the page. The same holds for `onError` in `withIamAccess` and for the admin handlers' hooks.
 
-Rule fields:
+Rule fields, each read once, by name, when the middleware is built. A rule changed afterwards reaches nothing, and a key a rule does not read, such as `actions`, is refused with `IAM_SERVER_OPTION_INVALID`:
 
 | Field | Type | Required | Meaning |
 | --- | --- | --- | --- |
-| `pattern` | `string \| RegExp` | yes | A string is a `pathname.startsWith(pattern)` prefix test, so `'/admin'` also matches `/administrator`; one that ends in `/` also matches the path without it, beside the first rule that matches that path as a prefix, and both must allow. A RegExp is `pattern.test(pathname)`. A string that could match no request is refused when the middleware is built, see below. The `g` and `y` flags are dropped when the middleware is built: such a RegExp remembers where it stopped and would miss every second request. |
+| `pattern` | `string \| RegExp` | yes | A string is a `pathname.startsWith(pattern)` prefix test, so `'/admin'` also matches `/administrator`; one that ends in `/` also matches the path without it, beside the first rule that matches that path as a prefix, and both must allow. A RegExp is `pattern.test(pathname)`. A string that could match no request is refused when the middleware is built, see below. A RegExp with `g` or `y` is matched through a copy of its own without `g`: such a RegExp remembers where it stopped and would miss every second request. The copy keeps `y`, which anchors the pattern at the start of the path, and it starts there on each request. Up to 6.0.0 `y` was dropped too, and with it the anchor, so a lax rule listed first matched a path a stricter rule after it was meant to check. |
 | `resource` | `TResource` | yes | Resource type for the check. |
 | `action` | `TAction` | no | Falls back to `iamActionForMethod(req.method)`; an unmapped method yields the reserved refusal token, **not** `'read'`. |
 | `scope` | `TScope` | no | Fixed scope for the rule. Wins over `getScope`. |
 
 ```ts
-// middleware.ts
+// proxy.ts, on the nodejs runtime with the one engine from lib/engine.ts.
+// Before Next 16, name it middleware.ts, export the function as `middleware` and add `runtime: 'nodejs'` to `config`.
 import { NextResponse } from 'next/server'
 import { createIamNextMiddleware } from '@gentleduck/iam/server/next'
 import { engine } from '@/lib/engine'
@@ -416,12 +417,17 @@ const check = createIamNextMiddleware(engine, {
   ],
 })
 
-export async function middleware(req: Request) {
+export async function proxy(req: Request) {
   return (await check(req)) ?? NextResponse.next()
 }
 
+// Paths only: no `has` or `missing` condition on a header the client sends.
 export const config = { matcher: ['/api/:path*'] }
 ```
+
+The proxy must run on every request a rule covers. A `has` or `missing` condition in the `matcher` on a header the client sends lets any caller skip every rule, pages and server actions alike. Next's Content Security Policy guide shows one: `missing: [{ type: 'header', key: 'next-router-prefetch' }, { type: 'header', key: 'purpose', value: 'prefetch' }]`, so a request that sends `Purpose: prefetch` gets the full guarded page with no check. Keep such conditions out of the IAM proxy's `matcher`: skip the prefetch inside the function, after the check, or check in the page as well.
+
+A page or route handler behind a rule must not be kept by a shared cache. Send no `public` or `s-maxage` `Cache-Control` on its answer, or a CDN answers the next caller from its copy and the proxy never runs. A route handler that answers a guarded `GET` says `Cache-Control: private, no-store`.
 
 ### Which path a rule sees
 
@@ -436,10 +442,16 @@ const check = createIamNextMiddleware(engine, { basePath: '/app', getUserId, rul
 Without it a `/admin` rule does not match those requests, and they pass unchecked.
 
 <Callout tone="warning" title="A rule sees the path before the rewrites">
-Middleware runs before the rewrites in `next.config`, so a rule sees the path the client asked for, not the page a rewrite serves for it. With the rewrite `{ source: '/dashboard', destination: '/admin' }`, a `/admin` rule does not cover the admin page at `/dashboard`, nor the server actions on that page, which post to `/dashboard` as well. A route handler is no different: with `{ source: '/api/v1/:path*', destination: '/api/:path*' }`, an `/api/posts` rule does not cover `/api/v1/posts`. A `NextResponse.rewrite()` of your own after the check is the same again. So check where the code runs: in the page and in each of its server actions with [`checkIamAccess`](#checkiamaccess), and in a route handler with [`withIamAccess`](#withiamaccess). Or give each rewrite source a rule of its own and make sure the middleware's `matcher` covers it.
+Middleware runs before the rewrites in `next.config`, so a rule sees the path the client asked for, not the page a rewrite serves for it. With the rewrite `{ source: '/dashboard', destination: '/admin' }`, a `/admin` rule does not cover the admin page at `/dashboard`, nor the server actions on that page, which post to `/dashboard` as well. A route handler is no different: with `{ source: '/api/v1/:path*', destination: '/api/:path*' }`, an `/api/posts` rule does not cover `/api/v1/posts`. A `NextResponse.rewrite()` of your own after the check is the same again. So check where the code runs: in the page and in each of its server actions with [`checkIamAccess`](#checkiamaccess), and in a route handler with [`withIamAccess`](#withiamaccess). For a page or a route handler you may instead give each rewrite source a rule of its own, with a `matcher` that runs the proxy on it. A server action has no such way out; see below.
 
 A rewrite to an outside server, such as `{ source: '/api/:path*', destination: 'http://backend/api/:path*' }`, needs the check in that server. A rule matches the path with case, as Next routes its own pages, so `/api/Admin/1` matches no `/api/admin` rule and passes unchecked, and an Express backend serves it as `/api/admin/1`. Guard the route where the backend serves it.
 </Callout>
+
+<Callout tone="warning" title="A rule never covers a server action">
+Next runs a server action posted to any page whose Server Components import its module. It picks the action by the id the request carries, which the page's public JavaScript holds, not by the path. So an action that lives under `/admin` runs from a `POST` to an unguarded page that imports it, such as a root layout with a sign-out form from a shared `app/actions.ts`, and a `/admin` rule never sees it. Check inside every action with [`checkIamAccess`](#checkiamaccess) or `checkIamAccessWith`, on the org or the row the action takes. Up to 6.0.0 this page said an action posts to its page's path, and offered a rule of its own as a way to guard it.
+</Callout>
+
+An intercepting route, such as `app/feed/(..)photo/[id]`, renders on a soft navigation under the path of the route it intercepts: the URL, and the path a rule sees, is `/photo/42`, not `/feed`. A rule on the intercepting route's own folder never covers it. Give the intercepted path a rule, or check in the page.
 
 Order matters, because `rules.find()` stops at the first hit. A broad `'/api'` rule placed first shadows every narrower rule after it.
 
@@ -471,7 +483,7 @@ Normalisation itself matters for a third reason: `//admin` and `/%61dmin` both s
 `createIamNextMiddleware` **does** pass an environment. Its `getEnvironment` defaults to `iamExtractEnvironment({ headers, method, url })`, the same as `withIamAccess`. This was once the one integration that passed nothing at all, so a rule keyed on `environment.userAgent` was inert exactly where a Next app puts its edge checks.
 
 <Callout tone="info" title="The middleware is not a cache-free gate">
-`createIamNextMiddleware` calls `engine.can()`, which resolves the subject through your adapter exactly like the route-handler path. On the Edge runtime that means your adapter must be edge-compatible (memory, HTTP, or an edge-capable driver). It is the earliest gate available, not a cheaper one.
+`createIamNextMiddleware` calls `engine.can()`, which resolves the subject through your adapter exactly like the route-handler path. On the Edge runtime that engine is one of its own, see [Setup](#setup): its adapter must read the store the nodejs side writes, such as the HTTP adapter or an edge database driver, never the memory or file adapter. It is the earliest gate available, not a cheaper one.
 </Callout>
 
 ## Error mapping
@@ -484,6 +496,7 @@ Normalisation itself matters for a third reason: `//admin` and `/%61dmin` both s
 | `engine.can()` returns `false` | middleware, wrapper | `403`. Fixed in the wrapper; `onDenied` in the middleware |
 | any extractor throws or rejects, `getUserId` included | middleware, wrapper | `onError`, default 500. `getScope`, `getResourceId` and `getEnvironment` are typed as synchronous, but one that is `async` in plain JavaScript or through a cast is awaited too; up to 6.0.0 the engine took its promise for the value, and a rejection stopped the process |
 | `engine.can()` rejects | middleware, wrapper | `onError`, default 500 |
+| `onDenied` or `onUnauthorized` throws or rejects | middleware, admin handlers | `onError`, default 500, and a throwing `onError` gets the fixed 500. Up to 6.0.0 the error went on to Next's own error handler, which may echo its message to the client |
 | the wrapped handler throws | wrapper | not caught; Next.js reports it |
 
 A blank subject id is refused by `iamIsSubjectId` at this layer, not by the engine: `engine.can` guards `length === 0`, not `trim()`, so `'   '` is a perfectly good cache key to it and any assignment stored under that key would grant its permissions.
@@ -522,9 +535,11 @@ export const GET = withIamAccess(engine, 'read', 'report', handler, {
 })
 ```
 
+Have `handler` answer a guarded `GET` with `Cache-Control: private, no-store`, as in `Response.json(report, { headers: { 'cache-control': 'private, no-store' } })`, so no shared cache keeps one caller's report for the next.
+
 ## Admin route handlers
 
-`createIamAdminHandlers` returns six pre-bound app-router handlers.
+`createIamAdminHandlers` returns seven pre-bound app-router handlers.
 
 ```ts
 export function createIamAdminHandlers<
@@ -542,6 +557,7 @@ export function createIamAdminHandlers<
   saveRole: RouteHandler
   assignRole: RouteHandler
   revokeRole: RouteHandler
+  revokeScopedRole: RouteHandler
 }
 ```
 
@@ -555,7 +571,10 @@ export const h = createIamAdminHandlers(engine, {
   authorize: async (req) => {
     const session = await getSession(req)
     // An impersonated session belongs to the target, so refuse it: support acting as an admin is not an admin.
-    return session?.user?.role === 'platform-admin' && !session.actingAs ? { id: session.user.id } : false
+    if (!session?.user || session.actingAs) return false
+    // Ask the engine, with no scope, so a suspension or a ban on the admin applies and an org admin is refused.
+    const isAdmin = await engine.can(session.user.id, 'manage', { type: 'access-admin', attributes: {} })
+    return isAdmin ? { id: session.user.id } : false
   },
   onAdminMutation: (event) => auditLog.write(event),
   redactPath: (p) => p.replace(/(\/subjects\/)[^/]+/, '$1:id'),
@@ -572,16 +591,22 @@ export const POST = h.assignRole
 
 // app/api/admin/subjects/[id]/roles/[roleId]/route.ts
 export const DELETE = h.revokeRole
+
+// app/api/admin/subjects/[id]/roles/[roleId]/scopes/[scope]/route.ts
+export const DELETE = h.revokeScopedRole
 ```
+
+`authorize` asks the engine rather than reading a role off the session, so a suspension or a ban on the admin applies. Asked with no scope, it passes only a grant held outside every org. These handlers read and write the whole store, every tenant's roles and policies included, so admit platform admins only, and give an org admin page routes of its own with the scope fixed to the org.
 
 | Handler | Engine call | Audit `action` / `target` | `targetId` |
 | --- | --- | --- | --- |
-| `listPolicies` | `admin.listPolicies()` | none (reads never audit) | — |
-| `listRoles` | `admin.listRoles()` | none | — |
+| `listPolicies` | `admin.listPolicies()`, answered with `Cache-Control: no-store` | none (reads never audit) | — |
+| `listRoles` | `admin.listRoles()`, answered with `Cache-Control: no-store` | none | — |
 | `savePolicy` | `admin.savePolicy(await req.json())` | `replace` / `policy` | the `id` in the body |
-| `saveRole` | `admin.saveRole(await req.json())` | `replace` / `role` | the `id` in the body |
-| `assignRole` | `admin.assignRole(params.id, body.roleId, body.scope)` | `create` / `role-assignment` | `params.id` |
-| `revokeRole` | `admin.revokeRole(params.id, params.roleId)` | `delete` / `role-assignment` | `params.id` |
+| `saveRole` | `admin.saveRole(await req.json())`; a role or permission with a key it does not read is refused with 400 and `UNKNOWN_FIELD` | `replace` / `role` | the `id` in the body |
+| `assignRole` | `admin.assignRole(params.id, body.roleId, body.scope)`; any other body key, such as `expiresAt`, is refused with 400 and `INVALID_FIELD` | `create` / `role-assignment` | `params.id` |
+| `revokeRole` | `admin.revokeRole(params.id, params.roleId)`, in every scope | `delete` / `role-assignment` | `params.id` |
+| `revokeScopedRole` | `admin.revokeRole(params.id, params.roleId, params.scope)` | `delete` / `role-assignment` | `params.id` |
 
 `event.path` is `new URL(req.url).pathname`, falling back to the raw `req.url` when the URL cannot be parsed. Route params are resolved before the audit wrapper runs, so a rejecting `ctx.params` produces the `onError` response and no audit event.
 
@@ -598,7 +623,7 @@ export const DELETE = h.revokeRole
 | `allowStringActor` | `boolean` | `false` | Lets `authorize` answer a bare string, taken as the caller's subject id. Only `true` turns it on. Off, every string is refused, since `'denied'`, a role id and a claim sent as text look like a subject id. Text that reads as a claim, such as `'false'` or `'0'`, is refused even when it is on. |
 | `redactPath` | `(path: string) => string` | identity | Rewrites `event.path` before the hook. |
 | `onAuditHookError` | `(err, event) => void` | `console.error` | Sink for a throwing hook. |
-| `includeErrorMessage` | `boolean` | `false` | `event.error` becomes `err.message` instead of the class name. |
+| `includeErrorMessage` | `boolean` | `false` | `event.error` becomes `err.message` instead of the class name. Only a boolean: any other value throws `IAM_SERVER_OPTION_INVALID` when the handlers are built. |
 
 Up to 6.0.0 `authorize` got only the Request, before the params were read. Next decodes the params a handler acts on, so for `DELETE /api/admin/subjects/%72oot/roles/platform-admin` the write acts on `root` while `req.url` still says `%72oot`, and a gate that read the target from the URL let it through. A gate that read `req.json()` used the body up, and the write then answered `400` with `MALFORMED_JSON`. Params that reject now reach `onError` before `authorize` runs.
 
@@ -609,11 +634,11 @@ Up to 6.0.0 `authorize` got only the Request, before the params were read. Next 
 </Callout>
 
 <Callout tone="warning" title="CSRF check is on by default">
-All six handlers (the two reads included) run `iamDefaultCsrfCheck` **before** `authorize`, refusing a browser request from another origin, a sibling subdomain included, and a `POST`, `PUT` or `PATCH` whose body is not JSON. The answer is `403 { error: 'Forbidden (CSRF check failed)' }`, and no audit event fires. That response is fixed and not covered by `onUnauthorized` or `onError`. A predicate that throws is also a 403. Requests with neither `Sec-Fetch-Site` nor `Origin` (curl, server-to-server) pass and must be gated by bearer or mTLS auth inside `authorize`; their writes must still be sent as JSON. A one-time `console.info` names the change when you did not pass `csrfCheck` explicitly.
+All seven handlers (the two reads included) run `iamDefaultCsrfCheck` **before** `authorize`, refusing a browser request from another origin, a sibling subdomain included, and a `POST`, `PUT` or `PATCH` whose `Content-Type` is not `application/json`. A `+json` type is refused too, as on every framework. The answer is `403 { error: 'Forbidden (CSRF check failed)' }`, and no audit event fires. That response is fixed and not covered by `onUnauthorized` or `onError`. A predicate that throws is also a 403. Requests with neither `Sec-Fetch-Site` nor `Origin` (curl, server-to-server) pass and must be gated by bearer or mTLS auth inside `authorize`; their writes must still say `Content-Type: application/json`, a `DELETE` included. A `csrfCheck` of your own must answer `true`; an admin UI on another subdomain needs one that allows its origin, read with `iamRequestHeader`, as the [generic helpers page](/duck-iam/integrations/server/generic#iamdefaultcsrfcheck) shows. A one-time `console.info` names the change when you did not pass `csrfCheck` explicitly.
 </Callout>
 
 <Callout tone="warning" title="DELETE /subjects/:id/roles/:roleId is unscoped">
-`assignRole` accepts `scope` in the body; `revokeRole` does not. It calls `admin.revokeRole(subjectId, roleId)` with no third argument, and the adapter contract for an omitted scope is **remove every assignment for that role, across every scope**. One `DELETE` against a subject holding that role in five tenants removes all five. To drop a single scoped assignment, write your own route calling `engine.admin.revokeRole(subjectId, roleId, scope)`. See [scoped roles](/duck-iam/core/roles/scoped).
+`assignRole` accepts `scope` in the body; `revokeRole` does not. It calls `admin.revokeRole(subjectId, roleId)` with no third argument, and the adapter contract for an omitted scope is **remove every assignment for that role, across every scope**. One `DELETE` against a subject holding that role in five tenants removes all five. To drop a single scoped assignment, export `revokeScopedRole` at `subjects/[id]/roles/[roleId]/scopes/[scope]`, which runs the CSRF check, `authorize` and the audit event as the other writes do. Up to 6.0.0 there was no such handler and this page said to write your own route, which ran with none of the three; remove such a route. See [scoped roles](/duck-iam/core/roles/scoped).
 </Callout>
 
 <Callout tone="info" title="Malformed JSON is a 400, not a 500">
@@ -622,7 +647,7 @@ Next and Hono are the two adapters that parse the admin body themselves, inside 
 
 A write the store refuses with an `IamError` whose code the error registry files under a 4xx answers that status with `{ error, code }`, and skips `onError`, as a validation failure does. A grant of a role the store does not hold answers `404 { error: 'Not found', code: 'IAM_ROLE_NOT_FOUND' }`, and the scope `*` on a grant `400 { error: 'Bad request', code: 'IAM_SCOPE_INVALID' }`. Up to 6.0.0 both answered 500. Any other error, one that only claims a 4xx included, is still a 500 through `onError`, and a read keeps `onError` for every error, since it takes nothing from the caller.
 
-Rate limiting is out of scope; put it in `middleware.ts` in front of `/api/admin/`.
+Rate limiting is out of scope; put it in the proxy in front of `/api/admin/`.
 
 ## API reference
 
@@ -631,8 +656,8 @@ Rate limiting is out of scope; put it in `middleware.ts` in front of `/api/admin
 | `withIamAccess(engine, action, resourceType, handler, opts?)` | function | Route-handler wrapper; `getUserId` required |
 | `checkIamAccess(engine, subjectId, action, resourceType, resourceId?)` and `checkIamAccessWith(engine, subjectId, action, resourceType, { resourceId?, scope?, environment?, attributes? }?)` | function | Boolean check for server components and actions |
 | `getIamPermissions(engine, subjectId, checks, environment?)` | function | Permission map for client hydration |
-| `createIamNextMiddleware(engine, opts)` | function | `(req) => Response \| null` for `middleware.ts` |
-| `createIamAdminHandlers(engine, opts)` | function | Six pre-bound admin route handlers |
+| `createIamNextMiddleware(engine, opts)` | function | `(req) => Response \| null` for the proxy |
+| `createIamAdminHandlers(engine, opts)` | function | Seven pre-bound admin route handlers |
 | `IamNext.IWithAccessOptions<TScope, TAction, TResource>` | interface | `getUserId`, `getEnvironment`, `scope`, `getScope`, `getResourceId`, `getResourceAttributes`, `onError` |
 | `IamNext.IMiddlewareOptions<TAction, TResource, TScope>` | interface | `rules`, `getUserId`, `getEnvironment`, `getResourceId`, `getScope`, `getResourceAttributes`, `onDenied`, `onUnauthorized`, `onError` |
 | `IamNext.IAdminAuthorize` | type | `(req, ctx) => IamAdminAuthzAnswer \| Promise<IamAdminAuthzAnswer>`: an actor, a boolean, or nothing |
@@ -648,7 +673,8 @@ const opts: IamNext.IWithAccessOptions = {
 
 const adminAuth: IamNext.IAdminAuthorize = async (req) => {
   const session = await getSession(req)
-  return session?.user?.role === 'platform-admin' && !session.actingAs ? { id: session.user.id } : false
+  if (!session?.user || session.actingAs) return false
+  return (await engine.can(session.user.id, 'manage', { type: 'access-admin', attributes: {} })) ? { id: session.user.id } : false
 }
 ```
 
@@ -663,7 +689,7 @@ The namespace is type-only and costs nothing at runtime.
 - `getIamPermissions` returns only the keys you asked for, whatever its return type says; type the client side as `IamClient.PartialPermissionMap`.
 - `new Request(url)` resolves dot segments while constructing the URL, so a traversal written on the wire never reaches Next middleware as a traversal; it is handed `/public` and authorizes `public`, which is self-consistent and safe, while Express, Nest and the generic helper still see the raw target and refuse it. A recorded, deliberate divergence.
 - The one 404 this module answers comes from an admin write the store refuses with a 4xx code: a grant of a role the store does not hold answers `404` with `IAM_ROLE_NOT_FOUND`, the scope `*` on a grant `400` with `IAM_SCOPE_INVALID`, and a conflict code, such as `IAM_ASSIGN_GRANT_HELD`, `409`. Every other refusal it produces is 400, 401, 403 or 500, and any other 404 comes from your host's routing.
-- Route handlers wrapped for the Edge runtime need an edge-compatible adapter. The wrapper itself has no Node dependency.
+- A route handler or page with `runtime = 'edge'` runs a second engine, as an edge middleware does: it sees writes made on the nodejs side only through a store both runtimes read, such as the HTTP adapter, never memory or file, and with no invalidator it needs a short `cacheTTL`. See [Setup](#setup). The wrapper itself has no Node dependency.
 
 ## See also
 
