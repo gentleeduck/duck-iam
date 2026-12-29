@@ -329,9 +329,11 @@ export function runEngineCapabilityCompliance(
     })
 
     describe('admin.revokeRoles', () => {
+      // A row with no scope takes the role at every scope, the scoped grant of `editor` included.
       it('removes the same rows the loop would have', async () => {
         const { adapter, engine } = await harness(factory)
         await adapter.assignRole('user-1', 'editor')
+        await adapter.assignRole('user-1', 'editor', 'org-1')
         await adapter.assignRole('user-1', 'viewer', 'org-1')
 
         const result = await engine.admin.revokeRoles([

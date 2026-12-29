@@ -826,11 +826,14 @@ export function runAdapterCompliance(
       }
 
       if (supports.revokeRoleMany) {
+        // SECURITY: a row with no scope takes the role at every scope, as `revokeRole` does. A set-based delete that
+        // matched the row's scope as a value took only the unscoped grant, so offboarding left every org grant.
         it('revokeRoleMany removes the same rows the loop would have', async () => {
           const a = await seeded(factory)
           const revokeMany = a.revokeRoleMany
           if (!revokeMany) throw new Error(`${adapterName} is recorded as implementing revokeRoleMany`)
           await a.assignRole('user-1', 'editor')
+          await a.assignRole('user-1', 'editor', 'org-1')
           await a.assignRole('user-1', 'viewer', 'org-1')
           await a.assignRole('user-2', 'editor')
 
