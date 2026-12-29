@@ -662,7 +662,7 @@ The namespace is type-only and costs nothing at runtime.
 - `checkIamAccess` and `getIamPermissions` have no request to read, so a rule on `environment.userAgent` or a custom key is a non-match there unless you pass an `environment`. `createIamNextMiddleware` and `withIamAccess` build one, with `ip` left undefined like everywhere else.
 - `getIamPermissions` returns only the keys you asked for, whatever its return type says; type the client side as `IamClient.PartialPermissionMap`.
 - `new Request(url)` resolves dot segments while constructing the URL, so a traversal written on the wire never reaches Next middleware as a traversal; it is handed `/public` and authorizes `public`, which is self-consistent and safe, while Express, Nest and the generic helper still see the raw target and refuse it. A recorded, deliberate divergence.
-- Nothing in this module ever answers 404. Every refusal it produces is 400, 401, 403 or 500.
+- The one 404 this module answers comes from an admin write the store refuses with a 4xx code: a grant of a role the store does not hold answers `404` with `IAM_ROLE_NOT_FOUND`, the scope `*` on a grant `400` with `IAM_SCOPE_INVALID`, and a conflict code, such as `IAM_ASSIGN_GRANT_HELD`, `409`. Every other refusal it produces is 400, 401, 403 or 500, and any other 404 comes from your host's routing.
 - Route handlers wrapped for the Edge runtime need an edge-compatible adapter. The wrapper itself has no Node dependency.
 
 ## See also

@@ -329,7 +329,7 @@ Hono and the Next.js middleware run on the Edge runtime as long as the adapter y
 - Path-derived resource types are plural when your URLs are plural. Align resource names with URL segments or supply `getResource`.
 - The middleware form passes the second path segment as `resource.id` even when it is not an identifier (`/posts/search` yields `id: 'search'`). Use the guard form or `getResource` on such routes.
 - A `getUserId` returning `''`, `'   '`, or a non-string is refused by `iamIsSubjectId` at the integration boundary and answers 401. It never reaches the engine, which would have accepted `'   '` as a cache key.
-- There is no 404 anywhere in the server layer. A 404 on an admin path comes from your host's routing table. `GET /policies` on an empty store is `200 []`, and revoking an assignment that does not exist is `200 {ok:true}` - the adapters treat revoke as idempotent.
+- The server layer answers 404 in one case: an admin write the store refuses with a 4xx code answers that status, such as `404` with `IAM_ROLE_NOT_FOUND` for a grant of a role the store does not hold, `400` with `IAM_SCOPE_INVALID`, or `409` for a conflict code. Any other 404 on an admin path comes from your host's routing table. `GET /policies` on an empty store is `200 []`, and revoking an assignment that does not exist is `200 {ok:true}` - the adapters treat revoke as idempotent.
 
 ## See also
 
