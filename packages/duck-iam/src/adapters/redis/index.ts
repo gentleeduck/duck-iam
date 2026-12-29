@@ -45,7 +45,8 @@ export namespace IamRedis {
      * by `deleteRole` to write a role that inherits the deleted one back only while it holds what was read, and by
      * `savePolicy` and `deletePolicy` to write a policy and its place in the saved order in one step, which on a Cluster
      * takes a hash tag in `keyPrefix`; without it two processes saving at once can give two policies one place.
-     * On an ioredis `Cluster` whose `scaleReads` is not `'master'`, the reads a write depends on go through it too, so
+     * `setSubjectAttributes` writes its merge with it only over the bag it read, so a write landing between is kept;
+     * without it, such a write is overwritten. On an ioredis `Cluster` whose `scaleReads` is not `'master'`, the reads a write depends on go through it too, so
      * that the master answers them and not a replica.
      */
     eval?(script: string, numkeys: number, ...keysAndArgs: string[]): Promise<unknown>
@@ -195,6 +196,8 @@ export class IamRedisAdapter<
   private _migrateLegacyAssignments: boolean
   /** Whether this adapter has said that the server refuses `EVAL`; it says so once. */
   private _evalRefusedWarned = false
+  /** Whether this adapter has said that the server refuses the `EVAL` of an attribute merge; it says so once. */
+  private _attributesEvalRefusedWarned = false
   /** No grant here has a window: a member holds a role and a scope only, and `assignRole` refuses the rest. */
   readonly storesGrantWindows: boolean = false
 
@@ -928,6 +931,19 @@ return 1`
   }
 
   /**
+   * `SET KEYS[1] ARGV[3]` only while the key holds `ARGV[2]`, or, when `ARGV[1]` is `'0'`, only while it is absent;
+   * answers 1 when it set it, else 0.
+   */
+  private static readonly _SET_VALUE_IF_HELD_LUA = `local held = redis.call('GET', KEYS[1])
+if ARGV[1] == '0' then
+  if held then return 0 end
+elseif held ~= ARGV[2] then
+  return 0
+end
+redis.call('SET', KEYS[1], ARGV[3])
+return 1`
+
+  /**
    * `HSET KEYS[1] ARGV[1] ARGV[3]` only while that field holds `ARGV[2]`; answers 1 when it set it, else what the field
    * holds, nil when absent.
    * NOTE: the answer says whether it wrote, not what the field held, because a field whose bytes are not UTF-8 never
@@ -1290,12 +1306,51 @@ return 1`
    */
   async setSubjectAttributes(subjectId: string, attrs: IamPrimitives.Attributes): Promise<void> {
     iamAssertAttributesParam('redis', subjectId, attrs)
-    // SECURITY: a read failure throws, since merging into a bag nobody read would replace it. Up to 6.0.0 a corrupt
-    // blob merged as `{}`, so a `suspended` beside a key that did not read was dropped and the subject let in. Now only
-    // a bag that parses, with no key given twice, can be repaired, by a write that names each key that does not read;
-    // the rest of the bag is kept. Any other write onto a corrupt blob is refused, and the row is repaired by hand.
-    // Matched by code, not `instanceof`, so a duplicated package copy of IamError still matches.
-    const raw = await this._latestValue(this._attrsKey(subjectId))
+    const key = this._attrsKey(subjectId)
+    const evalFn = this._client.eval
+    // SECURITY: with `eval`, the merge is written only over the blob it was built on, in one script, and built again
+    // when another write landed between. Up to 6.0.0 it was GET, merge, SET, so a suspension another writer set in
+    // between, atomically as redis.mdx advises, was overwritten by a merge built on the bag from before it.
+    for (let attempt = 1; evalFn !== undefined && attempt <= MAX_ATTRIBUTE_WRITES; attempt++) {
+      const raw = await this._latestValue(key)
+      const next = JSON.stringify(this._mergedAttributes(subjectId, raw, attrs))
+      const held = raw === null ? ['0', ''] : ['1', raw]
+      let reply: unknown
+      try {
+        reply = await evalFn.call(this._client, IamRedisAdapter._SET_VALUE_IF_HELD_LUA, 1, key, ...held, next)
+      } catch (error) {
+        if (!isEvalRefused(error)) throw error
+        this._warnAttributesEvalRefused(error)
+        await this._client.set(key, next)
+        return
+      }
+      if (reply === 1) return
+      if (reply !== 0) throw unreadableReply('EVAL')
+    }
+    if (evalFn !== undefined) {
+      throw new Error(
+        "IamRedisAdapter: setSubjectAttributes found the subject's attributes changed by another write " +
+          `${MAX_ATTRIBUTE_WRITES} times running, so it wrote nothing; try it again.`,
+      )
+    }
+    // WARN: without `eval`, a write landing between the GET and the SET is overwritten.
+    const raw = await this._latestValue(key)
+    await this._client.set(key, JSON.stringify(this._mergedAttributes(subjectId, raw, attrs)))
+  }
+
+  /**
+   * The bag `raw`, the stored blob, becomes once `attrs` is merged into it.
+   * SECURITY: a read failure throws, since merging into a bag nobody read would replace it. Up to 6.0.0 a corrupt
+   * blob merged as `{}`, so a `suspended` beside a key that did not read was dropped and the subject let in. Now only
+   * a bag that parses, with no key given twice, can be repaired, by a write that names each key that does not read;
+   * the rest of the bag is kept. Any other write onto a corrupt blob is refused, and the row is repaired by hand.
+   * Matched by code, not `instanceof`, so a duplicated package copy of IamError still matches.
+   */
+  private _mergedAttributes(
+    subjectId: string,
+    raw: string | null,
+    attrs: IamPrimitives.Attributes,
+  ): IamPrimitives.Attributes {
     let existing: IamPrimitives.Attributes
     try {
       existing = this._parseAttributes(subjectId, raw)
@@ -1307,10 +1362,23 @@ return 1`
       if (kept === null) throw err
       existing = kept
     }
-    const merged = { ...existing, ...attrs }
-    await this._client.set(this._attrsKey(subjectId), JSON.stringify(merged))
+    return { ...existing, ...attrs }
+  }
+
+  /** Says once that the server refused `EVAL`, so attribute merges are GET and SET, with the race that leaves. */
+  private _warnAttributesEvalRefused(error: unknown): void {
+    if (this._attributesEvalRefusedWarned) return
+    this._attributesEvalRefusedWarned = true
+    console.warn(
+      `[@gentleduck/iam:redis] the server refused EVAL (${serverWords(error)}), so setSubjectAttributes merges by ` +
+        'GET and SET. A write to the same subject that lands between the two is overwritten, a suspension set by ' +
+        'another writer included. Grant the Redis user +eval to close that race.',
+    )
   }
 }
+
+/** How many times {@link IamRedisAdapter.setSubjectAttributes} builds its merge again when another write landed. */
+const MAX_ATTRIBUTE_WRITES = 5
 
 /**
  * Escapes Redis `KEYS` glob metacharacters (`\` is the escape) so `keyPrefix` matches as literal text.

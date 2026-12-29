@@ -296,6 +296,15 @@ async function runScript(
     await server.hdel(orderKey, id)
     return 1
   }
+  // The attribute merge's compare-and-set: the key becomes ARGV[3] only while it holds ARGV[2], or, when ARGV[1] is
+  // '0', only while it is absent; the answer is 1 when it did, else 0.
+  if (numkeys === 1 && script.includes("redis.call('SET', KEYS[1], ARGV[3])")) {
+    const [present, expected, next] = args as [string, string, string]
+    const held = await server.get(k)
+    if (present === '0' ? held !== null : held !== expected) return 0
+    await server.set(k, next)
+    return 1
+  }
   const call = /^\s*return redis\.call\('(\w+)', KEYS\[1\](, ARGV\[1\])?\)\s*$/.exec(script)
   if (call === null || numkeys !== 1) throw new Error(`this fake runs one-call scripts only: ${script}`)
   if (call[1] === 'GET') return server.get(k)
@@ -2646,7 +2655,10 @@ describe('on a Cluster that reads from replicas, a read that a write depends on 
 
     await adapter.deleteRole('admin')
 
-    expect(cluster.evals).toEqual([])
+    // The attribute merge writes in one compare-and-set script; no read is sent as one.
+    const merge = "redis.call('SET', KEYS[1], ARGV[3])"
+    expect(cluster.evals.filter((script) => !script.includes(merge))).toEqual([])
+    expect(cluster.evals.filter((script) => script.includes(merge))).toHaveLength(1)
     expect(await heldAfterRecreate(adapter)).toEqual([])
   })
 

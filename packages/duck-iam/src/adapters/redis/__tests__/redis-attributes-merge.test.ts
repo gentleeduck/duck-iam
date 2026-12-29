@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { hasIamErrorCode } from '../../../core/errors'
 import type { IamRedis } from '../index'
 import { IamRedisAdapter } from '../index'
@@ -96,5 +96,71 @@ describe('redis setSubjectAttributes distinguishes corruption from a failed read
     )
     expect(err).toBeInstanceOf(Error)
     expect(hasIamErrorCode(err, 'IAM_ATTRIBUTES_CORRUPT')).toBe(true)
+  })
+})
+
+// The merge was GET, merge, SET, so a suspension another writer set atomically between the two (redis.mdx's own Lua
+// or WATCH advice) was overwritten by the merge built on the bag from before it.
+describe('redis setSubjectAttributes with eval merges in one compare-and-set', () => {
+  /** {@link Client} with `eval` for the adapter's compare-and-set, and a writer that can land after a `GET`. */
+  class ScriptClient extends Client {
+    afterGet: (() => void) | undefined
+    evals = 0
+    refuse = false
+    override async get(key: string): Promise<string | null> {
+      const held = await super.get(key)
+      const after = this.afterGet
+      this.afterGet = undefined
+      after?.()
+      return held
+    }
+    async eval(script: string, _numkeys: number, key: string, ...args: string[]): Promise<unknown> {
+      this.evals++
+      if (this.refuse) throw new Error("NOPERM User default has no permissions to run the 'eval' command")
+      if (!script.includes("redis.call('SET', KEYS[1], ARGV[3])")) throw new Error(`unexpected script: ${script}`)
+      const [present, expected, next] = args as [string, string, string]
+      const held = this.strings.get(key) ?? null
+      if (present === '0' ? held !== null : held !== expected) return 0
+      this.strings.set(key, next)
+      return 1
+    }
+  }
+
+  const setup = async () => {
+    const client = new ScriptClient()
+    const adapter = new IamRedisAdapter({ client: client as never })
+    await adapter.setSubjectAttributes('u1', { tier: 'gold' })
+    const key = [...client.strings.keys()][0] as string
+    return { adapter, client, key, stored: () => JSON.parse(client.strings.get(key) ?? 'null') as unknown }
+  }
+
+  it('keeps a suspension another writer set between its read and its write', async () => {
+    const { adapter, client, key, stored } = await setup()
+    client.afterGet = () => client.strings.set(key, JSON.stringify({ suspended: true, tier: 'gold' }))
+    await adapter.setSubjectAttributes('u1', { tier: 'silver' })
+    expect(stored()).toEqual({ suspended: true, tier: 'silver' })
+    expect(client.evals).toBe(3)
+  })
+
+  it('keeps a bag another writer created between its read and its write', async () => {
+    const client = new ScriptClient()
+    const adapter = new IamRedisAdapter({ client: client as never })
+    client.afterGet = () => client.strings.set('attrs:u2', JSON.stringify({ suspended: true }))
+    await adapter.setSubjectAttributes('u2', { tier: 'silver' })
+    expect(JSON.parse(client.strings.get('attrs:u2') ?? 'null')).toEqual({ suspended: true, tier: 'silver' })
+  })
+
+  it('falls back to GET and SET when the server refuses EVAL', async () => {
+    const { adapter, client, stored } = await setup()
+    client.refuse = true
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      await adapter.setSubjectAttributes('u1', { tier: 'silver' })
+      await adapter.setSubjectAttributes('u1', { seats: 3 })
+      expect(stored()).toEqual({ seats: 3, tier: 'silver' })
+      expect(warn).toHaveBeenCalledTimes(1)
+    } finally {
+      warn.mockRestore()
+    }
   })
 })
