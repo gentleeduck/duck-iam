@@ -42,7 +42,7 @@ After chapter 5, `src/access.ts` exports `adapter`, `engine` (with `scopeMode: '
 The guard sits between authentication and the handler. It never decides *who* the caller is - that is your auth middleware's job, and it must run first. The guard's only inputs are the subject ID your auth layer put on the request, the action, the resource, the environment, and the scope.
 
 <Callout tone="warning" title="Identity comes from your auth layer, never from a header">
-Every default extractor reads identity from somewhere the client cannot set: Express uses `req.user?.id`, Hono uses `c.get('userId')` (set by an upstream middleware), and the Next.js `withIamAccess` wrapper refuses to construct at all unless you pass `getUserId`, precisely so nobody reaches for `req.headers['x-user-id']`.
+No default extractor reads a header: Express uses `req.user?.id`, Hono uses `c.get('userId')` (set by an upstream middleware), and the Next.js `withIamAccess` wrapper refuses to construct at all unless you pass `getUserId`, precisely so nobody reaches for `req.headers['x-user-id']`. Those defaults are only as good as what wrote them: `req.user` must hold the signed-in caller for the whole request. Express's own `router.param` idiom loads the user a path names into `req.user`, and then a guard acts as that user, signed-out requests included. Keep a loaded user under another name, or pass a `getUserId` that reads the session.
 </Callout>
 
 ## How a request becomes a check
