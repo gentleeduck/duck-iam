@@ -770,6 +770,16 @@ export class IamFileAdapter<
       throwIamError('IAM_FILE_STORE_CORRUPT', { path: this._path, reason: 'not-object', got })
     }
     const parsed = parsedRaw
+    // SECURITY: up to 6.0.0 a key besides these was read as if it were not there, so a ban kept under a misspelt
+    // `Assignments` lifted with no report, and the next write dropped the key.
+    const unknown = Object.keys(parsed).find((key) => !STORE_FIELDS.has(key))
+    if (unknown !== undefined) {
+      this._reportPolicyError(
+        new Error(`store has a key it does not keep: ${JSON.stringify(unknown.slice(0, 100))}`),
+        this._path,
+      )
+      throwIamError('IAM_FILE_STORE_CORRUPT', { got: 'unknown key', path: this._path, reason: 'parse-failed' })
+    }
 
     // Validate rows: a bad policy or role throws, and so does one whose id is not its key. Null-proto dicts block
     // prototype pollution.
@@ -1212,6 +1222,17 @@ function parseFileAssignments<TRole extends string, TScope extends string>(
         corruptAssignments.set(rowId, rowVal)
         continue
       }
+      // SECURITY: up to 6.0.0 a key besides these two was dropped, so `{ role, Scope }` or `{ role, expiresAt }` loaded
+      // as a permanent global grant, and the next write erased the key.
+      const other = Object.keys(entry).find((key) => key !== 'role' && key !== 'scope')
+      if (other !== undefined) {
+        report(
+          rowId,
+          `assignment entry [${i}] has a key the store does not keep: ${JSON.stringify(other.slice(0, 100))}`,
+        )
+        corruptAssignments.set(rowId, rowVal)
+        continue
+      }
       const scope = Reflect.get(entry, 'scope')
       if (scope !== undefined && (typeof scope !== 'string' || scope.length === 0)) {
         report(rowId, `assignment entry [${i}] scope must be a non-empty string when present`)
@@ -1228,6 +1249,9 @@ function parseFileAssignments<TRole extends string, TScope extends string>(
   }
   return { assignments: out, corruptAssignments }
 }
+
+/** The top-level keys of a store file: the five {@link IamFileAdapter} writes. */
+const STORE_FIELDS: ReadonlySet<string> = new Set(['assignments', 'attributes', 'policies', 'policyOrder', 'roles'])
 
 /** Structural parser for the `attributes` map; malformed rows are reported and kept in `corruptAttributes`. */
 function parseFileAttributes(

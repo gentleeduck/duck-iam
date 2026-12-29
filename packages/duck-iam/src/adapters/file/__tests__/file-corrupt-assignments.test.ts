@@ -81,6 +81,9 @@ const MALFORMED: Array<[string, unknown]> = [
   ['an empty scope', [{ role: 'reader' }, { role: 'banned', scope: '' }]],
   ['an entry that is not an object', [{ role: 'reader' }, 'banned']],
   ['a row that is not an array', 'reader banned'],
+  // A key the adapter does not know loaded as a permanent global grant, and the next write erased the key.
+  ['a misspelt scope key', [{ role: 'reader' }, { role: 'banned', Scope: 'org-1' }]],
+  ['a window the store cannot keep', [{ role: 'reader' }, { expiresAt: '2020-01-01T00:00:00Z', role: 'banned' }]],
 ]
 
 describe('file adapter: a malformed assignments row fails closed', () => {
@@ -177,5 +180,38 @@ describe('file adapter: a field that cannot be read as a whole fails closed', ()
     )
     await expect(adapterOn(fs).assignRole('u2', 'reader')).rejects.toThrow('IAM_FILE_STORE_FIELD_INVALID')
     expect(read()).toBe(before)
+  })
+})
+
+// A store whose top-level key the adapter does not know, such as `Assignments`, was read as if the key were not there:
+// a ban kept under it lifted with no report, and the next write dropped the key.
+describe('file adapter: a top-level key it does not know fails closed', () => {
+  it('refuses the store, reports the key, and writes nothing', async () => {
+    const reports: string[] = []
+    const { fs, read } = makeFs(
+      JSON.stringify({ Assignments: { u1: [{ role: 'banned' }] }, policies: POLICIES, roles: ROLES }),
+    )
+    const before = read()
+    const err = await adapterOn(fs, reports)
+      .getSubjectRoles('u1')
+      .then(
+        () => undefined,
+        (e: unknown) => e,
+      )
+    expect(hasIamErrorCode(err, 'IAM_FILE_STORE_CORRUPT') && err.meta).toEqual({
+      got: 'unknown key',
+      path: PATH,
+      reason: 'parse-failed',
+    })
+    expect(reports.join(' | ')).toContain('"Assignments"')
+    await expect(adapterOn(fs).assignRole('u2', 'reader')).rejects.toThrow('IAM_FILE_STORE_CORRUPT')
+    expect(read()).toBe(before)
+  })
+
+  it('CONTROL: reads every key the store writes, policyOrder included', async () => {
+    const { fs } = makeFs(
+      JSON.stringify({ assignments: {}, attributes: {}, policies: POLICIES, policyOrder: [], roles: ROLES }),
+    )
+    expect(await adapterOn(fs).getSubjectRoles('u1')).toEqual([])
   })
 })
