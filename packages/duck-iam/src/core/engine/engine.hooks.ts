@@ -44,10 +44,26 @@ export function settledBox<T>(
 export const DEFAULT_HOOK_TIMEOUT_MS = 5_000
 
 /**
- * Runs a user hook and swallows any throw: the decision is already made, and a hook must not turn it into an error.
- * A returned promise is awaited for at most `timeoutMs` (`0` waits indefinitely); a sync return is not timed.
+ * One deadline for the hooks of a call that runs many, as a `permissions()` batch does: set by the first hook it waits
+ * on, `hookTimeoutMs` later. See {@link safeHookCall}.
  */
-export async function safeHookCall(fn: () => unknown, hookName: string, timeoutMs = 0): Promise<void> {
+export interface IHookBudget {
+  endsAt: number | undefined
+}
+
+/**
+ * Runs a user hook and swallows any throw: the decision is already made, and a hook must not turn it into an error.
+ * A returned promise is awaited for at most `timeoutMs` (`0` waits indefinitely); a sync return is not timed. With a
+ * `budget`, `timeoutMs` is for every hook of the call in all: a hook called once it has run out is not waited on.
+ * SECURITY: a batch waited `timeoutMs` once per check and hook, so a stalled sink held one request of 1,024 checks for
+ * hours. Each hook is still called, and a throw or a rejection of one not waited on is still logged.
+ */
+export async function safeHookCall(
+  fn: () => unknown,
+  hookName: string,
+  timeoutMs = 0,
+  budget?: IHookBudget,
+): Promise<void> {
   let settled: Promise<true>
   try {
     const returned = fn()
@@ -69,9 +85,17 @@ export async function safeHookCall(fn: () => unknown, hookName: string, timeoutM
     await settled
     return
   }
+  let waitMs = timeoutMs
+  if (budget !== undefined) {
+    const now = iamSteadyNow()
+    budget.endsAt ??= now + timeoutMs
+    waitMs = budget.endsAt - now
+    // Spent: the hook runs on, and what it rejects with is logged as it settles.
+    if (waitMs <= 0) return
+  }
   let timer: ReturnType<typeof setTimeout> | undefined
   const expired = new Promise<false>((resolve) => {
-    timer = setTimeout(() => resolve(false), timeoutMs)
+    timer = setTimeout(() => resolve(false), waitMs)
   })
   const inTime = await Promise.race([settled, expired])
   clearTimeout(timer)

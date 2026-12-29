@@ -24,6 +24,7 @@ import { readEngineConfig, warnFailOpenOnce } from './engine.config'
 import {
   DEFAULT_HOOK_TIMEOUT_MS,
   emitMetrics,
+  type IHookBudget,
   reportToPolicyHook,
   safeHookCall,
   settledBox,
@@ -1663,6 +1664,7 @@ export class IamEngine<
     failure: 'input' | 'resolution' | 'evaluation',
     t0: number,
     telemetry = true,
+    budget?: IHookBudget,
   ): Promise<void> {
     if (this._hooks.afterEvaluate || this._hooks.onDeny) {
       const d: AccessControl.IDecision = {
@@ -1673,8 +1675,8 @@ export class IamEngine<
         duration: iamSteadyNow() - t0,
         timestamp: Date.now(),
       }
-      await this._safeHookCall(() => this._hooks.afterEvaluate?.(req, d), 'afterEvaluate')
-      await this._safeHookCall(() => this._hooks.onDeny?.(req, d), 'onDeny')
+      await this._safeHookCall(() => this._hooks.afterEvaluate?.(req, d), 'afterEvaluate', budget)
+      await this._safeHookCall(() => this._hooks.onDeny?.(req, d), 'onDeny', budget)
     }
     if (telemetry) this._emitMetrics(req, false, t0, false)
   }
@@ -1715,9 +1717,9 @@ export class IamEngine<
     return this._hooksGetRequests() ? reportableRequest(req) : req
   }
 
-  /** {@link safeHookCall} with this engine's `hookTimeoutMs`. */
-  private async _safeHookCall(fn: () => unknown, hookName: string): Promise<void> {
-    await safeHookCall(fn, hookName, this._hookTimeoutMs)
+  /** {@link safeHookCall} with this engine's `hookTimeoutMs`, and the `budget` of a call that runs many hooks. */
+  private async _safeHookCall(fn: () => unknown, hookName: string, budget?: IHookBudget): Promise<void> {
+    await safeHookCall(fn, hookName, this._hookTimeoutMs, budget)
   }
 
   /** Whether a hook is wired that gets the request, and so could write to the subject in it. */
@@ -1860,6 +1862,7 @@ export class IamEngine<
     failOpen: boolean,
     telemetry: boolean,
     detach: Detach,
+    budget?: IHookBudget,
   ): Promise<void> {
     // PERF: an allow with only `onDeny` wired runs no hook, so it copies and builds nothing.
     if (this._hooks.afterEvaluate || (!allowed && this._hooks.onDeny)) {
@@ -1874,14 +1877,14 @@ export class IamEngine<
         copy = handedRequest(req, detach, false)
       } catch (error) {
         const err = readableRejection(error)
-        await this._safeHookCall(() => this._hooks.onError?.(err, handedRequest(req, detach, true)), 'onError')
+        await this._safeHookCall(() => this._hooks.onError?.(err, handedRequest(req, detach, true)), 'onError', budget)
         if (telemetry) this._emitMetrics(req, allowed, t0, failOpen)
         return
       }
-      await this._safeHookCall(() => this._hooks.afterEvaluate?.(copy, d), 'afterEvaluate')
+      await this._safeHookCall(() => this._hooks.afterEvaluate?.(copy, d), 'afterEvaluate', budget)
       // The engine's verdict, as a hook may have written to the decision.
       if (!allowed) {
-        await this._safeHookCall(() => this._hooks.onDeny?.(copy, d), 'onDeny')
+        await this._safeHookCall(() => this._hooks.onDeny?.(copy, d), 'onDeny', budget)
       }
     }
     if (telemetry) this._emitMetrics(req, allowed, t0, failOpen)
@@ -2079,6 +2082,8 @@ export class IamEngine<
     const reads = batch.reads
     // The checks as read, so what is keyed is what was checked.
     assertReadableChecks(reads)
+    // SECURITY: see safeHookCall. The hooks of the batch wait `hookTimeoutMs` in all, not once per check.
+    const budget: IHookBudget = { endsAt: undefined }
     // Outer try synthesises all-deny on subject/policy load failure.
     let subject: IamRequest.ISubject
     try {
@@ -2098,14 +2103,15 @@ export class IamEngine<
       // Read now, so a hook wired since the batch began is handed a copy too.
       const copy = this._hooksGetRequests()
       const errReq = this._reportedCheck(stub(), { action, attributes: {}, resource }, batch.reported, copy)
-      await this._safeHookCall(() => this._hooks.onError?.(err, errReq), 'onError')
+      await this._safeHookCall(() => this._hooks.onError?.(err, errReq), 'onError', budget)
       const failure = failureOf(err, subjectId)
       // One observed deny per map entry, as the evaluated path emits, so a batch under an outage is countable.
       const t0 = this._observerT0()
       for (let i = 0; i < reads.length; i++) {
         const read = reads[i] as IamClient.IPermissionCheck<TAction, TResource, TScope>
         const c = batch.refused?.[i] === undefined ? read : { ...read, attributes: {} }
-        await this._emitUnevaluatedDeny(this._reportedCheck(stub(), c, batch.reported, copy), failure, t0, telemetry)
+        const reported = this._reportedCheck(stub(), c, batch.reported, copy)
+        await this._emitUnevaluatedDeny(reported, failure, t0, telemetry, budget)
       }
       return this._asPermissionMap(failClosed)
     }
@@ -2164,8 +2170,8 @@ export class IamEngine<
         const err = readableRejection(error)
         const environmentRead = batch.refused?.[i] ? batch.reported : environmentCopy
         const errReq = this._reportedCheck(subject, read, environmentRead, this._hooksGetRequests())
-        await this._safeHookCall(() => this._hooks.onError?.(err, errReq), 'onError')
-        await this._emitUnevaluatedDeny(errReq, 'evaluation', t0, telemetry)
+        await this._safeHookCall(() => this._hooks.onError?.(err, errReq), 'onError', budget)
+        await this._emitUnevaluatedDeny(errReq, 'evaluation', t0, telemetry, budget)
         continue
       }
 
@@ -2182,6 +2188,7 @@ export class IamEngine<
         signals.failOpen === true,
         telemetry,
         early ? 'none' : detach ? 'subject' : 'loaded',
+        budget,
       )
     }
 

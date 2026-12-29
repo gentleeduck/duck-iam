@@ -274,3 +274,42 @@ describe('an adapter answer is read once, so its then cannot appear after the ti
     expect(settled).toBe(false)
   })
 })
+
+// SECURITY: hookTimeoutMs bounded each hook call, so a batch with a stalled sink waited it once per check and hook, and
+// one request of 1,024 checks held its caller for hours. A batch now waits on its hooks for hookTimeoutMs in all, from
+// the first hook it runs, and calls each hook after that without waiting for it.
+describe('a permissions() batch whose hooks stall', () => {
+  const checks = Array.from({ length: 50 }, (_, i) => ({
+    action: i % 2 === 0 ? ('delete' as const) : ('read' as const),
+    resource: 'post' as const,
+    resourceId: `p${i}`,
+  }))
+
+  it.each([
+    ['afterEvaluate and onDeny', { afterEvaluate: never, onDeny: never }],
+    ['onError, with the adapter down', { onError: never, afterEvaluate: never }],
+  ] as const)('waits hookTimeoutMs in all: %s', async (what, hooks) => {
+    const calls: string[] = []
+    const counted = Object.fromEntries(
+      Object.entries(hooks).map(([name, hook]) => [
+        name,
+        () => {
+          calls.push(name)
+          return hook()
+        },
+      ]),
+    )
+    const a = adapter()
+    if (what.startsWith('onError')) vi.spyOn(a, 'getSubjectRoles').mockRejectedValue(new Error('down'))
+    const engine = engineWith(counted, { adapter: a, hookTimeoutMs: 20 })
+    const started = Date.now()
+    const answer = await within(engine.permissions('u1', checks), 1_000)
+    expect(answer).not.toBe('pending')
+    expect(Object.values(answer as Record<string, boolean>).filter(Boolean).length).toBe(
+      what.startsWith('onError') ? 0 : 25,
+    )
+    expect(Date.now() - started).toBeLessThan(500)
+    // Every hook was still called, once per check it is for.
+    expect(calls.length).toBeGreaterThanOrEqual(50)
+  })
+})

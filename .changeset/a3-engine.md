@@ -160,3 +160,9 @@ has. A policy that holds a wildcard is copied for the table's second pass, and t
 row's own enumerable fields alone. A policy handed over as an ORM's model, whose fields are getters of its class, or
 with a field that is not enumerable, lost its `targets` there, so an allow meant for one role applied to every subject
 in production. It now reads each field of the policy by name, through the row. No app needs to change.
+
+**A `permissions()` batch waits `hookTimeoutMs` on its hooks in all.** This is a weakness that 6.0.0 has. The timeout
+was for each hook call, so a batch whose `afterEvaluate`, `onDeny` or `onError` returned a promise that never settled
+waited it once per check and hook, and one request of 1,024 checks held its caller for hours. The batch now has one
+deadline, `hookTimeoutMs` after the first hook it waits on. Each hook is still called for each check, and once the
+deadline has passed it runs on without the batch waiting for it. A single check is unchanged.
