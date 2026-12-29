@@ -1541,7 +1541,7 @@ describe('Engine - cache invalidation', () => {
   // PERF: explain() read with no caches of its own compiled every `matches` pattern again on each call, and so did the
   // checks between, as the compiled pattern is kept for one cache at a time.
   it('explain() reads the matches and path caches of its engine', async () => {
-    const policy: AccessControl.IPolicy = {
+    const policy: AccessControl.IPolicy<Action, ResourceType, RoleId> = {
       algorithm: 'deny-overrides',
       id: 'p',
       name: 'P',
