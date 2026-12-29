@@ -539,7 +539,8 @@ describe('Engine.authorize() - roles held through inherits', () => {
   )
 
   // SECURITY: with no hook, the rows read to close the subject are the ones the check evaluates, while nothing dropped
-  // the table since. Little runs in between: here the subject's own role list, which publishes a revoke when read.
+  // the table since. Little runs in between, and nothing of the caller's, as the request is copied at the call: here
+  // the store publishes a revoke once it has answered the read.
   it.each([
     ['production', 'and'],
     ['development', 'and'],
@@ -556,24 +557,18 @@ describe('Engine.authorize() - roles held through inherits', () => {
         policyCombine,
       })
       const stored = adapter.listRoles.bind(adapter)
-      let read = false
-      vi.spyOn(adapter, 'listRoles').mockImplementation((options) => {
-        read = true
-        return stored(options)
-      })
       let published = false
-      const given = new Proxy(['editor'], {
-        get(target, key, receiver) {
-          if (read && !published) {
-            published = true
-            // The memory adapter writes before it awaits anything.
-            void adapter.saveRole({ ...editorRole, permissions: [] })
-            engine.cache.invalidateRoles()
-          }
-          return Reflect.get(target, key, receiver)
-        },
+      vi.spyOn(adapter, 'listRoles').mockImplementation(async (options) => {
+        const rows = await stored(options)
+        if (!published) {
+          published = true
+          // The memory adapter writes before it awaits anything.
+          void adapter.saveRole({ ...editorRole, permissions: [] })
+          engine.cache.invalidateRoles()
+        }
+        return rows
       })
-      const answer = await engine.authorize({ action: 'delete', resource: post, subject: { ...editor, roles: given } })
+      const answer = await engine.authorize({ action: 'delete', resource: post, subject: editor })
       expect(published).toBe(true)
       expect(verdictOf(answer)).toBe(false)
     },

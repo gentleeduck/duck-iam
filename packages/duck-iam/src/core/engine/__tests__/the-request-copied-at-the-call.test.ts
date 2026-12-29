@@ -1,0 +1,315 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { IamMemoryAdapter } from '../../../adapters/memory'
+import type { AccessControl, IamRequest } from '../../types'
+import { IamEngine } from '../engine'
+import type { IamEngineTypes } from '../engine.types'
+
+// SECURITY: the engine reads one plain copy of a request, made at the call. Each field is read once, every own key is
+// kept, also one that is not enumerable, and nothing a hook writes, or the caller changes while the check runs,
+// reaches the other.
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
+const MODES = ['production', 'development'] as const
+
+/** `fields`, with `key` holding `value` as a field that is not enumerable, as `Object.defineProperty` makes one. */
+function hidden<T extends object>(fields: T, key: string, value: unknown): T {
+  Object.defineProperty(fields, key, { configurable: true, value, writable: true })
+  return fields
+}
+
+const allowedOf = (result: boolean | AccessControl.IDecision) => (typeof result === 'boolean' ? result : result.allowed)
+
+/** Everybody with `viewer` may read a post, and with `admin` do anything, unless `field` holds `value`. */
+function build(
+  mode: AccessControl.Mode,
+  field: string,
+  value: unknown,
+  hooks: IamEngineTypes.IHooks<string, string, string> = {},
+) {
+  const leaf = { field, operator: 'eq', value } as AccessControl.ICondition
+  const adapter = new IamMemoryAdapter<string, string, string, string>({
+    assignments: { u1: ['viewer'] },
+    policies: [
+      {
+        algorithm: 'deny-overrides',
+        id: 'guard',
+        name: 'Guard',
+        rules: [
+          { actions: ['*'], conditions: { all: [] }, effect: 'allow', id: 'a', priority: 0, resources: ['*'] },
+          { actions: ['*'], conditions: { all: [leaf] }, effect: 'deny', id: 'd', priority: 0, resources: ['*'] },
+        ],
+      },
+    ],
+    roles: [
+      { id: 'viewer', name: 'Viewer', permissions: [{ action: 'read', resource: 'post' }] },
+      { id: 'admin', name: 'Admin', permissions: [{ action: '*', resource: '*' }] },
+    ],
+  })
+  const errors: unknown[] = []
+  const engine = new IamEngine<string, string, string, string, AccessControl.Mode>({
+    adapter,
+    hooks: { onError: (err) => void errors.push(err), ...hooks },
+    mode,
+  })
+  return { adapter, engine, errors }
+}
+
+const identity = (req: IamRequest.IAccessRequest) => req
+
+describe.each(MODES)('%s: a key that is not enumerable', (mode) => {
+  const subject = () => ({ attributes: {}, id: 'u1', roles: ['viewer'] })
+
+  it('of the resource, read by a deny, denies in can() with `beforeEvaluate` wired', async () => {
+    const { engine, errors } = build(mode, 'resource.attributes.status', 'locked', { beforeEvaluate: identity })
+    const resource = { attributes: hidden({}, 'status', 'locked'), type: 'post' }
+    expect(await engine.can('u1', 'read', resource)).toBe(false)
+    expect(await engine.can('u1', 'read', { attributes: { status: 'open' }, type: 'post' })).toBe(true)
+    expect(errors).toEqual([])
+  })
+
+  it('of the environment, read by a deny, denies in can() and authorize()', async () => {
+    for (const hooks of [{}, { beforeEvaluate: identity }]) {
+      const { engine, errors } = build(mode, 'environment.ip', '10.0.0.1', hooks)
+      const resource = { attributes: {}, type: 'post' }
+      expect(await engine.can('u1', 'read', resource, hidden({}, 'ip', '10.0.0.1'))).toBe(false)
+      const request = { action: 'read', environment: hidden({}, 'ip', '10.0.0.1'), resource, subject: subject() }
+      expect(allowedOf(await engine.authorize(request))).toBe(false)
+      expect(await engine.can('u1', 'read', resource, { ip: '10.0.0.2' })).toBe(true)
+      expect(errors).toEqual([])
+    }
+  })
+
+  it('of the subject, read by a deny, denies in authorize() with `beforeEvaluate` wired', async () => {
+    const { engine, errors } = build(mode, 'subject.attributes.team', 'red', { beforeEvaluate: identity })
+    const resource = { attributes: {}, type: 'post' }
+    const banned = { ...subject(), attributes: hidden({}, 'team', 'red') }
+    expect(allowedOf(await engine.authorize({ action: 'read', resource, subject: banned }))).toBe(false)
+    expect(allowedOf(await engine.authorize({ action: 'read', resource, subject: subject() }))).toBe(true)
+    expect(errors).toEqual([])
+  })
+
+  it('of the request, its scope, read by a deny, denies in authorize()', async () => {
+    for (const hooks of [{}, { beforeEvaluate: identity }]) {
+      const { engine, errors } = build(mode, 'scope', 'org-1', hooks)
+      const request = hidden(
+        { action: 'read', resource: { attributes: {}, type: 'post' }, subject: subject() },
+        'scope',
+        'org-1',
+      ) as IamRequest.IAccessRequest
+      expect(allowedOf(await engine.authorize(request))).toBe(false)
+      expect(allowedOf(await engine.authorize({ ...request, scope: 'org-2' }))).toBe(true)
+      expect(errors).toEqual([])
+    }
+  })
+
+  it('of a check, read by a deny, denies in permissions() with a hook wired', async () => {
+    const { engine, errors } = build(mode, 'resource.attributes.status', 'locked')
+    const checks = [
+      { action: 'read', attributes: hidden({}, 'status', 'locked'), resource: 'post', resourceId: 'p1' },
+      { action: 'read', attributes: { status: 'open' }, resource: 'post', resourceId: 'p2' },
+    ]
+    expect(await engine.permissions('u1', checks)).toEqual({ 'read:post:p1': false, 'read:post:p2': true })
+    expect(errors).toEqual([])
+  })
+})
+
+describe('development: a key that is not enumerable', () => {
+  it('of the resource, read by a deny, is in the explanation', async () => {
+    const { engine } = build('development', 'resource.attributes.status', 'locked')
+    const resource = { attributes: hidden({}, 'status', 'locked'), type: 'post' }
+    const explained = await engine.explain('u1', 'read', resource)
+    expect(explained.decision.allowed).toBe(false)
+  })
+
+  it('of a role permission, decides as the stored condition does', async () => {
+    // The `none` group is the field that is not enumerable. The copy the interpreter read did not have it, so it
+    // allowed a locked post, and disagreed with the table.
+    const conditions = hidden({}, 'none', [
+      { field: 'resource.attributes.status', operator: 'eq', value: 'locked' },
+    ]) as AccessControl.IConditionGroup
+    const adapter = new IamMemoryAdapter<string, string, string, string>({
+      assignments: { u1: ['viewer'] },
+      roles: [{ id: 'viewer', name: 'Viewer', permissions: [] }],
+    })
+    vi.spyOn(adapter, 'listRoles').mockResolvedValue([
+      { id: 'viewer', name: 'Viewer', permissions: [{ action: 'read', conditions, resource: 'post' }] },
+    ])
+    const errors: unknown[] = []
+    const engine = new IamEngine<string, string, string, string, 'development'>({
+      adapter,
+      hooks: { onError: (err) => void errors.push(err) },
+      mode: 'development',
+    })
+    const locked = await engine.check('u1', 'read', { attributes: { status: 'locked' }, type: 'post' })
+    const open = await engine.check('u1', 'read', { attributes: { status: 'open' }, type: 'post' })
+    expect([locked.allowed, open.allowed]).toEqual([false, true])
+    expect(locked.failure).toBeUndefined()
+    expect(errors).toEqual([])
+  })
+})
+
+describe.each(MODES)('%s: a hook that writes to the request', (mode) => {
+  const redact = (req: IamRequest.IAccessRequest) => {
+    const subject = req.subject as { attributes: Record<string, unknown>; roles: string[] }
+    delete subject.attributes.email
+    subject.roles.push('admin')
+    delete (req.resource.attributes as Record<string, unknown>).secret
+    delete (req.environment as Record<string, unknown> | undefined)?.ip
+  }
+  const given = () => ({
+    action: 'delete',
+    environment: { ip: '10.0.0.1' },
+    resource: { attributes: { secret: 's' }, type: 'post' },
+    subject: { attributes: { email: 'a@b.c' }, id: 'u1', roles: ['viewer'] },
+  })
+
+  it.each([
+    ['afterEvaluate', (hook: (req: IamRequest.IAccessRequest) => void) => ({ afterEvaluate: hook })],
+    ['onDeny', (hook: (req: IamRequest.IAccessRequest) => void) => ({ onDeny: hook })],
+  ] as const)('in %s changes nothing the caller holds', async (_name, wire) => {
+    const { engine } = build(mode, 'action', 'none', wire(redact))
+    const request = given()
+    expect(allowedOf(await engine.authorize(request))).toBe(false)
+    expect(allowedOf(await engine.authorize(request))).toBe(false)
+    expect(request).toEqual(given())
+
+    const resource = given().resource
+    const environment = given().environment
+    expect(await engine.can('u1', 'delete', resource, environment)).toBe(false)
+    expect(allowedOf(await engine.check('u1', 'delete', resource, environment))).toBe(false)
+    expect({ environment, resource }).toEqual({ environment: given().environment, resource: given().resource })
+    // Nor the subject the engine holds for the next check.
+    expect(await engine.can('u1', 'delete', resource, environment)).toBe(false)
+  })
+})
+
+describe.each(MODES)('%s: a request the caller changes while the check runs', (mode) => {
+  it('is checked as it was at the call: authorize()', async () => {
+    const { engine } = build(mode, 'action', 'none')
+    const subject = { attributes: {}, id: 'u1', roles: ['viewer'] }
+    const pending = engine.authorize({ action: 'delete', resource: { attributes: {}, type: 'post' }, subject })
+    subject.roles.push('admin')
+    expect(allowedOf(await pending)).toBe(false)
+  })
+
+  it('is checked as it was at the call: can() and check()', async () => {
+    const { engine } = build(mode, 'resource.attributes.status', 'locked')
+    for (const call of [
+      (resource: IamRequest.IResource) => engine.can('u1', 'read', resource),
+      async (resource: IamRequest.IResource) => allowedOf(await engine.check('u1', 'read', resource)),
+    ]) {
+      const resource = { attributes: { status: 'locked' } as Record<string, string>, type: 'post' }
+      const pending = call(resource)
+      resource.attributes.status = 'open'
+      expect(await pending).toBe(false)
+    }
+  })
+
+  it('is checked as it was at the call: permissions()', async () => {
+    const { engine } = build(mode, 'environment.ip', '10.0.0.1')
+    const environment = { ip: '10.0.0.1' }
+    const attributes = { status: 'open' }
+    const pending = engine.permissions('u1', [{ action: 'read', attributes, resource: 'post' }], environment)
+    environment.ip = '10.0.0.2'
+    attributes.status = 'locked'
+    expect(await pending).toEqual({ 'read:post': false })
+  })
+})
+
+describe.each(MODES)('%s: a field of the request that is a getter', (mode) => {
+  it.each([
+    ['set', { now: 5 }],
+    ['not set', {}],
+  ] as const)('is read once in authorize(), with the clock %s', async (_clock, clock) => {
+    const reads: Record<string, number> = {}
+    const field = <T>(name: string, value: T) => ({
+      enumerable: true,
+      get() {
+        reads[name] = (reads[name] ?? 0) + 1
+        return value
+      },
+    })
+    const request = Object.defineProperties({} as IamRequest.IAccessRequest, {
+      action: field('action', 'read'),
+      environment: field('environment', { ...clock }),
+      resource: field('resource', { attributes: {}, type: 'post' }),
+      scope: field('scope', 'org-1'),
+      subject: { enumerable: true, value: { attributes: {}, id: 'u1', roles: ['viewer'] } },
+    })
+    const { engine, errors } = build(mode, 'scope', 'org-2')
+    expect(allowedOf(await engine.authorize(request))).toBe(true)
+    expect(reads).toEqual({ action: 1, environment: 1, resource: 1, scope: 1 })
+    expect(errors).toEqual([])
+  })
+})
+
+describe.each(MODES)('%s: permissions()', (mode) => {
+  it('reads the hooks once for the batch: one wired while it runs is not handed the cached subject', async () => {
+    const { adapter } = build(mode, 'action', 'none')
+    // The engine holds this very object, so what is wired on it later is read.
+    const hooks: IamEngineTypes.IHooks<string, string, string> = {}
+    const engine = new IamEngine<string, string, string, string, AccessControl.Mode>({ adapter, hooks, mode })
+    hooks.afterEvaluate = () => {
+      hooks.beforeEvaluate = (req) => {
+        ;(req.subject.roles as string[]).push('admin')
+        return req
+      }
+    }
+    await engine.permissions('u1', [
+      { action: 'read', resource: 'post' },
+      { action: 'update', resource: 'post' },
+    ])
+    delete hooks.beforeEvaluate
+    delete hooks.afterEvaluate
+    expect(await engine.can('u1', 'delete', { attributes: {}, type: 'post' })).toBe(false)
+  })
+
+  it('hands no hook the caller own environment or attributes when the subject cannot be loaded', async () => {
+    const redact = (req: IamRequest.IAccessRequest) => {
+      delete (req.environment as Record<string, unknown> | undefined)?.ip
+      delete (req.resource.attributes as Record<string, unknown>).secret
+    }
+    const { adapter, engine } = build(mode, 'action', 'none', {
+      afterEvaluate: redact,
+      onDeny: redact,
+      onError: (_err, req) => redact(req),
+    })
+    vi.spyOn(adapter, 'getSubjectRoles').mockRejectedValue(new Error('store down'))
+    const environment = { ip: '10.0.0.1' }
+    const checks = [
+      { action: 'read', attributes: { secret: 's' }, resource: 'post' },
+      { action: 'update', attributes: { secret: 's' }, resource: 'post' },
+    ]
+    expect(await engine.permissions('u1', checks, environment)).toEqual({ 'read:post': false, 'update:post': false })
+    expect(environment).toEqual({ ip: '10.0.0.1' })
+    expect(checks.map((c) => c.attributes)).toEqual([{ secret: 's' }, { secret: 's' }])
+  })
+
+  it('reads the environment once, and one clock, for the batch', async () => {
+    let reads = 0
+    const environment = Object.defineProperty({}, 'ip', {
+      enumerable: true,
+      get() {
+        reads++
+        return '10.0.0.2'
+      },
+    }) as IamRequest.IEnvironment
+    const clocks: unknown[] = []
+    const { engine } = build(mode, 'environment.ip', '10.0.0.1', {
+      afterEvaluate: (req) => void clocks.push(req.environment?.now),
+    })
+    let now = 1_800_000_000_000
+    vi.spyOn(Date, 'now').mockImplementation(() => now++)
+    const checks = ['read', 'update', 'delete'].map((action) => ({ action, resource: 'post' }))
+    expect(await engine.permissions('u1', checks, environment)).toEqual({
+      'delete:post': false,
+      'read:post': true,
+      'update:post': false,
+    })
+    expect(reads).toBe(1)
+    expect(new Set(clocks).size).toBe(1)
+  })
+})

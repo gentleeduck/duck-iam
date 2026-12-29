@@ -50,6 +50,16 @@ describe('ensureEnvNow', () => {
     ensureEnvNow(req)
     expect(req.environment).toBeUndefined()
   })
+
+  // SECURITY: a spread leaves out a key that is not enumerable, and a deny that reads one missed.
+  it('keeps a key of the request or the environment that is not enumerable', () => {
+    const environment = Object.defineProperty({}, 'ip', { value: '1.2.3.4' })
+    const req = Object.defineProperty(request(environment), 'scope', { value: 'org-1' })
+    const out = ensureEnvNow(req)
+    expect(out.scope).toBe('org-1')
+    expect(out.environment?.ip).toBe('1.2.3.4')
+    expect(typeof out.environment?.now).toBe('number')
+  })
 })
 
 describe('scopeAncestors', () => {
@@ -452,6 +462,14 @@ describe('detachedSubject', () => {
     // An object of a class is read through, so it is the same one.
     expect(copy.attributes.model).toBe(model)
     expect(copy.attributes.when).toBe(subject.attributes.when)
+  })
+
+  // SECURITY: a condition reads such a key, so a copy without it missed a deny on it.
+  it('copies a key that is not enumerable, as a field that is', () => {
+    const attributes = Object.defineProperty({ plan: 'free' }, 'banned', { value: true })
+    const copy = detachedSubject({ attributes, id: 'u1', roles: [] })
+    expect(copy.attributes).toEqual({ banned: true, plan: 'free' })
+    expect({ ...copy.attributes }).toEqual({ banned: true, plan: 'free' })
   })
 
   it('copies an object without a prototype into one without a prototype', () => {

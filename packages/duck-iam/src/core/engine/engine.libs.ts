@@ -70,7 +70,28 @@ function copyWith<T extends object>(value: T, fields: Partial<T>, path = ''): T 
   return copy
 }
 
-/** `request` with another `subject`. */
+/**
+ * A copy of `value`, a plain object, with `fields` over its own: every own text key, one that is not enumerable too, read
+ * once. A copy of one without a prototype has none either.
+ * SECURITY: `...` leaves out a key that is not enumerable, and a deny that reads one missed.
+ * PERF: for an object the engine did not make. The engine's own copies hold no key `...` leaves out, so they spread.
+ */
+export function plainWith<T extends object>(value: T, fields: Partial<T>): T {
+  const copy: Record<string, unknown> = Object.getPrototypeOf(value) === null ? Object.create(null) : {}
+  const keys = Object.getOwnPropertyNames(value)
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i] as string
+    if (!Object.hasOwn(fields, key)) put(copy, key, (value as Record<string, unknown>)[key])
+  }
+  return Object.assign(copy, fields) as T
+}
+
+/**
+ * `request` with another `subject`.
+ * NOTE: here and in {@link withRoles} and {@link withHeldRoles}, a plain object is spread, so it must be one the engine
+ * made: its copy of a request (see {@link plainRequest}), a subject it loaded, or what `beforeEvaluate` returned, which
+ * `pinnedRequest` copies. A spread leaves out a key that is not enumerable.
+ */
 export function withSubject<TAction extends string, TResource extends string, TScope extends string>(
   request: IamRequest.IAccessRequest<TAction, TResource, TScope>,
   subject: IamRequest.ISubject,
@@ -115,13 +136,32 @@ export function plainRequest<TAction extends string, TResource extends string, T
   subject: IamRequest.ISubject,
 ): IamRequest.IAccessRequest<TAction, TResource, TScope> {
   const { action, environment, resource, scope } = request
+  return plainParts(action, resource, environment, scope, subject)
+}
+
+/** {@link plainRequest} of a request in its parts, read once each by the caller. */
+export function plainParts<TAction extends string, TResource extends string, TScope extends string>(
+  action: TAction,
+  resource: IamRequest.IResource<TResource>,
+  environment: IamRequest.IEnvironment | undefined,
+  scope: TScope | undefined,
+  subject: IamRequest.ISubject,
+): IamRequest.IAccessRequest<TAction, TResource, TScope> {
+  // PERF: one path for both, as each copy leaves it empty.
+  const path: object[] = []
+  const copies: unknown[] = []
   return {
     action,
-    environment: copyPlain(environment, [], []) as IamRequest.IEnvironment | undefined,
-    resource: copyPlain(resource, [], []) as IamRequest.IResource<TResource>,
+    environment: copyPlain(environment, path, copies) as IamRequest.IEnvironment | undefined,
+    resource: copyPlain(resource, path, copies) as IamRequest.IResource<TResource>,
     scope,
     subject,
   }
+}
+
+/** {@link detachedSubject} of any value: a copy of each list and plain object in it. */
+export function plainCopy<T>(value: T): T {
+  return copyPlain(value, [], []) as T
 }
 
 /**
@@ -141,6 +181,42 @@ export function reportableSubject(subject: IamRequest.ISubject): IamRequest.ISub
       roles = Array.from(subject.roles, String)
     } catch {}
     return { attributes: {}, id, roles }
+  }
+}
+
+/**
+ * A {@link plainRequest} for `onError`'s report of a check whose request could not be copied, such as one with a getter
+ * that throws or a value nested too deep. What cannot be copied is reported empty, as {@link reportableSubject} reports
+ * a subject.
+ * NOTE: it never throws, so no hook is handed the caller's own objects.
+ */
+export function reportableRequest<TAction extends string, TResource extends string, TScope extends string>(
+  request: IamRequest.IAccessRequest<TAction, TResource, TScope>,
+): IamRequest.IAccessRequest<TAction, TResource, TScope> {
+  const read = <T>(field: () => T): T | undefined => {
+    try {
+      return field()
+    } catch {
+      return undefined
+    }
+  }
+  const given: unknown = read(() => request.subject)
+  const subject =
+    typeof given === 'object' && given !== null
+      ? reportableSubject(given as IamRequest.ISubject)
+      : { attributes: {}, id: '', roles: [] }
+  const copied = read(() => plainRequest(request, subject))
+  if (copied !== undefined) return copied
+  const action = read(() => request.action)
+  const scope = read(() => request.scope)
+  const id = read(() => request.resource.id)
+  const type = read(() => request.resource.type)
+  return {
+    action: action as TAction,
+    environment: {},
+    resource: { attributes: {}, id: typeof id === 'string' ? id : undefined, type: type as TResource },
+    scope: typeof scope === 'string' ? scope : undefined,
+    subject,
   }
 }
 
@@ -228,8 +304,10 @@ function put(to: Record<string, unknown>, key: string, item: unknown): void {
  * {@link copyPlain} of each of `roots`, what the stored policies hold, at any depth: a rule's `metadata` nests as deep
  * as its adapter read it, and copied by calls it would run out of stack, so the check would fail. Each object is copied
  * once, so one that two paths share stays shared, and a cycle stays a cycle, also across roots.
- * SECURITY: a rule, a group or a leaf made of a class, such as an ORM's model, is copied into a plain object too: its
- * own fields, and what the engine reads of it (see READ_OF), also when its class defines that as getters. Kept, it would
+ * SECURITY: every own text key is copied, one that is not enumerable too, as the evaluator reads it. Left out, the copy
+ * the interpreter reads decided otherwise than the stored condition. A rule, a group or a leaf made of a class, such as
+ * an ORM's model, is copied into a plain object too: its own fields, and what the engine reads of it (see READ_OF), also
+ * when its class defines that as getters. Kept, it would
  * be the cached rule. An object of a class is kept only where nothing but values hold it, such as the rule's `metadata`,
  * as the engine does not read it to decide. So every rule and condition is copied before any value is: kept when it was
  * first reached as a value, a leaf that a condition holds too was handed out, and a write to it changed later checks.
@@ -278,14 +356,14 @@ function copiesOfStored(roots: readonly (readonly [value: unknown, held: Held])[
       for (let i = 0; i < list.length; i++) to.push(copyOf(list[i], held))
       continue
     }
-    for (const key in from) {
-      if (Object.hasOwn(from, key)) fill(to, key, (from as Record<string, unknown>)[key], heldAt(held, key))
+    for (const key of Object.getOwnPropertyNames(from)) {
+      fill(to, key, (from as Record<string, unknown>)[key], heldAt(held, key))
     }
-    // The package marks a condition whose value is text and no reference under a symbol of its own, which `for...in`
-    // does not see. Lost, the copy would read such a value, a scope that starts with `$`, as a path.
+    // The package marks a condition whose value is text and no reference under a symbol of its own, which no list of
+    // its text keys holds. Lost, the copy would read such a value, a scope that starts with `$`, as a path.
     if (held === 'condition') copyMarks(from, to)
     if (held === 'value' || isPlain(from)) continue
-    // A getter of the class, or a field it does not list, which `for...in` does not see.
+    // A getter of the class, which its own keys do not hold.
     for (const key of READ_OF[held]) {
       if (Object.hasOwn(to, key) || !hasClassField(from, key)) continue
       fill(to, key, (from as Record<string, unknown>)[key], heldAt(held, key))
@@ -304,8 +382,8 @@ function copiesOfStored(roots: readonly (readonly [value: unknown, held: Held])[
       for (let i = 0; i < list.length; i++) to.push(copyOf(list[i], 'value'))
       continue
     }
-    for (const key in from) {
-      if (Object.hasOwn(from, key)) put(to, key, copyOf((from as Record<string, unknown>)[key], 'value'))
+    for (const key of Object.getOwnPropertyNames(from)) {
+      put(to, key, copyOf((from as Record<string, unknown>)[key], 'value'))
     }
   }
   return copied
@@ -317,8 +395,10 @@ const MAX_COPY_DEPTH = 1024
 /**
  * {@link detachedSubject} of any value. `path` holds what is being copied, and `copies` its copies, so a cycle gets
  * the copy being made.
- * SECURITY: an object without a prototype is copied too. Rows of `node:sqlite` have none, and so does anything made
- * with `Object.create(null)`. A value nested more than {@link MAX_COPY_DEPTH} levels deep is refused with
+ * SECURITY: every own text key is copied, one that is not enumerable too, as a condition reads it. A deny on such a key
+ * missed in the copy. The copy holds it as a plain, enumerable field, so a spread of the copy keeps it too. An object
+ * without a prototype is copied too. Rows of `node:sqlite` have none, and so does anything made with
+ * `Object.create(null)`. A value nested more than {@link MAX_COPY_DEPTH} levels deep is refused with
  * `IAM_VALIDATION_FAILED`, before the calls run out of stack, which threw a `RangeError` wherever it was caught.
  * PERF: a path rather than a map of everything copied, which made a copy take twice as long. A subject is shallow, and
  * an object two paths share is copied twice, which no reader can tell. The bound keeps the search of the path short.
@@ -347,8 +427,9 @@ function copyPlain(value: unknown, path: object[], copies: unknown[]): unknown {
   const copy: Record<string, unknown> = proto === null ? Object.create(null) : {}
   path.push(value)
   copies.push(copy)
-  for (const key in value) {
-    if (!Object.hasOwn(value, key)) continue
+  const keys = Object.getOwnPropertyNames(value)
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i] as string
     const item = copyPlain((value as Record<string, unknown>)[key], path, copies)
     // NOTE: an own `__proto__` key is defined, so it stays a key and does not set the copy's prototype.
     if (key === '__proto__' && proto !== null) {
@@ -375,8 +456,11 @@ export function ensureEnvNow<TAction extends string, TResource extends string, T
   const given = req.environment
   if (given?.now != null) return req
   const now = Date.now()
-  const environment = given == null || isPlain(given) ? { ...given, now } : copyWith(given, { now }, 'environment.')
-  return isPlain(req) ? { ...req, environment } : copyWith(req, { environment })
+  // SECURITY: see plainWith. The caller's request and environment, where `...` left out a key that is not enumerable:
+  // a deny on such a key of the environment missed, and one on the scope saw none.
+  const environment =
+    given == null ? { now } : isPlain(given) ? plainWith(given, { now }) : copyWith(given, { now }, 'environment.')
+  return isPlain(req) ? plainWith(req, { environment }) : copyWith(req, { environment })
 }
 
 /**
