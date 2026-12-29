@@ -20,7 +20,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | File | Tests | Covers |
 |---|---|---|
 | `core/engine/compiled/__tests__/compiled-interpreter-parity.test.ts` | 74 | compiled table / interpreter parity (round 13) |
-| `core/engine/compiled/__tests__/compiled-interpreter-shape-differential.test.ts` | 8 | the compiled table and the interpreter answer every shape the same |
+| `core/engine/compiled/__tests__/compiled-interpreter-shape-differential.test.ts` | 4 | the compiled table and the interpreter answer every shape the same |
 | `core/engine/compiled/__tests__/compiled.boundary.test.ts` | 33 | boundary: no role grants anything |
 | `core/engine/compiled/__tests__/compiled.combine-invariance.test.ts` | 4 | wildcard action/resource patterns are separator-bound, not raw substring prefixes (confirmation) |
 | `core/engine/compiled/__tests__/compiled.compile.test.ts` | 59 | compileTable: basic classification |
@@ -32,7 +32,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/compiled/__tests__/compiled.patterns.test.ts` | 6 | PatternMap finds what trying every pattern would |
 | `core/engine/compiled/__tests__/compiled.property-fuzz.test.ts` | 1 | property fuzz: production (compiled table) vs development (interpreter) agree |
 | `core/engine/compiled/__tests__/compiled.votes.test.ts` | 4 |  |
-| **Subtotal** | **290** | |
+| **Subtotal** | **286** | |
 
 ---
 
@@ -42,9 +42,9 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 |---|---|---|
 | `adapters/__tests__/adapter-contract-parity.test.ts` | 65 | assignRole options are refused, not discarded |
 | `adapters/__tests__/attributes-caller-isolation.test.ts` | 20 | the file adapter’s copy survives a reopen |
-| `adapters/__tests__/e2e-adapter-drizzle-pg.e2e.test.ts` | 142 | E2E harness reachability (drizzle/pg) |
-| `adapters/__tests__/e2e-adapter-prisma-pg.e2e.test.ts` | 110 | E2E harness reachability (prisma/pg) |
-| `adapters/__tests__/e2e-adapter-redis.e2e.test.ts` | 272 | E2E harness reachability (redis) |
+| `adapters/__tests__/e2e-adapter-drizzle-pg.e2e.test.ts` | 160 | E2E harness reachability (drizzle/pg) |
+| `adapters/__tests__/e2e-adapter-prisma-pg.e2e.test.ts` | 128 | E2E harness reachability (prisma/pg) |
+| `adapters/__tests__/e2e-adapter-redis.e2e.test.ts` | 311 | E2E harness reachability (redis) |
 | `adapters/__tests__/optional-method-matrix.test.ts` | 8 | the optional-method support matrix is what the adapters actually implement |
 | `adapters/__tests__/policy-save-order.test.ts` | 32 | the file adapter lists policies in the order they were saved |
 | `adapters/__tests__/role-id-reuse-resurrection.test.ts` | 12 |  |
@@ -53,9 +53,9 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `adapters/drizzle/__tests__/drizzle-actor-provenance.test.ts` | 11 | assignRole records who made the grant |
 | `adapters/drizzle/__tests__/drizzle-assignment-expiry-attributes.test.ts` | 104 | IamDrizzleAdapter assignment expiry |
 | `adapters/drizzle/__tests__/drizzle-native-attr-shape.test.ts` | 18 | IamDrizzleAdapter native JSONB shape validation |
-| `adapters/drizzle/__tests__/drizzle-sqlite-real-engine.test.ts` | 312 | drizzle sqlite dialect, against a real SQLite engine |
+| `adapters/drizzle/__tests__/drizzle-sqlite-real-engine.test.ts` | 348 | drizzle sqlite dialect, against a real SQLite engine |
 | `adapters/drizzle/__tests__/drizzle-update-assignment-scope.test.ts` | 25 | IamDrizzleAdapter.updateAssignmentScope |
-| `adapters/drizzle/__tests__/drizzle.test.ts` | 324 | IamDrizzleAdapter |
+| `adapters/drizzle/__tests__/drizzle.test.ts` | 376 | IamDrizzleAdapter |
 | `adapters/drizzle/__tests__/ops-wiring-types.test.ts` | 3 | drizzle-orm operators satisfy the adapter ops bundle as-is |
 | `adapters/drizzle/__tests__/schema-parity.test.ts` | 52 | the dialect-only allow-list stays honest |
 | `adapters/drizzle/__tests__/with-client.test.ts` | 11 | IamAdapter.withClient |
@@ -69,8 +69,8 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `adapters/file/__tests__/file-malformed-payload.test.ts` | 32 | IamFileAdapter malformed assignments/attributes |
 | `adapters/file/__tests__/file-other-writers.test.ts` | 27 | a file store another process writes |
 | `adapters/file/__tests__/file-rootdir-warn.test.ts` | 5 | the missing-rootDir warning, against a module whose latch has not fired |
-| `adapters/file/__tests__/file.test.ts` | 132 | IamFileAdapter |
-| `adapters/http/__tests__/http-compliance.test.ts` | 100 |  |
+| `adapters/file/__tests__/file.test.ts` | 153 | IamFileAdapter |
+| `adapters/http/__tests__/http-compliance.test.ts` | 129 |  |
 | `adapters/http/__tests__/http-config-numbers.test.ts` | 15 | a numeric option that would disable what it configures is refused |
 | `adapters/http/__tests__/http-empty-body.test.ts` | 9 | a bodiless success is not a parse error |
 | `adapters/http/__tests__/http-error-body-cap.test.ts` | 6 | IamHttpAdapter error body cap |
@@ -84,7 +84,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `adapters/http/__tests__/http.test.ts` | 110 | IamHttpAdapter |
 | `adapters/memory/__tests__/memory-input-shape.test.ts` | 17 | IamMemoryAdapter direct-call input shape |
 | `adapters/memory/__tests__/memory-seed-parity.test.ts` | 35 | the memory adapter seed agrees with the equivalent write |
-| `adapters/memory/__tests__/memory.test.ts` | 122 | IamMemoryAdapter |
+| `adapters/memory/__tests__/memory.test.ts` | 143 | IamMemoryAdapter |
 | `adapters/prisma/__tests__/prisma-actor-provenance.test.ts` | 3 | prisma definition writes record their author |
 | `adapters/prisma/__tests__/prisma-attribute-corruption.test.ts` | 19 | IamPrismaAdapter attribute corruption defense |
 | `adapters/prisma/__tests__/prisma-client-type.test.ts` | 3 | IamPrismaAdapter takes the client prisma generates |
@@ -93,15 +93,15 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `adapters/prisma/__tests__/prisma-unreadable-role.test.ts` | 6 | prisma names a role row it cannot read |
 | `adapters/prisma/__tests__/prisma-update-assignment-scope.test.ts` | 14 | IamPrismaAdapter.updateAssignmentScope |
 | `adapters/prisma/__tests__/prisma-with-client.test.ts` | 6 | IamPrismaAdapter.withClient rebinds writes onto the given client |
-| `adapters/prisma/__tests__/prisma.test.ts` | 385 | IamPrismaAdapter |
+| `adapters/prisma/__tests__/prisma.test.ts` | 447 | IamPrismaAdapter |
 | `adapters/redis/__tests__/a-scope-move-without-eval.test.ts` | 11 | a Redis scope move without eval |
 | `adapters/redis/__tests__/redis-attributes-merge.test.ts` | 16 | redis setSubjectAttributes distinguishes corruption from a failed read |
 | `adapters/redis/__tests__/redis-input-shape.test.ts` | 14 | IamRedisAdapter direct-call input shape |
 | `adapters/redis/__tests__/redis-io-failure.test.ts` | 8 | IamRedisAdapter connection failure |
 | `adapters/redis/__tests__/redis-legacy-migration-optin.test.ts` | 10 | redis legacy assignment migration is opt-in |
 | `adapters/redis/__tests__/redis-mutation-survivors.test.ts` | 18 | M-1: the legacy-encoding heuristic |
-| `adapters/redis/__tests__/redis.test.ts` | 265 | IamRedisAdapter |
-| **Subtotal** | **3504** | |
+| `adapters/redis/__tests__/redis.test.ts` | 286 | IamRedisAdapter |
+| **Subtotal** | **3821** | |
 
 ---
 
@@ -142,27 +142,27 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/builder/__tests__/inherits-replaces.test.ts` | 4 | RoleBuilder.inherits replaces |
 | `core/builder/__tests__/rule-untouched-refusal.test.ts` | 27 | RuleBuilder refuses an untouched builder |
 | `core/conditions/__tests__/conditions-polynomial-redos.test.ts` | 19 | detectCatastrophicRegex: adjacent unbounded quantifiers |
-| `core/conditions/__tests__/conditions-scalar-narrowing.test.ts` | 28 | condition ops Scalar narrowing |
-| `core/conditions/__tests__/conditions-temporal.test.ts` | 46 | temporal operators: after / before |
+| `core/conditions/__tests__/conditions-scalar-narrowing.test.ts` | 16 | condition ops Scalar narrowing |
+| `core/conditions/__tests__/conditions-temporal.test.ts` | 40 | temporal operators: after / before |
 | `core/conditions/__tests__/conditions.errors.test.ts` | 66 | evalMatchesOp throws IamError with the real field the first time |
-| `core/conditions/__tests__/conditions.test.ts` | 99 | condition operators |
+| `core/conditions/__tests__/conditions.test.ts` | 85 | condition operators |
 | `core/conditions/__tests__/dangling-operand-reference.test.ts` | 30 | B-F1 a $-reference that resolves to nothing has no operand |
 | `core/conditions/__tests__/inherited-operator-names.test.ts` | 111 | an inherited name is not an operator |
-| `core/conditions/__tests__/matches-operand-type.test.ts` | 17 | `matches` is bound by the operand-type guard |
+| `core/conditions/__tests__/matches-operand-type.test.ts` | 10 | `matches` is bound by the operand-type guard |
 | `core/conditions/__tests__/matches-user-sourced-value.test.ts` | 13 | `matches` refuses a $-resolved pattern |
 | `core/conditions/__tests__/redos-separated-quantifiers.test.ts` | 8 | unbounded quantifiers separated by characters they can match |
-| `core/conditions/__tests__/regex-detector-corners.test.ts` | 50 | the pattern screen reads every spelling of a quantifier |
+| `core/conditions/__tests__/regex-detector-corners.test.ts` | 45 | the pattern screen reads every spelling of a quantifier |
 | `core/conditions/__tests__/regex-detector-false-positives.test.ts` | 20 | detectCatastrophicRegex accepts safe lookaround guards |
-| `core/conditions/__tests__/regex-safety-agreement.test.ts` | 43 | regex safety: one predicate, two call sites |
-| `core/conditions/__tests__/regex-steps.test.ts` | 160 | a pattern that can take too many steps is refused |
+| `core/conditions/__tests__/regex-safety-agreement.test.ts` | 37 | regex safety: one predicate, two call sites |
+| `core/conditions/__tests__/regex-steps.test.ts` | 142 | a pattern that can take too many steps is refused |
 | `core/conditions/__tests__/unrecognised-node.test.ts` | 50 | an unrecognised condition node does not read as "no conditions" |
 | `core/conditions/regex/__tests__/regex.chars.test.ts` | 11 | charReader |
 | `core/conditions/regex/__tests__/regex.parse.test.ts` | 32 | parseRegex |
-| `core/conditions/regex/__tests__/regex.steps.test.ts` | 18 | countSteps |
+| `core/conditions/regex/__tests__/regex.steps.test.ts` | 4 | countSteps |
 | `core/config/__tests__/config.test.ts` | 56 | createIam() |
 | `core/config/__tests__/declared-surface.test.ts` | 17 | createIam().validateRoles checks grants against the declared vocabulary |
 | `core/engine/__tests__/a-flush-across-builds.test.ts` | 3 | iamFlushSharedCaches |
-| `core/engine/__tests__/a-load-left-hanging.test.ts` | 12 | a load joined while it is still on time |
+| `core/engine/__tests__/a-load-left-hanging.test.ts` | 9 | a load joined while it is still on time |
 | `core/engine/__tests__/a-policy-that-floods-the-log.test.ts` | 9 | a policy with many findings of one kind |
 | `core/engine/__tests__/a-rejection-nobody-can-read.test.ts` | 11 |  |
 | `core/engine/__tests__/a-saved-id-delete-can-take.test.ts` | 4 | an id over 1,024 characters |
@@ -177,7 +177,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/admin-write-cache-coherence.test.ts` | 7 | a long-lived engine after every admin write |
 | `core/engine/__tests__/admin.batch.test.ts` | 20 | IAdmin batch writes |
 | `core/engine/__tests__/broken-adapter-fail-closed.test.ts` | 30 | a broken store read |
-| `core/engine/__tests__/compile-failure-is-reported.test.ts` | 152 | a compile failure fails closed and is reported |
+| `core/engine/__tests__/compile-failure-is-reported.test.ts` | 149 | a compile failure fails closed and is reported |
 | `core/engine/__tests__/compiled.errors.test.ts` | 31 | compileTable throws IAM_POLICY_COMPILE_FAILED for a shape it cannot walk |
 | `core/engine/__tests__/condition-path-dead-on-arrival.test.ts` | 16 | a condition reading a path that can never resolve is reported |
 | `core/engine/__tests__/dead-rule-reports-do-not-suppress-each-other.test.ts` | 5 | a rule dead for two unrelated reasons at once reports both |
@@ -194,58 +194,58 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/engine-check-invalid-subject.test.ts` | 24 | engine.check() with an invalid subjectId |
 | `core/engine/__tests__/engine-compiled-table-ttl.test.ts` | 19 | how often the table is built |
 | `core/engine/__tests__/engine-config-guards.test.ts` | 57 | single-field config guards throw IAM_ENGINE_INVALID_CONFIG |
-| `core/engine/__tests__/engine-cross-scope-inheritance.test.ts` | 124 | Engine.can() - cross-scope role inheritance |
+| `core/engine/__tests__/engine-cross-scope-inheritance.test.ts` | 104 | Engine.can() - cross-scope role inheritance |
 | `core/engine/__tests__/engine-eval-error-fails-closed.test.ts` | 10 |  |
-| `core/engine/__tests__/engine-hook-timeout.test.ts` | 26 | a hook whose promise never settles does not hold the call open |
+| `core/engine/__tests__/engine-hook-timeout.test.ts` | 24 | a hook whose promise never settles does not hold the call open |
 | `core/engine/__tests__/engine-import-error-cap.test.ts` | 9 | engine.admin.import schemaVersion error interpolation cap |
 | `core/engine/__tests__/engine-permissions-key-collision.test.ts` | 3 | permissions() key collisions |
 | `core/engine/__tests__/engine-priority-nonfinite.test.ts` | 32 |  |
 | `core/engine/__tests__/engine-subject-load-shed.test.ts` | 7 | IamEngine constructor: maxConcurrentSubjectLoads validation |
 | `core/engine/__tests__/engine-subject-roles-type-confusion.test.ts` | 14 | Engine subject.roles type-confusion defense |
-| `core/engine/__tests__/engine-temporal-now.test.ts` | 6 | engine auto-injects environment.now for temporal policies |
+| `core/engine/__tests__/engine-temporal-now.test.ts` | 4 | engine auto-injects environment.now for temporal policies |
 | `core/engine/__tests__/engine.bound.test.ts` | 13 | IamEngine.withTransaction |
 | `core/engine/__tests__/engine.factory.test.ts` | 3 | iamEngine factory |
 | `core/engine/__tests__/engine.hooks.test.ts` | 10 | safeHookCall |
 | `core/engine/__tests__/engine.invalidation.test.ts` | 38 | invalidateAll |
-| `core/engine/__tests__/engine.libs.enrich-scope.test.ts` | 31 | enrichSubjectWithScopedRoles |
+| `core/engine/__tests__/engine.libs.enrich-scope.test.ts` | 19 | enrichSubjectWithScopedRoles |
 | `core/engine/__tests__/engine.libs.test.ts` | 49 | ensureEnvNow |
-| `core/engine/__tests__/engine.lifecycle.test.ts` | 18 | runHealthCheck |
-| `core/engine/__tests__/engine.loaders.test.ts` | 38 | loadPolicies |
+| `core/engine/__tests__/engine.lifecycle.test.ts` | 12 | runHealthCheck |
+| `core/engine/__tests__/engine.loaders.test.ts` | 36 | loadPolicies |
 | `core/engine/__tests__/engine.mutation-events.test.ts` | 16 | engine.admin emits a mutation event per write |
 | `core/engine/__tests__/engine.production-hooks.test.ts` | 74 | afterEvaluate / onDeny fire in production too |
 | `core/engine/__tests__/engine.stats.test.ts` | 5 | statsSnapshot |
 | `core/engine/__tests__/engine.test.ts` | 107 | Engine.can() - basic RBAC |
 | `core/engine/__tests__/failopen-metric-parity.test.ts` | 11 | failOpen metric: development and production agree |
-| `core/engine/__tests__/grant-expiry-vs-cache.test.ts` | 26 | a grant that expires stops granting, whatever the cache thinks |
+| `core/engine/__tests__/grant-expiry-vs-cache.test.ts` | 20 | a grant that expires stops granting, whatever the cache thinks |
 | `core/engine/__tests__/import-validates-before-write.test.ts` | 62 | admin.import validates the whole snapshot before writing |
-| `core/engine/__tests__/inbound-invalidation-that-cannot-be-applied.test.ts` | 13 | an inbound invalidation the engine cannot apply |
-| `core/engine/__tests__/invalidate-roles-inflight.test.ts` | 17 | an invalidation drops in-flight subject loads |
+| `core/engine/__tests__/inbound-invalidation-that-cannot-be-applied.test.ts` | 7 | an inbound invalidation the engine cannot apply |
+| `core/engine/__tests__/invalidate-roles-inflight.test.ts` | 9 | an invalidation drops in-flight subject loads |
 | `core/engine/__tests__/invalidator-attached-in-one-direction.test.ts` | 8 | an invalidator attached in one direction only |
 | `core/engine/__tests__/invalidator-publish-cannot-fail-the-write.test.ts` | 6 | an invalidator whose publish fails |
 | `core/engine/__tests__/mode-config-guard.test.ts` | 17 | mode is checked at boot, like policyCombine |
 | `core/engine/__tests__/mode-type-argument-does-not-set-mode.test.ts` | 5 | the mode type argument does not set the mode |
 | `core/engine/__tests__/odd-callers.test.ts` | 19 | a subject id that is not one |
-| `core/engine/__tests__/one-ttl-with-slow-reads.test.ts` | 42 |  |
+| `core/engine/__tests__/one-ttl-with-slow-reads.test.ts` | 38 |  |
 | `core/engine/__tests__/partial-batch-invalidation.test.ts` | 6 | a batch that fails part-way still settles the rows that landed |
 | `core/engine/__tests__/permission-map-resource-attributes.test.ts` | 5 | a permission check and the instance it names |
 | `core/engine/__tests__/policy-combine-validation.test.ts` | 11 | policyCombine validation |
-| `core/engine/__tests__/policy-targets-dead-vocabulary.test.ts` | 20 | a policy whose action/resource targets no rule can match is reported |
+| `core/engine/__tests__/policy-targets-dead-vocabulary.test.ts` | 19 | a policy whose action/resource targets no rule can match is reported |
 | `core/engine/__tests__/policy-targets-unknown-role.test.ts` | 17 | a policy targeting a role nothing defines is reported, not silent |
 | `core/engine/__tests__/preload-surfaces-compile-error.test.ts` | 12 |  |
-| `core/engine/__tests__/preload-validates-storage.test.ts` | 26 | preload is the only check on rows the write path never saw |
-| `core/engine/__tests__/request-field-types.test.ts` | 262 | a request field that holds something else than text |
+| `core/engine/__tests__/preload-validates-storage.test.ts` | 16 | preload is the only check on rows the write path never saw |
+| `core/engine/__tests__/request-field-types.test.ts` | 240 | a request field that holds something else than text |
 | `core/engine/__tests__/request-made-of-classes.test.ts` | 113 | what beforeEvaluate writes to the request stays in its check |
 | `core/engine/__tests__/role-chain-too-deep.test.ts` | 29 | a scoped grant whose roles reach one another past the limit |
 | `core/engine/__tests__/role-created-after-subject-cached.test.ts` | 5 | a role created after a subject was cached |
 | `core/engine/__tests__/rule-excluded-by-its-own-policy.test.ts` | 10 | a rule its own policy’s targets never admit is reported |
 | `core/engine/__tests__/rule-unreachable-from-its-own-contents.test.ts` | 14 | a rule no request can reach, for reasons wholly inside the rule |
 | `core/engine/__tests__/scope-config-guards.test.ts` | 14 | scopeMode and scopeCombine are checked at boot, like policyCombine |
-| `core/engine/__tests__/scope-covers-contract.test.ts` | 54 | scopeCovers agrees with matchesScope on the flat axis |
+| `core/engine/__tests__/scope-covers-contract.test.ts` | 48 | scopeCovers agrees with matchesScope on the flat axis |
 | `core/engine/__tests__/scope-deny-follows-no-hierarchy.test.ts` | 6 | a scope condition does not inherit the hierarchy a grant has |
 | `core/engine/__tests__/subject-cache-vs-role-snapshot.test.ts` | 7 | a subject entry does not outlive the role snapshot it was resolved against |
-| `core/engine/__tests__/subject-holds-undefined-role.test.ts` | 14 | a subject holding a role nothing defines is reported, not silent |
+| `core/engine/__tests__/subject-holds-undefined-role.test.ts` | 13 | a subject holding a role nothing defines is reported, not silent |
 | `core/engine/__tests__/surface-parity.test.ts` | 4 | every way of asking for a verdict |
-| `core/engine/__tests__/the-request-copied-at-the-call.test.ts` | 104 | development: a key that is not enumerable |
+| `core/engine/__tests__/the-request-copied-at-the-call.test.ts` | 54 | development: a key that is not enumerable |
 | `core/engine/__tests__/transaction.pg.e2e.test.ts` | 17 |  |
 | `core/engine/__tests__/two-node-convergence.test.ts` | 4 | two nodes on one store |
 | `core/engine/__tests__/unevaluable-condition-group.test.ts` | 61 | a condition group nobody can evaluate does not retire the deny holding it |
@@ -268,7 +268,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/evaluate/__tests__/evaluate-priority-nonfinite.test.ts` | 22 | CONTROL: a finite priority still ranks |
 | `core/evaluate/__tests__/evaluate-priority-tie-shuffle.test.ts` | 3 | equal-priority tie-break under shuffled rule order |
 | `core/evaluate/__tests__/evaluate-priority-tie-source-order.test.ts` | 9 | priority ties resolve by source order on both evaluation paths |
-| `core/evaluate/__tests__/evaluate.libs.test.ts` | 34 | ruleTargetsMatch() |
+| `core/evaluate/__tests__/evaluate.libs.test.ts` | 33 | ruleTargetsMatch() |
 | `core/evaluate/__tests__/evaluate.test.ts` | 54 | evaluatePolicy() |
 | `core/evaluate/__tests__/fail-open-optin-parity.test.ts` | 22 | fail-open opt-in is required by every public evaluator entry point |
 | `core/evaluate/__tests__/failopen-signal.test.ts` | 70 | failOpen on an applicable policy whose rules all evaluated false |
@@ -309,7 +309,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/rbac/__tests__/role-scope-not-text.test.ts` | 34 | a scope that is left out, null or text |
 | `core/resolve/__tests__/empty-scope-contract.test.ts` | 16 | matchesScope treats an empty scope as a value, not a wildcard |
 | `core/resolve/__tests__/resolve-attribute-value-contract.test.ts` | 19 | resolve() returns only values that conform to AttributeValue |
-| `core/resolve/__tests__/resolve-own-properties.test.ts` | 49 | resolve reads own properties only |
+| `core/resolve/__tests__/resolve-own-properties.test.ts` | 39 | resolve reads own properties only |
 | `core/resolve/__tests__/resolve.test.ts` | 43 | resolve() |
 | `core/schema/__tests__/policy.schema.test.ts` | 8 | POLICY_JSON_SCHEMA |
 | `core/schema/__tests__/schema-validator-agreement.test.ts` | 58 | the mini evaluator is able to fail |
@@ -332,13 +332,13 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/validate/__tests__/validate-role-permissions.test.ts` | 13 | validateRole: permission entry shape |
 | `core/validate/__tests__/validate-role-scope.test.ts` | 9 | validateRole: role-level scope |
 | `core/validate/__tests__/validate-roles-untrusted-input.test.ts` | 29 | validateRoles on input it does not trust |
-| `core/validate/__tests__/validate-rows.test.ts` | 42 | parsePolicyRow() |
+| `core/validate/__tests__/validate-rows.test.ts` | 38 | parsePolicyRow() |
 | `core/validate/__tests__/validate-rule-conditions.test.ts` | 7 | validateRuleShape - conditions |
 | `core/validate/__tests__/validate-unknown-keys.test.ts` | 33 | unknown fields |
 | `core/validate/__tests__/validate-unreachable-target.test.ts` | 18 | validatePolicy() - unreachable targets |
 | `core/validate/__tests__/validate-value-length.test.ts` | 8 | validatePolicy condition value length cap |
 | `core/validate/__tests__/validate.test.ts` | 91 | validateRoles() |
-| **Subtotal** | **6103** | |
+| **Subtotal** | **5842** | |
 
 ---
 
@@ -375,18 +375,17 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `invalidators/redis/__tests__/envelope-channel-binding.test.ts` | 7 | a signed envelope is bound to the channel it was signed for |
 | `invalidators/redis/__tests__/envelope-replay.test.ts` | 21 | a signed envelope is applied at most once |
 | `invalidators/redis/__tests__/redis-invalidator-channel-redaction.test.ts` | 6 | drop warning does not disclose the tenant id |
-| `invalidators/redis/__tests__/redis-invalidator-config.test.ts` | 21 | createIamRedisInvalidator refuses options it cannot use |
-| `invalidators/redis/__tests__/redis-invalidator-drop-reporting.test.ts` | 35 | an inbound drop is reported to the operator, not only to the log |
+| `invalidators/redis/__tests__/redis-invalidator-drop-reporting.test.ts` | 29 | an inbound drop is reported to the operator, not only to the log |
 | `invalidators/redis/__tests__/redis-invalidator-event-shape.test.ts` | 8 | Redis invalidator event-shape validation |
-| `invalidators/redis/__tests__/redis-invalidator-handler-isolation.test.ts` | 11 | redis invalidator isolates a throwing handler |
-| `invalidators/redis/__tests__/redis-invalidator-publish-failure.test.ts` | 11 | createIamRedisInvalidator publish failure |
-| `invalidators/redis/__tests__/redis-invalidator-shared-connection.test.ts` | 12 | invalidators that share one subscriber connection |
+| `invalidators/redis/__tests__/redis-invalidator-handler-isolation.test.ts` | 9 | redis invalidator isolates a throwing handler |
+| `invalidators/redis/__tests__/redis-invalidator-publish-failure.test.ts` | 7 | createIamRedisInvalidator publish failure |
+| `invalidators/redis/__tests__/redis-invalidator-shared-connection.test.ts` | 8 | invalidators that share one subscriber connection |
 | `invalidators/redis/__tests__/redis-invalidator-signed-preimage.test.ts` | 4 | signed Redis invalidator pre-image |
 | `invalidators/redis/__tests__/redis-invalidator-subscribe-failure.test.ts` | 6 | a rejected client.subscribe() |
 | `invalidators/redis/__tests__/redis-invalidator.test.ts` | 21 | createIamRedisInvalidator |
 | `invalidators/redis/__tests__/redis-signed-path.test.ts` | 32 | a signed round-trip carries every event kind |
 | `invalidators/redis/__tests__/subscribe-failure-visibility.test.ts` | 10 | a redis invalidator that cannot subscribe |
-| **Subtotal** | **228** | |
+| **Subtotal** | **191** | |
 
 ---
 
@@ -449,7 +448,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 |---|---|---|
 | `shared/__tests__/assignment-target.test.ts` | 12 | iamIsForeignKeyViolation recognises every dialect its docblock claims |
 | `shared/__tests__/attribute-narrowing.test.ts` | 37 | iamIsAttributeValue |
-| `shared/__tests__/cache.test.ts` | 50 | IamLRUCache |
+| `shared/__tests__/cache.test.ts` | 43 | IamLRUCache |
 | `shared/__tests__/duplicate-json-key.test.ts` | 13 | iamDuplicateJsonKey |
 | `shared/__tests__/json-number-kept.test.ts` | 19 | iamKeepsJsonNumber and large whole numbers |
 | `shared/__tests__/keys-canonical-image.test.ts` | 17 | iamParsePermissionKey rejects anything outside the builder image |
@@ -459,7 +458,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `shared/__tests__/row-copy-realm.test.ts` | 4 | row copies and errors of another realm |
 | `shared/__tests__/row-error-reporter.test.ts` | 7 | iamRowErrorReporter |
 | `shared/__tests__/shared-errors.test.ts` | 15 | iamAssertAssignableScope |
-| **Subtotal** | **216** | |
+| **Subtotal** | **209** | |
 
 ---
 
@@ -498,15 +497,15 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 
 | Area | Files | Tests |
 |---|---|---|
-| Core / compiled engine | 13 | 290 |
-| Adapters | 61 | 3504 |
+| Core / compiled engine | 13 | 286 |
+| Adapters | 61 | 3821 |
 | Clients | 12 | 186 |
-| Core | 209 | 6103 |
+| Core | 209 | 5842 |
 | Devtools | 16 | 337 |
-| Invalidators | 16 | 228 |
+| Invalidators | 15 | 191 |
 | Observability | 3 | 24 |
 | Server | 34 | 2402 |
-| Shared | 12 | 216 |
+| Shared | 12 | 209 |
 | Package surface | 14 | 233 |
 | Other | 1 | 4 |
-| **Total** | **391** | **13527** |
+| **Total** | **390** | **13535** |
