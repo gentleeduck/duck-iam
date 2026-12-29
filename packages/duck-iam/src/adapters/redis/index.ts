@@ -64,7 +64,12 @@ export namespace IamRedis {
   export interface IConfig<TClient extends ILike = ILike> {
     /** Provides the Redis client instance: ioredis, or a wrapper with the same commands. */
     client: TClient
-    /** Optional key prefix that namespaces every duck-iam key. */
+    /**
+     * Optional key prefix that namespaces every duck-iam key. A prefix with `assignments:` in it is refused
+     * (`IAM_ENGINE_INVALID_CONFIG`): every key under it reads as an assignment set of the adapter whose prefix is the
+     * part before, whose `deleteRole` sweeps them, so a tenant named `assignments` under `iam:` lost its bans to the
+     * root's.
+     */
     keyPrefix?: string
     /**
      * Called when a stored row fails JSON parse or shape validation, or a migration or cascade cannot complete.
@@ -213,6 +218,16 @@ export class IamRedisAdapter<
     const config = iamReadOptions<IamRedis.IConfig<TClient>>(options, REDIS_OPTIONS, refuseRedisOptions)
     this._client = config.client
     this._prefix = config.keyPrefix ?? ''
+    // SECURITY: `${p}assignments:*` is what an adapter at `p` sweeps in deleteRole, so a prefix holding `assignments:`
+    // put every key of this adapter in the sweep of the adapter at the part before: a root at `iam:` took the bans of a
+    // tenant at `iam:assignments:`.
+    if (typeof this._prefix === 'string' && this._prefix.includes('assignments:')) {
+      throwIamError('IAM_ENGINE_INVALID_CONFIG', {
+        constraint: 'a prefix with no "assignments:" in it, which another adapter\'s deleteRole would sweep',
+        field: 'keyPrefix',
+        got: 'a prefix holding "assignments:"',
+      })
+    }
     this._reportPolicyError = iamRowErrorReporter('redis', config.onPolicyError)
     this._migrateLegacyAssignments = config.migrateLegacyAssignments ?? false
   }

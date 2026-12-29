@@ -2822,3 +2822,30 @@ describe('updateAssignmentScope moves exactly the grant it names', () => {
     )
   })
 })
+
+// A root adapter at `iam:` sweeps `iam:assignments:*` when it deletes a role. A tenant adapter whose prefix starts with
+// that, as `iam:${tenant}:` does for a tenant named `assignments`, keeps every key under it, so the root's deleteRole
+// took the tenant's ban of a role with the same id.
+describe('a keyPrefix that another adapter would sweep as assignments', () => {
+  it.each(['iam:assignments:', 'assignments:', 'iam:assignments:eu:'])('refuses keyPrefix %j', (keyPrefix) => {
+    let err: unknown
+    try {
+      new IamRedisAdapter({ client: new AuthFakeRedis(), keyPrefix })
+    } catch (e) {
+      err = e
+    }
+    expect(hasIamErrorCode(err, 'IAM_ENGINE_INVALID_CONFIG') && err.meta.field).toBe('keyPrefix')
+  })
+
+  it('CONTROL: a root deleteRole leaves a tenant at iam:tenant1: alone', async () => {
+    const client = new AuthFakeRedis()
+    const ban = { id: 'banned', name: 'Banned', permissions: [] }
+    const tenant = new IamRedisAdapter<string, string, string, string>({ client, keyPrefix: 'iam:tenant1:' })
+    const root = new IamRedisAdapter<string, string, string, string>({ client, keyPrefix: 'iam:' })
+    await tenant.saveRole(ban)
+    await tenant.assignRole('mallory', 'banned')
+    await root.saveRole(ban)
+    await root.deleteRole('banned')
+    expect(await tenant.getSubjectRoles('mallory')).toEqual(['banned'])
+  })
+})
