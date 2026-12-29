@@ -11,6 +11,7 @@ import {
   isReadableWhenStored,
   POLICY_KEYS,
   POLICY_LIMITS,
+  readableWhenStored,
   TARGET_KEYS,
   VALID_ALGORITHMS,
   validateConditionGroup,
@@ -18,6 +19,9 @@ import {
   withPatternBudget,
 } from './validate.libs'
 import type { IamValidate } from './validate.types'
+
+/** A name the saves refuse as blank, as `assertStorableRow` reads one. */
+const BLANK_NAME = /^[\s\u0085]*$/u
 
 function isStringArray(v: unknown): v is string[] {
   return textListProblem('', v) === undefined
@@ -570,6 +574,19 @@ function checkRole(input: unknown): IamValidate.IResult {
       message: `Role "id" must not contain control characters`,
       path: 'id',
     })
+  }
+
+  // Every save refuses a blank name, and so do the SQL stores' checks. The evaluator never reads it, so a stored row
+  // without one is still read.
+  if (typeof r.name !== 'string' || BLANK_NAME.test(r.name)) {
+    issues.push(
+      readableWhenStored({
+        type: 'error',
+        code: 'MISSING_FIELD',
+        message: 'Role must have a "name" with a character other than white space',
+        path: 'name',
+      }),
+    )
   }
 
   // Same contract as `permissions[i].scope` below: `''` would be an unreachable real scope, so omit the field instead.

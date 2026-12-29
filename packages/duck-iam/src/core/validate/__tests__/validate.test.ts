@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { MAX_INHERITANCE_DEPTH } from '../..'
+import { defineRole } from '../../builder/role'
 import type { AccessControl } from '../../types'
-import { validatePolicy, validateRole, validateRoles } from '../validate'
+import { parseRoleRow, validatePolicy, validateRole, validateRoles } from '../validate'
 import { detectCatastrophicRegex } from '../validate.libs'
 
 describe('validateRoles()', () => {
@@ -922,5 +923,32 @@ describe('validatePolicy() rejects catastrophic matches patterns (P1)', () => {
     }
     const result = validatePolicy(policy)
     expect(result.issues.filter((i) => i.code === 'ERR_REGEX_CATASTROPHIC')).toHaveLength(0)
+  })
+})
+
+// Every save refuses a role with a blank name, while build() and validateRole took one.
+describe('validateRole() and a role with no name', () => {
+  it.each([
+    ['missing', undefined],
+    ['empty', ''],
+    ['white space', ' \t'],
+    ['no text', 5],
+  ])('%s', (_, name) => {
+    const role = { id: 'editor', name, permissions: [{ action: 'read', resource: 'post' }] }
+    const result = validateRole(role)
+    expect(result.valid).toBe(false)
+    expect(result.issues).toContainEqual(
+      expect.objectContaining({ code: 'MISSING_FIELD', path: 'name', type: 'error' }),
+    )
+  })
+
+  it('still reads a stored row without one, since the evaluator never reads the name', () => {
+    const row = { id: 'editor', name: '', permissions: [{ action: 'read', resource: 'post' }] }
+    expect(parseRoleRow(row)).toBe(row)
+  })
+
+  it('refuses one in build()', () => {
+    expect(() => defineRole('editor').name(' ').grant('read', 'post').build()).toThrow(/IAM_VALIDATION_FAILED/)
+    expect(defineRole('editor').grant('read', 'post').build().name).toBe('editor')
   })
 })

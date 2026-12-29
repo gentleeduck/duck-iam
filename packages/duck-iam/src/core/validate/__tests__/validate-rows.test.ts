@@ -73,13 +73,13 @@ describe('parseRoleRow()', () => {
 
 describe('validateRole() - optional inherits', () => {
   it('treats null inherits as absent', () => {
-    const r = validateRole({ id: 'viewer', inherits: null, permissions: [] })
+    const r = validateRole({ id: 'viewer', inherits: null, name: 'Viewer', permissions: [] })
     expect(r.valid).toBe(true)
     expect(r.issues).toEqual([])
   })
 
   it('accepts an empty inherits array', () => {
-    expect(validateRole({ id: 'viewer', inherits: [], permissions: [] }).valid).toBe(true)
+    expect(validateRole({ id: 'viewer', inherits: [], name: 'Viewer', permissions: [] }).valid).toBe(true)
   })
 })
 

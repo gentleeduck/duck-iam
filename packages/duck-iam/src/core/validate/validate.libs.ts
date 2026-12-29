@@ -210,12 +210,13 @@ function nullOperandNote(operator: unknown, value: unknown): string {
  * Errors a stored row may carry and still be read: what 6.0.0 accepted and this release refuses on a write.
  * SECURITY: an adapter throws for a row it cannot read, and that denies every check, for everyone, until the row is
  * fixed. The evaluator refuses what each of these names on its own, as Indeterminate, so the policy holding it is read
- * and denies where it would have used it. `savePolicy`, `saveRole` and an import still refuse it.
+ * and denies where it would have used it, or never reads it, as a role's name. `savePolicy`, `saveRole` and an import
+ * still refuse it.
  */
 const storedReadable = new WeakSet<IamValidate.IIssue>()
 
 /** Marks `issue` as one a stored row may carry and still be read; see {@link storedReadable}. */
-function readableWhenStored(issue: IamValidate.IIssue): IamValidate.IIssue {
+export function readableWhenStored(issue: IamValidate.IIssue): IamValidate.IIssue {
   storedReadable.add(issue)
   return issue
 }
