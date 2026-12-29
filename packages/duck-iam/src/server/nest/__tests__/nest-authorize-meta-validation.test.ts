@@ -458,3 +458,84 @@ describe('a requirement set with IAM_ACCESS_METADATA_KEY where the guard does no
     expect(await iamNestAccessGuard(makeEngine())(ctxOf(Posts, Posts.prototype.show))).toBe(true)
   })
 })
+
+// SECURITY: a decorator listed above `@IamAuthorize` that wraps the method in a new function, and copies none of its
+// metadata, as a hand-written timing or retry decorator does, left a handler the guard read as undecorated, so the
+// route ran unchecked.
+describe('a handler a decorator above @IamAuthorize wrapped without its metadata is still checked', () => {
+  /** A decorator that wraps the method and copies nothing. */
+  const timed: MethodDecorator = (_target, _key, descriptor) => {
+    const original = descriptor.value as unknown as (...args: unknown[]) => unknown
+    const wrapper = function (this: unknown, ...args: unknown[]) {
+      return original.apply(this, args)
+    }
+    return { ...descriptor, value: wrapper as never }
+  }
+
+  /** Applies method decorators as TypeScript does, the last listed first, and returns the method Nest calls. */
+  function decorate(target: { prototype: object }, key: string, ...decorators: MethodDecorator[]): object {
+    let descriptor = Object.getOwnPropertyDescriptor(target.prototype, key) as PropertyDescriptor
+    for (const decorator of [...decorators].reverse()) {
+      descriptor = (decorator(target.prototype, key, descriptor) as PropertyDescriptor | undefined) ?? descriptor
+    }
+    Object.defineProperty(target.prototype, key, descriptor)
+    return descriptor.value
+  }
+
+  function ctxOf(controller: object, handler: object) {
+    return { ...makeCtx(handler), getClass: () => controller }
+  }
+
+  it.each([
+    ['read', true],
+    ['delete', false],
+  ])('a viewer asking to %s: %s', async (action, answer) => {
+    class Posts {
+      route() {
+        return null
+      }
+    }
+    const handler = decorate(Posts, 'route', timed, IamAuthorize({ action, resource: 'post' }))
+    expect('__accessMeta' in handler).toBe(false)
+    expect(await iamNestAccessGuard(makeEngine())(ctxOf(Posts, handler))).toBe(answer)
+  })
+
+  it('a method a class that extends the controller inherits is checked too', async () => {
+    class Base {
+      route() {
+        return null
+      }
+    }
+    const handler = decorate(Base, 'route', timed, IamAuthorize({ action: 'delete', resource: 'post' }))
+    class Posts extends Base {}
+    expect(await iamNestAccessGuard(makeEngine())(ctxOf(Posts, handler))).toBe(false)
+  })
+
+  it('control: an override with no decorator of its own is not checked by the base method’s requirement', async () => {
+    class Base {
+      route() {
+        return null
+      }
+    }
+    decorate(Base, 'route', timed, IamAuthorize({ action: 'delete', resource: 'post' }))
+    class Posts extends Base {
+      override route() {
+        return null
+      }
+    }
+    expect(await iamNestAccessGuard(makeEngine())(ctxOf(Posts, Posts.prototype.route))).toBe(true)
+  })
+
+  it('control: an undecorated method beside a wrapped one still passes', async () => {
+    class Posts {
+      route() {
+        return null
+      }
+      open() {
+        return null
+      }
+    }
+    decorate(Posts, 'route', timed, IamAuthorize({ action: 'delete', resource: 'post' }))
+    expect(await iamNestAccessGuard(makeEngine())(ctxOf(Posts, Posts.prototype.open))).toBe(true)
+  })
+})

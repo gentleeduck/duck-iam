@@ -363,7 +363,7 @@ export function IamAuthorize<
     TScope
   >,
 ): MethodDecorator {
-  return (_target, propertyKey, descriptor) => {
+  return (target, propertyKey, descriptor) => {
     // SECURITY: TypeScript applies stacked decorators to the one descriptor, and each wrote over the last, so only the
     // top `@IamAuthorize` was checked and the other requirement was dropped without a word. The second is refused here,
     // when the class is defined, so the app does not start with it. It reads what the guard reads, so a wrapping
@@ -401,9 +401,75 @@ export function IamAuthorize<
     }
     if (descriptor.value != null) {
       Object.defineProperty(descriptor.value, '__accessMeta', { value: meta, configurable: true, writable: true })
+      recordAuthorized(target, propertyKey, meta)
     }
     return descriptor
   }
+}
+
+/**
+ * The methods {@link IamAuthorize} decorated, by the prototype it was handed, as key and metadata pairs, for
+ * {@link lostMetaOf}.
+ */
+const authorizedMethods = new WeakMap<object, [PropertyKey, unknown][]>()
+
+function recordAuthorized(target: unknown, key: PropertyKey, meta: unknown): void {
+  if (typeof target !== 'object' && typeof target !== 'function') return
+  if (target === null) return
+  const methods = authorizedMethods.get(target)
+  if (methods === undefined) authorizedMethods.set(target, [[key, meta]])
+  else methods.push([key, meta])
+}
+
+/** What {@link lostMetaOf} found for a handler, by the controller it serves. `null` is nothing. */
+const lostMetas = new WeakMap<object, WeakMap<object, unknown>>()
+
+/**
+ * The metadata {@link IamAuthorize} gave the method `handler` stands at, for a handler that carries none, or
+ * `undefined`: `handler` is what a prototype of `controller` holds as its own at a key the decorator was applied to.
+ * SECURITY: a decorator listed above `@IamAuthorize` that wraps the method in a new function and copies none of its
+ * metadata, as a hand-written timing or retry decorator does, left a handler the guard read as undecorated, so the
+ * route ran unchecked. An override declared with no decorator of its own stands at its own prototype, and is not
+ * taken for the base method.
+ * PERF: worked out once per handler and controller; a controller none of whose prototypes was decorated costs a
+ * lookup per prototype and allocates nothing.
+ */
+function lostMetaOf(handler: object, controller: unknown): unknown {
+  if (typeof controller !== 'function') return undefined
+  let decorated = false
+  for (let level: unknown = controller.prototype; isPrototype(level); level = Object.getPrototypeOf(level)) {
+    if (authorizedMethods.has(level)) {
+      decorated = true
+      break
+    }
+  }
+  if (!decorated) return undefined
+  let byController = lostMetas.get(handler)
+  const known = byController?.get(controller)
+  if (known !== undefined) return known === null ? undefined : known
+  let found: unknown = null
+  search: for (let level: unknown = controller.prototype; isPrototype(level); level = Object.getPrototypeOf(level)) {
+    const methods = authorizedMethods.get(level)
+    if (methods === undefined) continue
+    for (const [key, meta] of methods) {
+      const own = Object.getOwnPropertyDescriptor(level, key)
+      if (own !== undefined && 'value' in own && own.value === handler) {
+        found = meta
+        break search
+      }
+    }
+  }
+  if (byController === undefined) {
+    byController = new WeakMap()
+    lostMetas.set(handler, byController)
+  }
+  byController.set(controller, found)
+  return found === null ? undefined : found
+}
+
+/** Whether `level` is a prototype a controller's chain walk stops short of: an object below `Object.prototype`. */
+function isPrototype(level: unknown): level is object {
+  return typeof level === 'object' && level !== null && level !== Object.prototype
 }
 
 /**
@@ -415,11 +481,15 @@ function rawHandlerMeta(handler: object): unknown {
   return Reflect?.getMetadata ? Reflect.getMetadata(IAM_ACCESS_METADATA_KEY, handler) : undefined
 }
 
-/** Reads a handler's authorize metadata, reporting presence separately from readability. */
-function getHandlerMeta(handler: object): IHandlerMeta {
-  const raw = rawHandlerMeta(handler)
+/**
+ * Reads a handler's authorize metadata, reporting presence separately from readability. A handler that carries none
+ * gets what {@link IamAuthorize} gave the method it stands at; see {@link lostMetaOf}.
+ */
+function getHandlerMeta(handler: object, controller: unknown): IHandlerMeta {
+  let raw = rawHandlerMeta(handler)
   // Only `undefined` (what an unset reflect key answers) means "no decorator"; `null`, `0`, `''` or an array means
   // something was attached.
+  if (raw === undefined) raw = lostMetaOf(handler, controller)
   if (raw === undefined) return NO_META
   return { meta: isAuthorizeMeta(raw) ? raw : undefined, present: true }
 }
@@ -537,7 +607,7 @@ export function iamNestAccessGuard<
     const misplaced = misplacedMetaOf(handler, controller)
     if (misplaced !== undefined) return refuses(new Error(misplaced), request)
 
-    const { meta, present } = getHandlerMeta(handler)
+    const { meta, present } = getHandlerMeta(handler, controller)
 
     if (!present) return true // No @IamAuthorize decorator: allow.
     // SECURITY: decorated but unreadable is a check that cannot run, so it is refused, whatever `onError` answers.
