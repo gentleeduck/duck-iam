@@ -211,3 +211,8 @@ it is on time, so one begun before the host slept is not joined after it.
 `member`, `suspended` and `viewer`, with `member` inheriting `viewer`, was evaluated by `can()` as `member`, `viewer`,
 `suspended`, and by `authorize()` in the order given, so a deny on `subject.roles.1` fired in one and not the other.
 Both now keep each role granted in its place.
+
+**A clock pinned in seconds is reported.** An `environment.now` in seconds compiled and ran, and compared with dates in
+milliseconds it reads as 1970, so a deny on a date before the clock never fired and an expired share link still
+opened. The engine now warns once when a `now` it is given is below `1e11`, which no clock in milliseconds reads. The
+check still runs with the clock as given.

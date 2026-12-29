@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
 import type { AccessControl } from '../../types'
 import { IamEngine } from '../engine'
@@ -84,5 +84,46 @@ describe('engine auto-injects environment.now for temporal policies', () => {
     // Pin the clock far in the future so u-future's timeout is now in the past.
     const farFuture = { now: Date.parse(FUTURE_ISO) + 60_000 }
     expect(await engine.can('u-future', 'sendMessages', msg, farFuture)).toBe(true)
+  })
+})
+
+// A clock pinned in seconds compiled and ran: compared with dates in milliseconds, a deny while a timeout lasts never
+// fired, and an expired share link still opened. No real clock reads under 1e11 ms, a moment in March 1973, so the
+// engine says so, once.
+describe('a clock pinned in seconds', () => {
+  const msg = { type: 'message' as const, id: 'm-1', attributes: {} }
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('is reported once for each engine, and the check reads it as given', async () => {
+    const warned: string[] = []
+    vi.spyOn(console, 'warn').mockImplementation((line: unknown) => void warned.push(String(line)))
+    const engine = makeEngine()
+    const seconds = { now: Math.floor(NOW / 1000) }
+    // Read as 1970, so the timeout, a date in milliseconds, is after it and denies; a check that a date is before
+    // the clock would not fire.
+    expect(await engine.can('u-future', 'sendMessages', msg, seconds)).toBe(false)
+    expect(await engine.can('u-past', 'sendMessages', msg, seconds)).toBe(false)
+    await engine.authorize({
+      action: 'sendMessages',
+      environment: seconds,
+      resource: msg,
+      subject: { attributes: {}, id: 'u-none', roles: ['member'] },
+    })
+    expect(warned).toHaveLength(1)
+    expect(warned[0]).toContain(`environment.now is ${seconds.now}`)
+    expect(warned[0]).toContain('milliseconds')
+    await makeEngine().can('u-future', 'sendMessages', msg, seconds)
+    expect(warned).toHaveLength(2)
+  })
+
+  it('CONTROL: one in milliseconds, or none, is not', async () => {
+    const warned: string[] = []
+    vi.spyOn(console, 'warn').mockImplementation((line: unknown) => void warned.push(String(line)))
+    const engine = makeEngine()
+    expect(await engine.can('u-future', 'sendMessages', msg, { now: NOW })).toBe(false)
+    expect(await engine.can('u-future', 'sendMessages', msg)).toBe(false)
+    expect(warned).toEqual([])
   })
 })

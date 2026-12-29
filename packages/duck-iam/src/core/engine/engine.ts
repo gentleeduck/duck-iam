@@ -471,16 +471,22 @@ function subjectLists(copy: IamRequest.ISubject): IamRequest.ISubject {
  * read through, and one a hook froze or gave a `now` key of its own cannot be added to, so those are copied as
  * `ensureEnvNow` copies one.
  * PERF: so a check allocates nothing here but the environment it had none of.
+ * @param onSeconds - Told of a `now` given that no clock in milliseconds reads; see {@link SECONDS_CLOCK_BELOW}.
  */
 function withNow<TAction extends string, TResource extends string, TScope extends string>(
   req: IamRequest.IAccessRequest<TAction, TResource, TScope>,
+  onSeconds: (now: number) => void,
 ): IamRequest.IAccessRequest<TAction, TResource, TScope> {
   const given = req.environment
   if (given == null) {
     ;(req as Own<typeof req>).environment = { now: Date.now() }
     return req
   }
-  if (given.now != null) return req
+  const now = given.now
+  if (now != null) {
+    if (typeof now === 'number' && now < SECONDS_CLOCK_BELOW) onSeconds(now)
+    return req
+  }
   if (!ownedEnvironment(given)) {
     ;(req as Own<typeof req>).environment = environmentWithNow(given)
     return req
@@ -488,6 +494,9 @@ function withNow<TAction extends string, TResource extends string, TScope extend
   ;(given as Own<IamRequest.IEnvironment>).now = Date.now()
   return req
 }
+
+/** Epoch ms of March 1973. A `now` below it reads as a clock in seconds, which no clock in milliseconds reads. */
+const SECONDS_CLOCK_BELOW = 1e11
 
 /** What `permissions()` reads of its batch; see {@link batchOf}. */
 interface IBatch<TAction extends string, TResource extends string, TScope extends string> {
@@ -1128,6 +1137,25 @@ export class IamEngine<
       withTimeout: (fn, label, reads) => this._withTimeout(fn, label, undefined, reads),
     }
     return this._deps
+  }
+
+  private _reportedSecondsClock = false
+
+  /**
+   * Warns, once, of a pinned `environment.now` that reads as seconds.
+   * SECURITY: compared with dates in milliseconds, it reads as 1970, so a deny on a date before the clock never fires,
+   * and an expired share link still opens. Advisory: the check runs with the clock as given.
+   */
+  private _reportSecondsClock = (now: number): void => {
+    if (this._reportedSecondsClock) return
+    this._reportedSecondsClock = true
+    try {
+      console.warn(
+        `[@gentleduck/iam:engine] environment.now is ${now}, which as epoch milliseconds is before March 1973. ` +
+          'Conditions compare it with dates in milliseconds, so a clock in seconds reads as 1970, and a deny on a date ' +
+          'before it never fires. Pin `now` in milliseconds, as Date.now() reads. Reported once per engine.',
+      )
+    } catch {}
   }
 
   /**
@@ -1828,7 +1856,7 @@ export class IamEngine<
     assertReadableRequest(req, loaded && !hooked)
     // What `beforeEvaluate` returned is the engine's own too: pinnedRequest copies an environment other than the one the
     // hook was handed, and the one it was handed is a copy.
-    return withNow(req)
+    return withNow(req, this._reportSecondsClock)
   }
 
   /** The last `onPolicyError` seen and its wrapper. */
