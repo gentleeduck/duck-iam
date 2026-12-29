@@ -2751,3 +2751,20 @@ describe('iamAccessMiddleware (express) on the index page of a mount', () => {
     expect(can.mock.calls.map((c) => c[2]?.type)).toEqual(['root'])
   })
 })
+
+// SECURITY: a file system folds `ſecret.txt` into `secret.txt`, which no check on the id as sent or in lower case covers.
+describe('iamAccessMiddleware (express) on an id a file system folds further than lower case', () => {
+  it('refuses it, and never checks it', async () => {
+    const engine = makeEngine()
+    const can = vi.spyOn(engine, 'can')
+    const next = vi.fn()
+    const res = makeRes()
+    await iamAccessMiddleware(engine, { getUserId: () => 'user-editor' })(
+      { method: 'GET', path: '/post/ſecret' } as never,
+      res as never,
+      next,
+    )
+    expect(next).not.toHaveBeenCalled()
+    expect(can).not.toHaveBeenCalled()
+  })
+})

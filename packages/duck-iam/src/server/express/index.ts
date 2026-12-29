@@ -3,9 +3,9 @@ import { hasIamErrorCode, type IamError, throwIamError } from '../../core/errors
 import { toError } from '../../core/errors/normalize'
 import type { AccessControl, IamPrimitives, IamRequest } from '../../core/types'
 import { refuseScopeInEnvironment } from '../../shared/environment-scope'
-import { iamCanRouteId, iamFoldsToOther } from '../../shared/guard-check'
+import { iamCanRouteId, iamCaseFoldOf, iamFoldsToOther, iamRefuseFurtherFolding } from '../../shared/guard-check'
 import { ignoreRejection, isThenable } from '../../shared/hook-answer'
-import { iamOptionalSpanHeld, iamTemplateParamsHeld, routeParamIdOf, wildcardIdOf } from '../../shared/resource-id'
+import { iamSpanHeld, iamTemplateParamsHeld, routeParamIdOf, wildcardIdOf } from '../../shared/resource-id'
 import {
   iamAsActionLiteral,
   iamAsRoleLiteral,
@@ -657,9 +657,10 @@ function canFolding<TAction extends string, TResource extends string, TRole exte
   refuseScopeInEnvironment(environment)
   if (foldsCase) {
     const id = resource.id
-    if (typeof id === 'string' && iamFoldsToOther(id)) {
-      return canInEitherCase(engine, userId, action, resource, id, environment, scope)
-    }
+    const fold = typeof id === 'string' ? iamCaseFoldOf(id) : 'none'
+    // SECURITY: an id the file system may fold further than lower case does names a file no check covers.
+    if (fold === 'refuse') iamRefuseFurtherFolding()
+    if (fold === 'lower') return canInEitherCase(engine, userId, action, resource, id as string, environment, scope)
   }
   return engine.can(userId, action, resource, environment, scope)
 }
@@ -711,7 +712,8 @@ function runsOnRoute(route: unknown, guard: unknown): boolean {
  * The guard's default id: the `:id` or the wildcard of the route running it, as 6.0.0 read them. See
  * {@link routeParamIdOf} and {@link wildcardIdOf}.
  * SECURITY: only on a route proven to be the one running the guard: it holds the guard in its stack, every parameter
- * of its template is in `req.params`, and an optional wildcard that matched nothing left the route's own path. A guard mounted with `app.use`, as in front of `express.static`, runs on
+ * of its template is in `req.params`, and a wildcard it reads matched something or is one the route requires. A list
+ * of routes with a wildcard is refused. A guard mounted with `app.use`, as in front of `express.static`, runs on
  * no route of its own, and the handler below the mount may open any part of the path, so the request is refused rather
  * than checked with no id: such a guard needs `getResourceId`. So is a route Express left set by one that ran before.
  * @throws `IAM_VALIDATION_FAILED` for such a request, or for a route whose id cannot be read.
@@ -719,11 +721,7 @@ function runsOnRoute(route: unknown, guard: unknown): boolean {
 function defaultGuardResourceId(req: Req, guard: unknown): string | undefined {
   const params = req.params
   const template = routeTemplateOf(req)
-  if (
-    !runsOnRoute(req.route, guard) ||
-    !iamTemplateParamsHeld(template, params) ||
-    !iamOptionalSpanHeld(template, params, req.path)
-  ) {
+  if (!runsOnRoute(req.route, guard) || !iamTemplateParamsHeld(template, params) || !iamSpanHeld(template, params)) {
     throwIamError('IAM_VALIDATION_FAILED', {
       kind: 'request',
       issues: [
@@ -874,9 +872,11 @@ export function iamGuard<
     /**
      * The instance this check is about. The default reads the `:id` path param, which names the wrong row on a route
      * whose own id sits under another name (`/orgs/:id/posts/:postId`). On a route with no `:id` it reads the part of
-     * the path that spans segments (`/files/*rest`). An id with an upper-case letter is checked as sent and in lower
-     * case, and both must allow, since Express routes in any case and a file system may fold it: a rule on such an id
-     * must name it in lower case, or the app passes this option. A route that names `:id` beside a part that spans
+     * the path that spans segments (`/files/*rest`). A list of routes with a wildcard, or an optional wildcard that
+     * matched nothing (`/files{/*rest}` on `/files`), is refused. An id with an upper-case letter is checked as sent
+     * and in lower case, and both must allow, since Express routes in any case and a file system may fold it: a rule
+     * on such an id must name it in lower case, or the app passes this option. An id a file system may fold further,
+     * as `ſecret.txt` into `secret.txt`, is refused. A route that names `:id` beside a part that spans
      * segments (`/:id/*rest`), or a part of its own beside a parent's `:id` merged by `mergeParams`, is refused.
      * SECURITY: a guard mounted with `app.use`, as in front of `express.static`, runs on no route of its own, and the
      * default refuses it, as it does a guard called from a function of the app's own: it needs this option, naming the

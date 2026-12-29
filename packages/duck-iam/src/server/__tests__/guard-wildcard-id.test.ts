@@ -101,9 +101,14 @@ describe('the Express guard reads the id a wildcard route matched', () => {
       ids: [undefined],
       status: 200,
     })
+  })
+
+  // SECURITY: nothing on the request proves the route matched its own bare directory rather than being left set by an
+  // earlier route on a mount's request, so an optional wildcard that matched nothing is refused.
+  it('refuses an optional wildcard that matched nothing, and never checks it with no id', async () => {
     expect(await viaExpress({ params: {}, path: '/files', route: { path: '/files{/*rest}' } })).toEqual({
-      ids: [undefined],
-      status: 200,
+      ids: [],
+      status: 500,
     })
   })
 
@@ -140,11 +145,17 @@ describe('the Express guard reads the id a wildcard route matched', () => {
 
   // SECURITY: a route given as a list or a RegExp, or a parameter whose pattern spans segments, was read as a route
   // with no wildcard, so it was checked with no id and a deny on `secret.txt` never fired.
-  it.each([
-    ['a list of routes with one wildcard name', { rest: ['secret.txt'] }, ['/files/*rest', '/docs/*rest']],
-    ['an Express 4 parameter whose pattern spans segments', { path: 'secret.txt' }, '/files/:path(.+)'],
-  ])('%s meets a deny on the file', async (_label, params, path) => {
-    expect(await viaExpress({ params: params as never, route: { path } })).toEqual({ ids: ['secret.txt'], status: 403 })
+  it('an Express 4 parameter whose pattern spans segments meets a deny on the file', async () => {
+    expect(await viaExpress({ params: { path: 'secret.txt' }, route: { path: '/files/:path(.+)' } })).toEqual({
+      ids: ['secret.txt'],
+      status: 403,
+    })
+  })
+
+  // SECURITY: a list of routes cannot say which of them matched, so its wildcard is not read.
+  it('refuses a list of routes with a wildcard, and never checks it with no id', async () => {
+    const route = { path: ['/files/*rest', '/docs/*rest'] }
+    expect(await viaExpress({ params: { rest: ['secret.txt'] } as never, route })).toEqual({ ids: [], status: 500 })
   })
 
   it('refuses a wildcard mounted with `app.use`, which Express 5 hands over as a list, and never checks it', async () => {
@@ -240,6 +251,27 @@ describe('the Express guard checks a route id in either case', () => {
     ['a route wildcard', { rest: ['Secret.txt'] }, '/files/*rest', ['Secret.txt', 'secret.txt']],
   ])('%s in capitals meets a deny on the file in lower case', async (_label, params, path, ids) => {
     expect(await viaExpress({ params: params as never, route: { path } })).toEqual({ ids, status: 403 })
+  })
+
+  // SECURITY: a file system folds more than lower case does, so an id it may fold into another name is refused.
+  it.each([
+    ['a long s', 'ſecret.txt'],
+    ['a name in decomposed form', 'cafe\u0301.txt'],
+    ['a ligature', 'ﬁle.txt'],
+    ['a sharp s, which upper case spells ss', 'straße.txt'],
+  ])('refuses an id with %s, and never checks it', async (_label, id) => {
+    expect(await viaExpress({ params: { id }, route: { path: '/files/:id' } })).toEqual({ ids: [], status: 500 })
+  })
+
+  it('control: a non-ASCII id that folds no further than lower case is checked in both cases', async () => {
+    expect(await viaExpress({ params: { id: 'Ärger.txt' }, route: { path: '/files/:id' } })).toEqual({
+      ids: ['Ärger.txt', 'ärger.txt'],
+      status: 200,
+    })
+    expect(await viaExpress({ params: { id: 'café.txt' }, route: { path: '/files/:id' } })).toEqual({
+      ids: ['café.txt'],
+      status: 200,
+    })
   })
 
   it('control: another file in capitals is allowed, checked in both cases', async () => {
@@ -452,10 +484,11 @@ describe('the Express guard in a real Express app', () => {
     expect((await throughExpress(app, '/files/plan.txt')).status).toBe(500)
   })
 
-  it('control: the bare directory of a route with an optional wildcard is checked with no id', async () => {
+  it('refuses the bare directory of a route with an optional wildcard, and reads a file below it', async () => {
     const app = await filesApp((app: App, guard: unknown, serve: unknown) => app.get('/files{/*rest}', guard, serve))
-    expect(await throughExpress(app, '/files')).toEqual({ body: 'file /files', status: 200 })
+    expect((await throughExpress(app, '/files')).status).toBe(500)
     expect((await throughExpress(app, '/files/secret.txt')).status).toBe(403)
+    expect((await throughExpress(app, '/files/plan.txt')).status).toBe(200)
   })
 
   // The stale route holds the guard too, but its wildcard is not among the mount's parameters.
