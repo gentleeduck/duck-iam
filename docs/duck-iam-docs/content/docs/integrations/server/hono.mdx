@@ -216,7 +216,7 @@ app.use(
 app.all('/api/*', proxy)
 ```
 
-**The server behind the proxy.** A gate in front of another server checks the path the way Hono reads it: with case, and with a `;` kept inside its segment. The server behind may route the same bytes another way. Express matches routes in any case, so `/api/Admin/1` is checked as the type `Admin`, which no deny names, and Express serves it as `/api/admin/1`. A Fastify that cuts the path at `;` serves `/api/admin;x` as `/api/admin`. Put the guard in the server that serves the route where you can. Otherwise the server behind must route these bytes as Hono does, or check again itself, and the gate should refuse a path the two could read apart:
+**The server behind the proxy.** A gate in front of another server checks the path the way Hono reads it: with case, and with a `;` kept inside its segment. The server behind may route the same bytes another way. Express matches routes in any case, so `/api/Admin/1` is checked as the type `Admin`, which no deny names, and Express serves it as `/api/admin/1`. A Fastify that cuts the path at `;` serves `/api/admin;x` as `/api/admin`. Put the guard in the server that serves the route where you can. Otherwise the server behind must route these bytes as Hono does, or check again itself, and the gate should refuse a path the two could read apart. Refuse every character outside lower-case ASCII letters, digits, `.`, `_` and `-`, not only upper case and `;`: a Kelvin sign (U+212A) is no upper-case ASCII letter, and a server behind that folds Unicode case reads it as `k`, so a path the gate checks as an unknown type reaches the route for `keys`. The proxy's own index, `/api` itself, is no home page either:
 
 ```ts
 import { IAM_UNKNOWN_RESOURCE, iamDefaultResource, iamPathIsAmbiguous } from '@gentleduck/iam/server/generic'
@@ -228,10 +228,11 @@ app.use(
       const resource = iamDefaultResource(
         iamPathIsAmbiguous(c.req.path) ? c.req.path : c.req.path.slice('/api'.length),
       )
-      // The server behind may ignore case or end the path at `;`. Refuse both, so the two read the same type and id.
-      return /[A-Z;]/.test(`${resource.type}/${resource.id ?? ''}`)
-        ? { type: IAM_UNKNOWN_RESOURCE, attributes: {} }
-        : resource
+      // The server behind may ignore case, fold Unicode or end the path at `;`. Pass only what the two read alike.
+      const plain = (part: string | undefined) => part === undefined || /^[a-z0-9._-]+$/.test(part)
+      return resource.type !== 'root' && plain(resource.type) && plain(resource.id)
+        ? resource
+        : { type: IAM_UNKNOWN_RESOURCE, attributes: {} }
     },
   }),
 )
