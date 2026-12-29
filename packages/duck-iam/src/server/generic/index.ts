@@ -72,14 +72,16 @@ export namespace IamAdminAudit {
      */
     onAuditHookError?: (err: unknown, event: IEvent) => void
     /**
-     * Puts `err.message` in {@link IEvent.error} instead of the class name.
+     * Puts `err.message` in {@link IEvent.error} instead of the class name. Only `true` turns it on, and a value that is
+     * not a boolean, such as `'false'` from an env var, is refused when the router is built.
      * SECURITY: DB-driver messages can carry credentials or SQL; enable only if you control the throw sites and sink.
      */
     includeErrorMessage?: boolean
     /**
      * CSRF guard for admin routes. Defaults to {@link iamDefaultCsrfCheck}, which refuses a browser request from
-     * another origin, a sibling subdomain included, and a write whose body is not JSON. `false` disables it
-     * (bearer-token or mTLS APIs), and a function replaces it.
+     * another origin, a sibling subdomain included, a write whose body is not `application/json`, and a DELETE that
+     * carries neither `Sec-Fetch-Site` nor `Origin` and does not say `Content-Type: application/json`. `false` disables
+     * it (bearer-token or mTLS APIs), and a function replaces it. Only an answer of `true` lets the request through.
      *
      * @example
      * ```ts
@@ -114,7 +116,8 @@ export function iamNoticeCsrfDefaultIfNeeded(csrfCheckPassed: boolean): void {
   console.info(
     '[@gentleduck/iam:generic] admin router: default CSRF check enabled - ' +
       'refusing browser requests from another origin, a sibling subdomain included, ' +
-      'and a POST, PUT or PATCH whose body is not JSON. ' +
+      'a POST, PUT or PATCH whose body is not application/json, and a DELETE with neither ' +
+      'Sec-Fetch-Site nor Origin that does not send Content-Type: application/json. ' +
       'Pass `csrfCheck: false` for bearer-token/mTLS APIs, or supply a custom ' +
       'predicate. See SECURITY.md "Admin router CSRF" section. (stricter in 6.0.0)',
   )
@@ -246,33 +249,47 @@ function parsedUrl(text: string): URL | undefined {
 /** The methods whose body a request carries in; an HTML form can send a POST to any site. */
 const METHODS_WITH_A_BODY = new Set(['POST', 'PUT', 'PATCH'])
 
-/** `application/json`, or a `+json` type such as `application/merge-patch+json`, with any parameters. */
+/** The methods that change nothing, which a page may send anywhere. */
+const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
+
+/**
+ * `application/json`, with any parameters.
+ * NOTE: not a `+json` type such as `application/merge-patch+json`: Express's and Nest's default body parser reads
+ * `application/json` alone, so such a write was taken on Hono and Next and refused 400 on Express and Nest.
+ */
 function isJsonContentType(type: string | undefined): boolean {
-  const media = type?.split(';', 1)[0]?.trim().toLowerCase()
-  return media === 'application/json' || (media?.startsWith('application/') === true && media.endsWith('+json'))
+  return type?.split(';', 1)[0]?.trim().toLowerCase() === 'application/json'
 }
 
 /**
- * Default admin CSRF check. It refuses a browser request from any other origin, a sibling subdomain included, and a
- * POST, PUT or PATCH whose body is not JSON.
+ * Default admin CSRF check. It refuses a browser request from any other origin, a sibling subdomain included, a
+ * POST, PUT or PATCH whose body is not `application/json`, and a DELETE or any other method that is not GET, HEAD or
+ * OPTIONS that carries neither `Sec-Fetch-Site` nor `Origin` and does not say `Content-Type: application/json`.
  * SECURITY: page script cannot forge `Sec-Fetch-Site` or `Origin`. Without `Sec-Fetch-Site` the `Origin` must be the
- * host, and without either the caller is not a browser and is left to its own auth. An HTML form or
- * `navigator.sendBeacon` sends a body to another site with no CORS preflight, but never as JSON, and a request whose
- * method cannot be read is taken for a POST.
+ * host. An HTML form or `navigator.sendBeacon` sends a body to another site with no CORS preflight, but never as JSON,
+ * and a request whose method cannot be read is taken for a POST.
+ * SECURITY: a request with neither header was taken for a caller that is no browser. But a method override, such as
+ * Hono's `methodOverride` in query mode, replays a no-cors HEAD from a page as DELETE: a HEAD carries no `Origin`, and a
+ * browser sends no `Sec-Fetch-Site` over plain HTTP or before 2023. No page can send `application/json` without a
+ * preflight, so a client that is no browser says it, as the package's own HTTP adapter does.
  *
  * @param req - The framework request, in any header shape {@link readHeader} reads.
  * @returns `true` when the request may proceed.
  */
 export function iamDefaultCsrfCheck(req: unknown): boolean {
   const site = readHeader(req, SEC_FETCH_SITE)
+  let fromBrowser = site !== undefined
   if (site !== undefined) {
     if (site !== 'same-origin' && site !== 'none') return false
   } else {
     const origin = readHeader(req, 'origin')
     if (origin !== undefined && !originIsHost(req, origin)) return false
+    fromBrowser = origin !== undefined
   }
   const method = readRequestField(req, 'method')?.toUpperCase() ?? 'POST'
-  return !METHODS_WITH_A_BODY.has(method) || isJsonContentType(readHeader(req, 'content-type'))
+  if (SAFE_METHODS.has(method)) return true
+  if (!METHODS_WITH_A_BODY.has(method) && fromBrowser) return true
+  return isJsonContentType(readHeader(req, 'content-type'))
 }
 
 /**
@@ -432,13 +449,18 @@ export async function iamRunAdminAuthz<TReq>(
     if (typeof csrfCheck !== 'function') return { phase: 'forbidden' }
     // SECURITY: a predicate that throws (sync or async) has not said yes, so it refuses. Awaited, not just
     // called: an unawaited Promise is truthy, which would pass CSRF regardless of what it resolves to.
-    let passed: boolean
+    let passed: unknown
     try {
       passed = await csrfCheck(req)
     } catch {
       return { phase: 'forbidden' }
     }
-    if (!passed) return { phase: 'forbidden' }
+    // SECURITY: only `true` passes. Any truthy answer did, so `'yes'`, `{ valid: false }`, a Response, or
+    // `iamDefaultCsrfCheck` returned uncalled let a request another site sent through to `authorize`.
+    if (passed !== true) {
+      if (passed) noticeCsrfAnswer(passed)
+      return { phase: 'forbidden' }
+    }
   }
   let actor: IamAdminAuthzAnswer
   let shape: string
@@ -539,9 +561,29 @@ function noticeUnnameableActor(shape: string): void {
   _ACTOR_NOTICED = true
   console.warn(
     `[@gentleduck/iam:generic] admin router: \`authorize\` returned ${shape}, which names ` +
-      'no one, so admin audit events for this router will record no actor. Return the actor itself ' +
-      '(an object with their `id`, `sub` or `userId`) instead of whether they are allowed, ' +
-      'to make admin mutations attributable.',
+      'no one, so admin audit events for this router will record no actor. To make admin mutations ' +
+      'attributable, return the actor, such as `{ id }`, in place of `true` when they are allowed, and ' +
+      'still return `false` otherwise.',
+  )
+}
+
+/** Per-process latch so the CSRF-answer notice fires at most once. */
+let _CSRF_ANSWER_NOTICED = false
+
+/** Says once that `csrfCheck` answered something truthy that is not `true`, which used to pass, and what to return. */
+function noticeCsrfAnswer(answer: unknown): void {
+  if (_CSRF_ANSWER_NOTICED) return
+  _CSRF_ANSWER_NOTICED = true
+  const shape =
+    typeof answer === 'function'
+      ? 'a function, such as `iamDefaultCsrfCheck` returned uncalled'
+      : typeof answer === 'object'
+        ? 'an object'
+        : `a ${typeof answer}`
+  console.warn(
+    `[@gentleduck/iam:generic] admin router: \`csrfCheck\` returned ${shape}, which is not \`true\`, so the ` +
+      'request was refused with 403. Return `true` to let it through and `false` to refuse, as ' +
+      '`(req) => iamDefaultCsrfCheck(req) || allowed(req)` does.',
   )
 }
 
@@ -739,7 +781,8 @@ export function iamIsNameableActor(
  * SECURITY: the class-name default keeps credentials and SQL from driver messages out of audit sinks.
  */
 export function iamErrorToAuditString(err: unknown, includeMessage?: boolean): string {
-  if (includeMessage) {
+  // SECURITY: `=== true`, so `'false'` from an env var keeps driver messages, credentials included, out of the event.
+  if (includeMessage === true) {
     if (err instanceof Error) return err.message
     if (err === undefined) return 'undefined'
     if (err === null) return 'null'
@@ -1163,7 +1206,7 @@ export async function iamReadJsonBody(read: () => Promise<unknown>): Promise<unk
  */
 export function iamRequireStringField(source: unknown, field: string): string {
   assertJsonObjectBody(source, field)
-  return assertFieldString(Reflect.get(source, field), field)
+  return assertFieldString(ownField(source, field), field)
 }
 
 /**
@@ -1175,9 +1218,41 @@ export function iamRequireStringField(source: unknown, field: string): string {
  */
 export function iamOptionalStringField(source: unknown, field: string): string | undefined {
   assertJsonObjectBody(source, field)
-  const value: unknown = Reflect.get(source, field)
+  const value = ownField(source, field)
   if (value === undefined) return undefined
   return assertFieldString(value, field, 'omit the field entirely to mean "unset"')
+}
+
+/**
+ * A field the body holds itself, or `undefined`.
+ * SECURITY: never one from the prototype, so with `Object.prototype` already polluted elsewhere in the app, an admin
+ * body `{}` names no role and no scope it never sent.
+ */
+function ownField(source: object, field: string): unknown {
+  return Object.hasOwn(source, field) ? Reflect.get(source, field) : undefined
+}
+
+/**
+ * Refuses an admin body that holds a field the route does not read.
+ * SECURITY: `POST /subjects/:id/roles` reads only `roleId` and `scope`, so a body with `expiresAt`, `startsAt` or
+ * `attributes` was answered 200 and stored a permanent grant with no attributes. Refused with 400, so the caller
+ * learns the window was not stored; grant one through `engine.admin.assignRole`.
+ *
+ * @param source - The parsed request body.
+ * @param known - The fields the route reads.
+ * @throws {IamError} If the body is not an object, or holds a field outside `known`.
+ */
+export function iamAssertOnlyFields(source: unknown, known: readonly string[]): void {
+  assertJsonObjectBody(source, known[0] ?? 'body')
+  for (const key of Object.keys(source)) {
+    if (known.includes(key)) continue
+    throw fieldError(
+      'INVALID_FIELD',
+      key,
+      'is not a field this route reads, so it would not be stored',
+      `send only ${known.join(' and ')}; grant a window or attributes through engine.admin.assignRole`,
+    )
+  }
 }
 
 /**

@@ -18,6 +18,7 @@ import {
   type IamAdminAuthzAnswer,
   type IamResourceAttributesContext,
   iamActionForMethod,
+  iamAssertOnlyFields,
   iamAuditIdOf,
   iamDefaultResource,
   iamExtractEnvironment,
@@ -32,7 +33,7 @@ import {
 } from '../generic'
 import { iamSettledAdminActorOptions } from '../generic/admin-actor'
 import { iamAdminClientErrorOf } from '../generic/admin-client-error'
-import { type IamKnownOptions, iamAssertKnownOptions } from '../generic/known-options'
+import { type IamKnownOptions, iamAssertBooleanOption, iamAssertKnownOptions } from '../generic/known-options'
 
 // Reflect.defineMetadata/getMetadata come from reflect-metadata (used by NestJS)
 declare namespace Reflect {
@@ -846,6 +847,10 @@ export function createIamAdminOperations<
     csrfCheck,
   } = opts
   const effectiveCsrfCheck = iamResolveCsrfCheck(csrfCheck, { fn: 'createIamAdminOperations', framework: 'nest' })
+  iamAssertBooleanOption(includeErrorMessage, 'includeErrorMessage', {
+    fn: 'createIamAdminOperations',
+    framework: 'nest',
+  })
   const authzOptions = { allowStringActor: allowStringActor === true, getMutationActor }
 
   const onUnauthorized = opts.onUnauthorized ?? (() => adminHttpError('Unauthorized', 401))
@@ -966,6 +971,7 @@ export function createIamAdminOperations<
      */
     async assignRole(req: NestRequest, subjectId: string, body: { roleId: TRole; scope?: TScope }) {
       return runMutation(req, 'create', 'role-assignment', subjectId, async (who) => {
+        iamAssertOnlyFields(body, ASSIGN_BODY_FIELDS)
         const scope = iamOptionalStringField(body, 'scope')
         await engine.admin.assignRole(
           iamRequirePathParam(subjectId, 'id'),
@@ -1015,3 +1021,6 @@ const ADMIN_OPTIONS: IamKnownOptions<IamNest.IAdminOptions> = {
   onUnauthorized: true,
   redactPath: true,
 }
+
+/** The fields `POST /subjects/:id/roles` reads; a body with any other is refused with 400. */
+const ASSIGN_BODY_FIELDS: readonly string[] = ['roleId', 'scope']

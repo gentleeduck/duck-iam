@@ -121,8 +121,10 @@ describe('iamDefaultCsrfCheck', () => {
       })
     expect(iamDefaultCsrfCheck(req('application/json'))).toBe(true)
     expect(iamDefaultCsrfCheck(req('Application/JSON; charset=utf-8'))).toBe(true)
-    expect(iamDefaultCsrfCheck(req('application/merge-patch+json'))).toBe(true)
     for (const type of [
+      // Refused: Express's and Nest's default body parser reads `application/json` alone, so a `+json` write was taken
+      // on Hono and Next and refused on Express and Nest. One request gets one answer on every framework.
+      'application/merge-patch+json',
       'text/plain',
       'application/x-www-form-urlencoded',
       'multipart/form-data; boundary=x',
@@ -132,10 +134,48 @@ describe('iamDefaultCsrfCheck', () => {
     }
   })
 
-  it('asks no content type of a GET, HEAD, OPTIONS or DELETE', () => {
+  it('asks no content type of a GET, HEAD or OPTIONS, nor of a DELETE from a browser', () => {
     for (const method of ['GET', 'HEAD', 'OPTIONS', 'DELETE', 'get']) {
       expect(iamDefaultCsrfCheck(express(method, { 'sec-fetch-site': 'same-origin' })), method).toBe(true)
     }
+  })
+
+  // SECURITY: a method override, as Hono's methodOverride in query mode, replays a no-cors HEAD from a page as DELETE,
+  // and takes the `_method` query off first. A HEAD carries no Origin, and a browser sends no Sec-Fetch-Site over plain
+  // HTTP or before 2023, so the check took the DELETE for a caller that is no browser, and it revoked a role. No page
+  // can send `Content-Type: application/json` without a preflight, so such a DELETE must say it.
+  describe('a DELETE with neither sec-fetch-site nor origin', () => {
+    it.each([
+      ['an Express request', express('DELETE')],
+      ['a fetch Request', new Request('https://admin.example.com/subjects/u1/roles/admin', { method: 'DELETE' })],
+      [
+        'a hono context',
+        {
+          req: { header: () => undefined, method: 'DELETE', url: 'https://admin.example.com/subjects/u1/roles/admin' },
+        },
+      ],
+      ['a body a form sends', express('DELETE', { 'content-type': 'application/x-www-form-urlencoded' })],
+      ['a text/plain body', express('DELETE', { 'content-type': 'text/plain' })],
+      ['an unknown method', express('PURGE')],
+    ])('is refused as %s that does not say it is JSON', (_label, req) => {
+      expect(iamDefaultCsrfCheck(req)).toBe(false)
+    })
+
+    it('control: passes once it says it is JSON, as a client that is no browser can', () => {
+      expect(iamDefaultCsrfCheck(express('DELETE', JSON_TYPE))).toBe(true)
+      expect(
+        iamDefaultCsrfCheck(
+          new Request('https://admin.example.com/subjects/u1/roles/admin', { headers: JSON_TYPE, method: 'DELETE' }),
+        ),
+      ).toBe(true)
+    })
+
+    it("control: the app's own page sends one with no type", () => {
+      expect(iamDefaultCsrfCheck(express('DELETE', { 'sec-fetch-site': 'same-origin' }))).toBe(true)
+      expect(
+        iamDefaultCsrfCheck(express('DELETE', { host: 'admin.example.com', origin: 'https://admin.example.com' })),
+      ).toBe(true)
+    })
   })
 
   it('takes a request whose method it cannot read for a POST', () => {
@@ -279,6 +319,26 @@ describe('iamRunAdminAuthz', () => {
     expect(authorize).not.toHaveBeenCalled()
   })
 
+  // SECURITY: any truthy answer passed, so `'yes'`, `{ valid: false }`, a Response, or `iamDefaultCsrfCheck` itself
+  // returned uncalled let a request another site sent through to `authorize`.
+  it.each([
+    ['the text yes', 'yes'],
+    ['an object that says no', { valid: false }],
+    ['a Response', new Response(null, { status: 403 })],
+    ['the default check, uncalled', iamDefaultCsrfCheck],
+    ['the number 1', 1],
+  ])('refuses as CSRF when the check answers %s, and says so once', async (_label, answer) => {
+    vi.resetModules()
+    const fresh = await import('../index')
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const authorize = vi.fn(() => ({ id: 'admin' }))
+    expect(await fresh.iamRunAdminAuthz({}, () => answer as never, authorize)).toEqual({ phase: 'forbidden' })
+    expect(await fresh.iamRunAdminAuthz({}, () => answer as never, authorize)).toEqual({ phase: 'forbidden' })
+    expect(authorize).not.toHaveBeenCalled()
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(String(warn.mock.calls[0]?.[0])).toContain('csrfCheck')
+  })
+
   it('proceeds when an async csrfCheck resolves to true', async () => {
     const res = await iamRunAdminAuthz(
       {},
@@ -349,6 +409,18 @@ describe('iamWithAdminAudit', () => {
       }),
     ).rejects.toThrow('boom')
     expect(hook.mock.calls[0]?.[0]).toMatchObject({ error: 'boom' })
+  })
+
+  // SECURITY: any truthy value turned it on, so `'false'` from an env var put driver messages, credentials included,
+  // into the audit event.
+  it.each([['false'], [1], ['yes']])('includeErrorMessage %j keeps the class name', async (value) => {
+    const hook = vi.fn()
+    await expect(
+      iamWithAdminAudit(ctxOf({ includeErrorMessage: value as never, onAdminMutation: hook }), async () => {
+        throw new Error('password=hunter2')
+      }),
+    ).rejects.toThrow()
+    expect(hook.mock.calls[0]?.[0]?.error).toBe('Error')
   })
 
   it('applies redactPath before the hook sees the event', async () => {

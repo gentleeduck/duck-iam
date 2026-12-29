@@ -20,6 +20,7 @@ import {
   type IamAdminAuthzAnswer,
   type IamResourceAttributesContext,
   iamActionForMethod,
+  iamAssertOnlyFields,
   iamAuditIdOf,
   iamDefaultResource,
   iamExtractEnvironment,
@@ -729,6 +730,7 @@ export function iamBindAdminRouter<
     csrfCheck,
   } = opts
   const effectiveCsrfCheck = iamResolveCsrfCheck(csrfCheck, { fn: 'iamBindAdminRouter', framework: 'hono' })
+  iamAssertBooleanOption(includeErrorMessage, 'includeErrorMessage', { fn: 'iamBindAdminRouter', framework: 'hono' })
   const authzOptions = { allowStringActor: allowStringActor === true, getMutationActor }
   // SECURITY: see iamHookOr. A hook that answers nothing gets the default response.
   const onUnauthorized = iamHookOr(opts.onUnauthorized ?? unauthorized, unauthorized)
@@ -851,6 +853,7 @@ export function iamBindAdminRouter<
       (c) => c.req.param('id'),
       async (c, _setTargetId, who) => {
         const raw: unknown = await iamReadJsonBody(() => c.req.json())
+        iamAssertOnlyFields(raw, ASSIGN_BODY_FIELDS)
         const scope = iamOptionalStringField(raw, 'scope')
         await engine.admin.assignRole(
           iamRequirePathParam(c.req.param('id'), 'id'),
@@ -1021,3 +1024,6 @@ const ADMIN_OPTIONS: IamKnownOptions<IamHono.IAdminOptions> = {
   onUnauthorized: true,
   redactPath: true,
 }
+
+/** The fields `POST /subjects/:id/roles` reads; a body with any other is refused with 400. */
+const ASSIGN_BODY_FIELDS: readonly string[] = ['roleId', 'scope']

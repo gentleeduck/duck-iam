@@ -17,6 +17,7 @@ import {
   type IamAdminAuthzAnswer,
   type IamResourceAttributesContext,
   iamActionForMethod,
+  iamAssertOnlyFields,
   iamAuditIdOf,
   iamExtractEnvironment,
   iamNormalizePathname,
@@ -32,7 +33,7 @@ import {
 } from '../generic'
 import { iamSettledAdminActorOptions } from '../generic/admin-actor'
 import { iamAdminClientErrorOf } from '../generic/admin-client-error'
-import { type IamKnownOptions, iamAssertKnownOptions } from '../generic/known-options'
+import { type IamKnownOptions, iamAssertBooleanOption, iamAssertKnownOptions } from '../generic/known-options'
 
 /** Next.js route handler context with params. */
 export type RouteContext = { params: Promise<Record<string, string>> | Record<string, string> }
@@ -764,6 +765,10 @@ export function createIamAdminHandlers<
     csrfCheck,
   } = opts
   const effectiveCsrfCheck = iamResolveCsrfCheck(csrfCheck, { fn: 'createIamAdminHandlers', framework: 'next' })
+  iamAssertBooleanOption(includeErrorMessage, 'includeErrorMessage', {
+    fn: 'createIamAdminHandlers',
+    framework: 'next',
+  })
   const authzOptions = { allowStringActor: allowStringActor === true, getMutationActor }
   // SECURITY: see iamHookOr. A hook that answers nothing gets the default response.
   const onUnauthorized = iamHookOr(opts.onUnauthorized ?? unauthorized, unauthorized)
@@ -931,6 +936,7 @@ export function createIamAdminHandlers<
       async (req, params, _setTargetId, who) => {
         // Validated at the edge, like the other adapters, so the refusal does not depend on the storage adapter.
         const body: unknown = await iamReadJsonBody(() => req.json())
+        iamAssertOnlyFields(body, ASSIGN_BODY_FIELDS)
         const scope = iamOptionalStringField(body, 'scope')
         await engine.admin.assignRole(
           iamRequirePathParam(params?.id, 'id'),
@@ -1008,3 +1014,6 @@ const CHECK_OPTIONS: IamKnownOptions<IamNext.ICheckOptions> = {
   resourceId: true,
   scope: true,
 }
+
+/** The fields `POST /subjects/:id/roles` reads; a body with any other is refused with 400. */
+const ASSIGN_BODY_FIELDS: readonly string[] = ['roleId', 'scope']

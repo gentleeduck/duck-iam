@@ -1,4 +1,5 @@
 import { Context, Hono, type MiddlewareHandler } from 'hono'
+import { methodOverride } from 'hono/method-override'
 import { Hono as QuickHono } from 'hono/quick'
 import { Hono as TinyHono } from 'hono/tiny'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -1396,5 +1397,43 @@ describe('a Hono extractor that is async in plain JavaScript is awaited', () => 
     await iamAccessMiddleware(engine, { getScope: () => 'org-1' })(ctx as never, next)
     expect(can.mock.calls[0]?.[4]).toBe('org-1')
     expect(next).toHaveBeenCalledOnce()
+  })
+})
+
+// SECURITY: Hono's methodOverride in query mode replays a HEAD as the method `_method` names, with the query taken off
+// and the headers kept. A no-cors HEAD from a page carries no Origin, and with no Sec-Fetch-Site, over plain HTTP or in
+// an older browser, the default CSRF check took the DELETE for a caller that is no browser, so the page revoked a role.
+describe('a HEAD a method override replays as DELETE', () => {
+  function mounted() {
+    const adapter = new IamMemoryAdapter({
+      assignments: { u1: ['editor'] },
+      roles: [{ id: 'editor', name: 'Editor', permissions: [{ action: 'read', resource: 'post' }] }],
+    })
+    const app = new Hono()
+    app.use('*', methodOverride({ app, query: '_method' }))
+    const admin = new Hono()
+    iamBindAdminRouter(admin, new IamEngine({ adapter, cacheTTL: 0 }), { authorize: () => ({ id: 'admin' }) })
+    app.route('/admin', admin)
+    return { adapter, app }
+  }
+
+  it('revokes nothing when the page sends it with its cookies', async () => {
+    const { adapter, app } = mounted()
+    const res = await app.request('https://app.example.com/admin/subjects/u1/roles/editor?_method=DELETE', {
+      headers: { cookie: 'session=admin' },
+      method: 'HEAD',
+    })
+    expect(res.status).toBe(403)
+    expect(await adapter.getSubjectRoles('u1')).toEqual(['editor'])
+  })
+
+  it('control: a DELETE that says it is JSON, as a client that is no browser sends, revokes', async () => {
+    const { adapter, app } = mounted()
+    const res = await app.request('https://app.example.com/admin/subjects/u1/roles/editor', {
+      headers: { 'content-type': 'application/json' },
+      method: 'DELETE',
+    })
+    expect(res.status).toBe(200)
+    expect(await adapter.getSubjectRoles('u1')).toEqual([])
   })
 })

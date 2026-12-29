@@ -261,3 +261,58 @@ describe("a body that is not JSON is the caller's mistake on the adapters that p
     expect(await res.text()).not.toContain('s3cr3t-tenant-name')
   })
 })
+
+// SECURITY: the routers read only `roleId` and `scope`, so a body with `expiresAt`, `startsAt` or `attributes` was
+// answered 200 and stored a permanent grant with no attributes, where the engine call refuses what it cannot store.
+describe('the four admin routers refuse an assignment body key they do not read', () => {
+  it.each([
+    ['expiresAt', { expiresAt: '2027-01-01T00:00:00Z', roleId: 'editor' }],
+    ['startsAt', { roleId: 'editor', startsAt: '2027-01-01T00:00:00Z' }],
+    ['attributes', { attributes: { reason: 'oncall' }, roleId: 'editor' }],
+    ['a misspelt scope', { roleId: 'editor', scopes: 'org-1' }],
+  ])('a body with %s is a 400 on all four, and writes nothing', async (_label, body) => {
+    for (const [name, attempt] of Object.entries(await allFour(body))) {
+      expect(attempt.status, name).toBe(400)
+      expect(attempt.written, name).toEqual([])
+    }
+  })
+})
+
+// A `+json` write was taken on Hono and Next, which parse any type, and refused 400 on Express and Nest, whose default
+// body parser reads `application/json` alone, with a message that blamed the body.
+describe('a write the routers cannot all read gets one answer', () => {
+  it('an application/merge-patch+json write is a 403 on all four, and writes nothing', async () => {
+    const headers = { ...JSON_HEADERS, 'content-type': 'application/merge-patch+json', 'sec-fetch-site': 'same-origin' }
+    for (const [name, attempt] of Object.entries(await allFour({ roleId: 'editor' }, 'u1', headers))) {
+      expect(attempt.status, name).toBe(403)
+      expect(attempt.written, name).toEqual([])
+    }
+  })
+})
+
+// SECURITY: any truthy `includeErrorMessage` turned it on, so `'false'` from an env var put driver messages into the
+// audit event. A value that is not a boolean is refused when the router is built, as `csrfCheck` is.
+describe('the four admin routers refuse an includeErrorMessage that is not a boolean', () => {
+  const { engine } = makeEngine()
+  const authorize = () => true
+  it.each([
+    ['express', () => iamAdminRouter(engine, { authorize, includeErrorMessage: 'false' as never })],
+    [
+      'hono',
+      () =>
+        iamBindAdminRouter(recordingRouter().router as never, engine, {
+          authorize,
+          includeErrorMessage: 'false' as never,
+        }),
+    ],
+    ['next', () => createIamAdminHandlers(engine, { authorize, includeErrorMessage: 'false' as never })],
+    ['nest', () => createIamAdminOperations(engine, { authorize, includeErrorMessage: 'false' as never })],
+  ])('%s', (_name, build) => {
+    expect(build).toThrow(
+      expect.objectContaining({
+        code: 'IAM_SERVER_OPTION_INVALID',
+        meta: expect.objectContaining({ option: 'includeErrorMessage', reason: 'not-a-boolean' }),
+      }),
+    )
+  })
+})

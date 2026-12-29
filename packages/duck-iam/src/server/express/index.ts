@@ -20,6 +20,7 @@ import {
   type IamIAdminAuthzOk,
   type IamResourceAttributesContext,
   iamActionForMethod,
+  iamAssertOnlyFields,
   iamAuditIdOf,
   iamDefaultResource,
   iamExtractEnvironment,
@@ -33,7 +34,7 @@ import {
 } from '../generic'
 import { iamSettledAdminActorOptions } from '../generic/admin-actor'
 import { iamAdminClientErrorOf } from '../generic/admin-client-error'
-import { type IamKnownOptions, iamAssertKnownOptions } from '../generic/known-options'
+import { type IamKnownOptions, iamAssertBooleanOption, iamAssertKnownOptions } from '../generic/known-options'
 
 /** Minimal Express request shape. */
 export interface Req {
@@ -841,6 +842,7 @@ export function iamAdminRouter<
   const onBadRequest = (res: Res, err: Error & { meta: IamError.Meta<'IAM_VALIDATION_FAILED'> }) =>
     res.status(400).json({ error: `Invalid ${err.meta.kind}`, issues: err.meta.issues })
   const effectiveCsrfCheck = iamResolveCsrfCheck(csrfCheck, { fn: 'iamAdminRouter', framework: 'express' })
+  iamAssertBooleanOption(includeErrorMessage, 'includeErrorMessage', { fn: 'iamAdminRouter', framework: 'express' })
   const authzOptions = { allowStringActor: allowStringActor === true, getMutationActor }
 
   /**
@@ -975,6 +977,7 @@ export function iamAdminRouter<
         'role-assignment',
         (req) => req.params?.id,
         async (req, res, who) => {
+          iamAssertOnlyFields(req.body, ASSIGN_BODY_FIELDS)
           const scope = iamOptionalStringField(req.body, 'scope')
           await engine.admin.assignRole(
             iamRequirePathParam(req.params?.id, 'id'),
@@ -1043,3 +1046,6 @@ const ADMIN_OPTIONS: IamKnownOptions<IamExpress.IAdminRouterOptions> = {
   onUnauthorized: true,
   redactPath: true,
 }
+
+/** The fields `POST /subjects/:id/roles` reads; a body with any other is refused with 400. */
+const ASSIGN_BODY_FIELDS: readonly string[] = ['roleId', 'scope']

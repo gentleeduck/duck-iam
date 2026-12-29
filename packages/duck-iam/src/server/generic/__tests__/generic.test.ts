@@ -9,6 +9,8 @@ import {
   IAM_METHOD_ACTION_MAP,
   iamErrorToAuditString,
   iamExtractEnvironment,
+  iamOptionalStringField,
+  iamRequireStringField,
   iamRunAccessCheck,
 } from '../index'
 
@@ -259,5 +261,27 @@ describe('iamRunAccessCheck() given a thrown value that has no text', () => {
       },
     )
     expect(await errorText(check)).toEqual(['error', 'a value that cannot be turned into text'])
+  })
+})
+
+// SECURITY: the body fields were read through the prototype, so with `Object.prototype` already polluted elsewhere in
+// the app, an admin body `{}` named a role or a scope it never sent.
+describe('the admin body readers read only the fields the body holds', () => {
+  const proto = Object.prototype as Record<string, unknown>
+  it('a polluted Object.prototype names no roleId and no scope', () => {
+    proto.roleId = 'admin'
+    proto.scope = 'org-1'
+    try {
+      expect(() => iamRequireStringField({}, 'roleId')).toThrow(
+        expect.objectContaining({ code: 'IAM_VALIDATION_FAILED' }),
+      )
+      expect(iamOptionalStringField({}, 'scope')).toBeUndefined()
+      // Control: a body that holds the field is read.
+      expect(iamRequireStringField({ roleId: 'editor' }, 'roleId')).toBe('editor')
+      expect(iamOptionalStringField({ scope: 'org-2' }, 'scope')).toBe('org-2')
+    } finally {
+      delete proto.roleId
+      delete proto.scope
+    }
   })
 })

@@ -104,3 +104,24 @@ describe('an admin authorize may return the actor, in the type as well as at run
     }
   })
 })
+
+// SECURITY: the notice a boolean `authorize` prints said to return the actor "instead of whether they are allowed". An
+// app that did so returned the caller to every signed-in user, so a viewer, a banned user or another tenant's admin got
+// in. The notice must say to return the actor in place of `true`, and `false` otherwise.
+describe('the notice for a boolean authorize keeps the refusal', () => {
+  it('says to return the actor in place of true, and false otherwise', async () => {
+    vi.resetModules()
+    const fresh = await import('../index')
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      expect(await fresh.iamRunAdminAuthz(WITH_USER, null, () => true)).toEqual({ actor: undefined, phase: 'ok' })
+      expect(warn).toHaveBeenCalledTimes(1)
+      const text = String(warn.mock.calls[0]?.[0])
+      expect(text).not.toContain('instead of whether they are allowed')
+      expect(text).toContain('in place of `true` when they are allowed')
+      expect(text).toContain('`false` otherwise')
+    } finally {
+      warn.mockRestore()
+    }
+  })
+})

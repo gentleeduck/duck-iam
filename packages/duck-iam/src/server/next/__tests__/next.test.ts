@@ -394,10 +394,9 @@ describe('createIamAdminHandlers onAdminMutation', () => {
   function makeAdminReq(opts: { method: string; url?: string; body?: unknown }): Request {
     const url = opts.url ?? 'https://example.com/api/admin/policies'
     const init: RequestInit = { method: opts.method }
-    if (opts.body !== undefined) {
-      init.headers = { 'content-type': 'application/json' }
-      init.body = JSON.stringify(opts.body)
-    }
+    // A client that is no browser says its DELETE is JSON too, which no page can send without a preflight.
+    if (opts.body !== undefined || opts.method === 'DELETE') init.headers = { 'content-type': 'application/json' }
+    if (opts.body !== undefined) init.body = JSON.stringify(opts.body)
     return new Request(url, init)
   }
 

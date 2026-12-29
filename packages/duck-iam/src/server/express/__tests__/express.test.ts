@@ -593,6 +593,8 @@ describe('iamAdminRouter (express)', () => {
       const res = makeRes()
       await handlers['DELETE /subjects/:id/roles/:roleId']!(
         {
+          // A client that is no browser says its DELETE is JSON, which no page can send without a preflight.
+          headers: { 'content-type': 'application/json' },
           method: 'DELETE',
           path: '/subjects/user-secret-42/roles/role-tenant-acme',
           params: { id: 'user-secret-42', roleId: 'role-tenant-acme' },
@@ -866,7 +868,7 @@ describe('iamAdminRouter validates the fields it used to cast', () => {
   it('refuses a missing roleId path parameter on revoke', async () => {
     const { handlers, onError, res } = mount()
     await handlers['DELETE /subjects/:id/roles/:roleId']!(
-      { method: 'DELETE', params: { id: 'user-1' } } as never,
+      { headers: { 'content-type': 'application/json' }, method: 'DELETE', params: { id: 'user-1' } } as never,
       res as never,
     )
     expectRefusedAsBadRequest(res, onError)
