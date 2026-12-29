@@ -112,10 +112,11 @@ list as the scope of a role or of a permission split the compiled table, which i
 from the interpreter, which denied. Such a role now cannot be read, so every check is denied until it is fixed. A scope
 left out or `null` is none, as before. Only a memory seed or a custom adapter can hand such a row over.
 
-**A save refuses a row nested more than 100 levels deep.** This is a weakness that 6.0.0 has. On Bun, whose copy and
-JSON go about 40,000 levels deep, a role with metadata nested 30,000 deep was saved, and the file store's indented JSON
-grew to 1.8 GB. A save now refuses it with `LIMIT_EXCEEDED`, as MySQL refuses deeper JSON. A stored row is still read.
-Keep free-form data such as metadata a few levels deep.
+**A save refuses a row nested more than 1,024 levels deep, on every runtime.** This is a weakness that 6.0.0 has. On
+Bun, whose copy and JSON go about 40,000 levels deep, a role with metadata nested 30,000 deep was saved, and the file
+store's indented JSON grew to 1.8 GB. Node refused it already, at about 2,200 levels. A save now refuses it with
+`LIMIT_EXCEEDED` at the metadata, before it copies the row. A stored row is still read. MySQL still refuses JSON past 100
+levels, as before. Keep free-form data such as metadata a few levels deep.
 
 **The JSDoc of `POLICY_JSON_SCHEMA` names every refusal only the validator makes.** It left out the refusal of `before`
 and `after` text that is no date, which is new since 6.0.0, so a form built on the schema took what the save refused.
