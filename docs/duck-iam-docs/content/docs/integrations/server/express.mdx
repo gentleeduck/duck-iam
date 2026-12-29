@@ -73,9 +73,13 @@ app.delete('/posts/:id', iamGuard(engine, 'delete', 'post') as unknown as Reques
 
 // The admin router takes it twice: for the router it fills, and for the one it returns.
 const createAdmin = iamAdminRouter(engine, {
-  authorize: (req) => (req.user?.role === 'platform-admin' && !req.user.actingAs ? { id: req.user.id } : false),
+  authorize: async (req) =>
+    req.user && !req.user.actingAs && (await engine.can(req.user.id, 'manage', { type: 'access-admin', attributes: {} }))
+      ? { id: req.user.id }
+      : false,
 })
-app.use('/api/access-admin', createAdmin(() => express.Router() as unknown as ExpressRouterLike) as unknown as Router)
+// The router reads the body express.json() parsed.
+app.use('/api/access-admin', express.json(), createAdmin(() => express.Router() as unknown as ExpressRouterLike) as unknown as Router)
 ```
 
 ## One guarded request
@@ -345,7 +349,7 @@ export function iamAdminRouter<
 ```
 
 ```ts
-import { Router } from 'express'
+import express, { Router } from 'express'
 import rateLimit from 'express-rate-limit'
 
 const adminLimiter = rateLimit({ windowMs: 60_000, max: 30 })
@@ -353,10 +357,16 @@ const adminLimiter = rateLimit({ windowMs: 60_000, max: 30 })
 app.use(
   '/api/access-admin',
   adminLimiter,
+  // The router reads req.body as parsed, so a JSON body parser goes in front of it.
+  express.json(),
   iamAdminRouter(engine, {
-    // Return who it is, not `true`: `{ id }` names the caller in the audit event and on the write itself.
+    // Ask the engine, with no scope, so a suspension or a ban on the admin applies and an org admin is refused.
     // An impersonated session belongs to the target, so refuse it: support acting as an admin is not an admin.
-    authorize: (req) => (req.user?.role === 'platform-admin' && !req.user.actingAs ? { id: req.user.id } : false),
+    // Return who it is, not `true`: `{ id }` names the caller in the audit event and on the write itself.
+    authorize: async (req) =>
+      req.user && !req.user.actingAs && (await engine.can(req.user.id, 'manage', { type: 'access-admin', attributes: {} }))
+        ? { id: req.user.id }
+        : false,
     onAdminMutation: (event) => auditLog.write(event),
     redactPath: (p) => p.replace(/(\/subjects\/)[^/]+/, '$1:id'),
   })(Router),
@@ -365,14 +375,19 @@ app.use(
 
 `req.user.actingAs` stands for what your session layer sets while one person acts as another, such as duck-auth's `session.actingAs`. That session belongs to the target, so a check of its role alone lets support staff who act as an admin call these routes. No policy rule runs before `authorize`, so it has to refuse such a session itself.
 
+`authorize` asks the engine rather than reading a role off the session, so a suspension or a ban on the admin applies, and a suspended admin cannot lift her own suspension. Asked with no scope, it passes only a grant held outside every org. That matters, since the router reads and writes the whole store, every tenant's roles and policies included: admit platform admins only, and give an org admin page routes of its own with the scope fixed to the org.
+
+The router reads `req.body` as the app parsed it, so `express.json()` goes in front of it. Without a body parser every write answers 400.
+
 | Endpoint | Engine call | Audit `action` / `target` | `targetId` |
 | --- | --- | --- | --- |
-| `GET /policies` | `admin.listPolicies()` | none (reads never audit) | — |
-| `GET /roles` | `admin.listRoles()` | none | — |
+| `GET /policies` | `admin.listPolicies()`, answered with `Cache-Control: no-store` | none (reads never audit) | — |
+| `GET /roles` | `admin.listRoles()`, answered with `Cache-Control: no-store` | none | — |
 | `PUT /policies` | `admin.savePolicy(req.body)` | `replace` / `policy` | `req.body.id` |
-| `PUT /roles` | `admin.saveRole(req.body)` | `replace` / `role` | `req.body.id` |
-| `POST /subjects/:id/roles` | `admin.assignRole(id, body.roleId, body.scope)` | `create` / `role-assignment` | `req.params.id` |
-| `DELETE /subjects/:id/roles/:roleId` | `admin.revokeRole(id, roleId)` | `delete` / `role-assignment` | `req.params.id` |
+| `PUT /roles` | `admin.saveRole(req.body)`; a role or permission with a key it does not read is refused with 400 and `UNKNOWN_FIELD` | `replace` / `role` | `req.body.id` |
+| `POST /subjects/:id/roles` | `admin.assignRole(id, body.roleId, body.scope)`; any other body key, such as `expiresAt`, is refused with 400 and `INVALID_FIELD` | `create` / `role-assignment` | `req.params.id` |
+| `DELETE /subjects/:id/roles/:roleId` | `admin.revokeRole(id, roleId)`, in every scope | `delete` / `role-assignment` | `req.params.id` |
+| `DELETE /subjects/:id/roles/:roleId/scopes/:scope` | `admin.revokeRole(id, roleId, scope)` | `delete` / `role-assignment` | `req.params.id` |
 
 Mutations write `req.method` and `req.path ?? req.url ?? ''` into the audit event; all four adapters fill `targetId` from the document's `id` for policy and role writes.
 
@@ -389,7 +404,7 @@ Mutations write `req.method` and `req.path ?? req.url ?? ''` into the audit even
 | `allowStringActor` | `boolean` | `false` | Lets `authorize` answer a bare string, taken as the caller's subject id. Only `true` turns it on. Off, every string is refused, since `'denied'`, a role id and a claim sent as text look like a subject id. Text that reads as a claim, such as `'false'` or `'0'`, is refused even when it is on. |
 | `redactPath` | `(path: string) => string` | identity | Rewrites `event.path` before the hook. |
 | `onAuditHookError` | `(err, event) => void` | `console.error` | Sink for a throwing hook. |
-| `includeErrorMessage` | `boolean` | `false` | `event.error` becomes `err.message` instead of the class name. |
+| `includeErrorMessage` | `boolean` | `false` | `event.error` becomes `err.message` instead of the class name. Only a boolean: any other value throws `IAM_SERVER_OPTION_INVALID` when the router is built. |
 
 `csrfCheck`, `redactPath`, `onAuditHookError` and `includeErrorMessage` are the shared `IamAdminAudit.IOptions`; their exact semantics, the event shape, and the CSRF predicate are documented once on the [generic helpers page](/duck-iam/integrations/server/generic).
 
@@ -398,11 +413,11 @@ Mutations write `req.method` and `req.path ?? req.url ?? ''` into the audit even
 </Callout>
 
 <Callout tone="warning" title="CSRF check is on by default">
-All six routes (the two GETs included) run `iamDefaultCsrfCheck` **before** `authorize`, refusing a browser request from another origin, a sibling subdomain included, and a `POST`, `PUT` or `PATCH` whose body is not JSON. The answer is `403 { error: 'Forbidden (CSRF check failed)' }`, and no audit event fires. That response is fixed and not covered by `onUnauthorized` or `onError`. A predicate that throws is also a 403, because a predicate that cannot answer has not said yes. Requests with neither `Sec-Fetch-Site` nor `Origin` (curl, server-to-server) pass and must be gated by bearer or mTLS auth inside `authorize`; their writes must still be sent as JSON. A one-time `console.info` names the change when you did not pass `csrfCheck` explicitly.
+All seven routes (the two GETs included) run `iamDefaultCsrfCheck` **before** `authorize`, refusing a browser request from another origin, a sibling subdomain included, and a `POST`, `PUT` or `PATCH` whose `Content-Type` is not `application/json`. A `+json` type, such as `application/merge-patch+json`, is refused too, since `express.json()` reads `application/json` alone. The answer is `403 { error: 'Forbidden (CSRF check failed)' }`, and no audit event fires. That response is fixed and not covered by `onUnauthorized` or `onError`. A predicate that throws is also a 403, because a predicate that cannot answer has not said yes. Requests with neither `Sec-Fetch-Site` nor `Origin` (curl, server-to-server) pass and must be gated by bearer or mTLS auth inside `authorize`; their writes must still say `Content-Type: application/json`, a `DELETE` included, or they are refused. A `csrfCheck` of your own must answer `true` to let a request through. An admin UI on another subdomain needs one that allows its origin, read with `iamRequestHeader`, as the [generic helpers page](/duck-iam/integrations/server/generic#iamdefaultcsrfcheck) shows. A one-time `console.info` names the change when you did not pass `csrfCheck` explicitly.
 </Callout>
 
 <Callout tone="warning" title="DELETE /subjects/:id/roles/:roleId is unscoped">
-`POST /subjects/:id/roles` accepts `scope` in the body; the revoke route does not. It calls `admin.revokeRole(subjectId, roleId)` with no third argument, and the adapter contract for an omitted scope is **remove every assignment for that role, across every scope**. One `DELETE` against a subject holding that role in five tenants removes all five. To drop a single scoped assignment, add your own route calling `engine.admin.revokeRole(subjectId, roleId, scope)`. See [scoped roles](/duck-iam/core/roles/scoped).
+`POST /subjects/:id/roles` accepts `scope` in the body; `DELETE /subjects/:id/roles/:roleId` does not. It calls `admin.revokeRole(subjectId, roleId)` with no third argument, and the adapter contract for an omitted scope is **remove every assignment for that role, across every scope**. One `DELETE` against a subject holding that role in five tenants removes all five. To drop a single scoped assignment, send `DELETE /subjects/:id/roles/:roleId/scopes/:scope`, which runs the CSRF check, `authorize` and the audit event as the other writes do. Up to 6.0.0 the router had no such route and this page said to add your own, which ran with none of the three; remove such a route. See [scoped roles](/duck-iam/core/roles/scoped).
 </Callout>
 
 <Callout tone="warning" title="Return the actor, not true">
@@ -423,7 +438,7 @@ Anything other than `true` or an actor is refused with 401, and the first such a
 | --- | --- | --- |
 | `iamAccessMiddleware(engine, opts?)` | function | Blanket middleware with inferred action and resource |
 | `iamGuard(engine, action, resourceType, opts?)` | function | Per-route middleware with a fixed action and resource |
-| `iamAdminRouter(engine, opts)` | function | `(Router) => router` factory for the six admin endpoints |
+| `iamAdminRouter(engine, opts)` | function | `(Router) => router` factory for the seven admin endpoints |
 | `IamExpress.IOptions<TScope, TAction, TResource>` | interface | Options for the middleware; the guard takes four of them |
 | `IamExpress.IAdminAuthorize` | type | `(req) => IamAdminAuthzAnswer \| Promise<IamAdminAuthzAnswer>`: an actor, a boolean, or nothing |
 | `IamExpress.IAdminRouterOptions` | interface | `authorize` plus `onUnauthorized`, `onError`, `onAdminMutation`, `getMutationActor`, and `IamAdminAudit.IOptions` |
@@ -443,8 +458,10 @@ const opts: IamExpress.IOptions<'org-acme' | 'org-globex'> = {
   },
 }
 
-const adminAuth: IamExpress.IAdminAuthorize = (req) =>
-  req.user?.role === 'platform-admin' && !req.user.actingAs ? { id: req.user.id } : false
+const adminAuth: IamExpress.IAdminAuthorize = async (req) =>
+  req.user && !req.user.actingAs && (await engine.can(req.user.id, 'manage', { type: 'access-admin', attributes: {} }))
+    ? { id: req.user.id }
+    : false
 ```
 
 The namespace is type-only and costs nothing at runtime.
@@ -470,6 +487,6 @@ The namespace is type-only and costs nothing at runtime.
 - [Server integrations overview](/duck-iam/integrations/server) for the shared pipeline and the cross-framework comparison
 - [Generic helpers](/duck-iam/integrations/server/generic) for `iamExtractEnvironment`, the CSRF predicate, and the audit pipeline
 - [Hono](/duck-iam/integrations/server/hono) for the same two gates in an edge runtime
-- [Admin API](/duck-iam/advanced/engine/admin) for what the six endpoints call
+- [Admin API](/duck-iam/advanced/engine/admin) for what the seven endpoints call
 - [Engine methods](/duck-iam/advanced/engine/methods) for `can`, `check`, and `permissions`
 - [Auth bridge guide](/duck-iam/guides/auth-bridge) for wiring `req.user` from duck-auth
