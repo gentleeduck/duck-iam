@@ -420,9 +420,12 @@ export class MemoryAdapter<
         // SECURITY: a session minted before this identity's last revoke does not survive it, as in
         // redis. `AUTH_STALE_WRITE` rather than `AUTH_SESSION_REVOKED`, which the reader's absent set
         // would swallow as "no session" instead of the lost race it is.
-        const revokedAt = s.identityId ? this._sessionRevokedAt.get(s.identityId) : undefined
-        if (revokedAt !== undefined && s.createdAt.getTime() < revokedAt) {
-          throw new AuthError('AUTH_STALE_WRITE', { actual: revokedAt, expected: s.createdAt.getTime() })
+        // The operator's too: an acting row belongs to the person acted as, whose mark says nothing of them.
+        for (const marked of [s.identityId, s.actingAs?.realIdentityId]) {
+          const revokedAt = marked ? this._sessionRevokedAt.get(marked) : undefined
+          if (revokedAt !== undefined && s.createdAt.getTime() < revokedAt) {
+            throw new AuthError('AUTH_STALE_WRITE', { actual: revokedAt, expected: s.createdAt.getTime() })
+          }
         }
 
         // Fill the nullable columns the caller omitted, so the store holds a complete row.

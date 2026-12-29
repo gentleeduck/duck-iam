@@ -206,19 +206,7 @@ export class RedisSessionImpl<TRedis extends RedisLike.Client = RedisLike.Client
     assertSessionAllowed(s)
     // SECURITY: a session minted before the identity's last revoke does not survive it, whichever write lands
     // first. `AUTH_STALE_WRITE`, not `AUTH_SESSION_REVOKED`, which readers take for "no session".
-    if (s.identityId) {
-      const mark = await this._redis.get(this._revokedAtKey(s.identityId))
-      if (mark !== null) {
-        const revokedAt = Number(mark)
-        // A guard that cannot read its own token refuses rather than waving the write through.
-        if (!Number.isFinite(revokedAt)) {
-          throw new AuthError('AUTH_STALE_WRITE', { expected: s.createdAt.getTime() })
-        }
-        if (s.createdAt.getTime() < revokedAt) {
-          throw new AuthError('AUTH_STALE_WRITE', { actual: revokedAt, expected: s.createdAt.getTime() })
-        }
-      }
-    }
+    if (s.identityId) await this._refuseIfRevokedSince(s.identityId, s.createdAt)
     const ttl = this._ttlFor(s)
     // SECURITY: index BEFORE the record. A record the index does not name survives
     // `deleteAllForIdentity` forever; a dangling entry is compensated below and swept anyway. The same holds
@@ -252,12 +240,31 @@ export class RedisSessionImpl<TRedis extends RedisLike.Client = RedisLike.Client
     // after an `nx` collision would move a sweep onto a session that is still valid.
     try {
       await this._redis.zadd(this._expKey(), this._expScore(s), this._expMember(s.id, s.identityId))
+      // SECURITY: the operator's mark too, since the row sits in the index of the person acted as and that
+      // person's mark says nothing of the operator. Read once the record is written: a sign-out marks first and
+      // lists after, so either it lists this row or this read sees its mark.
+      if (acting) await this._refuseIfRevokedSince(acting.realIdentityId, s.createdAt)
     } catch (err) {
-      // A session nothing will ever sweep is not one worth storing, and `nx` proved the record is
-      // this call's to remove.
+      // A session nothing will ever sweep, or one its operator was signed out of, is not one worth storing, and
+      // `nx` proved the record is this call's to remove.
       await this._redis.del(this._sessKey(s.id)).catch(() => 0)
       await this._unindex(s.identityId, s.id, indexed, acting)
       throw err
+    }
+  }
+
+  /** Throws `AUTH_STALE_WRITE` for a session minted at `createdAt` when `identityId` was signed out everywhere
+   *  since. */
+  private async _refuseIfRevokedSince(identityId: string, createdAt: Date): Promise<void> {
+    const mark = await this._redis.get(this._revokedAtKey(identityId))
+    if (mark === null) return
+    const revokedAt = Number(mark)
+    // A guard that cannot read its own token refuses rather than waving the write through.
+    if (!Number.isFinite(revokedAt)) {
+      throw new AuthError('AUTH_STALE_WRITE', { expected: createdAt.getTime() })
+    }
+    if (createdAt.getTime() < revokedAt) {
+      throw new AuthError('AUTH_STALE_WRITE', { actual: revokedAt, expected: createdAt.getTime() })
     }
   }
 
