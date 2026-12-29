@@ -248,10 +248,11 @@ app.get(
   '/reports',
   iamGuard(engine, 'read', 'report', {
     getUserId: (req) => serviceAccountFor(req) ?? null,
-    // The package never answers 404; this is your own handler choosing to.
+    // The guard never answers 404; this is your own handler choosing to.
     onDenied: (_req, res) => res.status(404).json({ error: 'Not found' }),
   }),
-  listReports,
+  // A guarded answer is one caller's: `private, no-store` keeps it out of a shared cache.
+  async (_req, res) => res.set('Cache-Control', 'private, no-store').json(await listReports()),
 )
 
 // A nested route: name the parameter that holds the post, and the tenant, or the check runs on the wrong row.

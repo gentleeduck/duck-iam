@@ -293,7 +293,7 @@ app.post('/admin/users', iamGuard(engine, 'manage', 'user', { scope: 'admin' }),
 app.get(
   '/drafts/:id',
   iamGuard(engine, 'read', 'draft', {
-    // The package never answers 404; this is your own handler choosing to.
+    // The guard never answers 404; this is your own handler choosing to.
     onDenied: (c) => c.json({ error: 'Not found' }, 404),
   }),
   readDraft,
