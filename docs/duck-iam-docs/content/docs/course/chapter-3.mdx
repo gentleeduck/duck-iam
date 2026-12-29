@@ -428,7 +428,7 @@ When no rule matched, every algorithm returns `defaultEffect` with the reason `N
 | `'allow-overrides'` | The first applicable allow wins; a deny only stands if nothing allowed. |
 | `'first-applicable'` | The first policy that covers the request decides. Development mode only - the production compiled table cannot represent it, and the constructor throws if you pair them. |
 
-Not-applicable policies are skipped under all three. When nothing was applicable at all, the reason reads `No policy applicable. Defaulted to deny`.
+Not-applicable policies are skipped under all three. When nothing was applicable at all, the reason reads `No policy applicable. Defaulted to deny` under `'and'` and `'allow-overrides'`, and `No policy was applicable. Defaulted to deny` under `'first-applicable'`.
 
 ## Try it
 
