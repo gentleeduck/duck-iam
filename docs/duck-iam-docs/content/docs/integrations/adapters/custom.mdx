@@ -428,7 +428,7 @@ export class MongoAdapter implements IamAdapter.IAdapter {
 
 ## Verify with the compliance suite
 
-Every built-in adapter runs two vitest suites, both under `src/adapters/__compliance__/` in the package repository. They are not in the npm package, so copy `compliance.ts`, `engine-capability.ts` and `optional-support.ts` from the repository into one folder of your test tree. Keep the imports between the three files as they are (`./compliance`, `./optional-support`), and point the others, which reach into the package's `src`, at `@gentleduck/iam`.
+Every built-in adapter runs two vitest suites, both under `src/adapters/__compliance__/` in the package repository. They are not in the npm package, so copy `compliance.ts`, `engine-capability.ts` and `optional-support.ts` from the repository into one folder of your test tree. Keep the imports between the three files as they are (`./compliance`, `./optional-support`), and point the others, which reach into the package's `src`, at `@gentleduck/iam`. Copy them from the release you install, and again on each upgrade: a copy never gets a later release's clauses.
 
 ```ts title="src/adapters/dynamo.compliance.test.ts"
 import { runAdapterCompliance } from './compliance'
@@ -503,13 +503,13 @@ The HTTP adapter's compliance test is worth reading if you are building a remote
     **Forward `signal`** to your driver, and keep every read cheap enough to finish inside `adapterTimeoutMs`.
   </Step>
   <Step>
-    **Run the compliance suite** with a fresh store per factory call, then run your engine tests against `IamMemoryAdapter` and your adapter side by side; they must produce identical decisions.
+    **Run the compliance suite**, copied from the release you run, with a fresh store per factory call and a `failingStore` if you can make your store fail, then run your engine tests against `IamMemoryAdapter` and your adapter side by side; they must produce identical decisions.
   </Step>
 </Steps>
 
 ## Publishing
 
-If you ship the adapter as a package, name it `@your-scope/iam-adapter-<backend>`, declare `@gentleduck/iam` as a peer dependency, and include the compliance test in CI so a future contract change (a new optional method, a new `IAssignOptions` field) shows up as a failing test rather than a silent behaviour change.
+If you ship the adapter as a package, name it `@your-scope/iam-adapter-<backend>`, declare `@gentleduck/iam` as a peer dependency, and include the compliance test in CI. Copy the suite files again from each release you upgrade to: a copy never gets a later release's clauses, so only a fresh copy turns a contract change (a new optional method, a new `IAssignOptions` field) into a failing test rather than a silent behaviour change.
 
 ## See also
 
