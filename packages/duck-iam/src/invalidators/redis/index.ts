@@ -73,7 +73,8 @@ export namespace IamRedisInvalidator {
     onSubscribeError?: (err: Error, channel: string) => void
     /**
      * Replaces the drop warning, coalesced per invalidator per 60s; `suppressed` counts drops since the last call.
-     * Also receives publish failures when `onPublishError` is unset. A throwing hook is ignored.
+     * Also receives publish failures when `onPublishError` is unset. A hook that throws, or whose promise rejects, is
+     * ignored, the rejection logged with `console.error`; so are those of `onPublishError` and `onSubscribeError`.
      * SECURITY: `reason` never carries inbound message content, and coalescing stops inbound traffic flooding the hook.
      */
     onMessageDropped?: (reason: string, channel: string, suppressed: number) => void
@@ -169,16 +170,38 @@ function isThenable(value: unknown): value is PromiseLike<unknown> {
 
 /**
  * Calls an optional operator hook, swallowing any throw so a broken hook cannot break the fail-soft contract.
+ * SECURITY: a hook's type says `void`, which an async function is too, and an arrow that returns a pager client's
+ * promise is one. Its rejection is logged with `console.error` and otherwise ignored. Up to 6.0.0 it was left
+ * unhandled, which ends the process on Node and Deno.
  * @returns Whether `hook` was present (called or not), so the caller can fall back only when there was none.
  */
-function tryHook<TArgs extends unknown[]>(hook: ((...args: TArgs) => void) | undefined, ...args: TArgs): boolean {
+function tryHook<TArgs extends unknown[]>(
+  name: 'onMessageDropped' | 'onPublishError' | 'onSubscribeError',
+  hook: ((...args: TArgs) => void) | undefined,
+  ...args: TArgs
+): boolean {
   if (!hook) return false
   try {
-    hook(...args)
+    const returned: unknown = hook(...args)
+    settleHookQuietly(name, returned)
   } catch {
     /* operator hook itself threw - preserve fail-soft contract */
   }
   return true
+}
+
+/** Handles the rejection of what a hook returned when it is a thenable, by logging it; reading `then` can throw too. */
+function settleHookQuietly(name: string, returned: unknown): void {
+  if ((typeof returned !== 'object' && typeof returned !== 'function') || returned === null) return
+  const then: unknown = Reflect.get(returned, 'then')
+  if (typeof then !== 'function') return
+  then.call(returned, undefined, (reason: unknown) => {
+    try {
+      console.error(`[@gentleduck/iam:invalidator:redis] ${name} rejected:`, reason)
+    } catch {
+      // Nowhere left to say it, such as a closed stdout.
+    }
+  })
 }
 
 /** Replay window in ms. Signed envelopes whose `ts` is further than this from now, either way, are dropped. */
@@ -505,7 +528,7 @@ export function createIamRedisInvalidator<TRole extends string = string>(
     const now = Date.now()
     const state = dropWarnState.get(kind)
     const emit = (suppressed: number, tail: string): void => {
-      if (tryHook(config.onMessageDropped, reason, channelName, suppressed)) return
+      if (tryHook('onMessageDropped', config.onMessageDropped, reason, channelName, suppressed)) return
       console.warn(
         `[@gentleduck/iam:invalidator:redis] dropping unverifiable message on channel ${JSON.stringify(redactChannel(channelName))} (${reason}). ${tail}`,
       )
@@ -534,7 +557,7 @@ export function createIamRedisInvalidator<TRole extends string = string>(
 
   function reportSubscribeFailure(err: unknown): void {
     const error = toError(err)
-    if (!tryHook(config.onSubscribeError, error, channel)) {
+    if (!tryHook('onSubscribeError', config.onSubscribeError, error, channel)) {
       console.warn(
         `[@gentleduck/iam:invalidator:redis] subscribe to ${JSON.stringify(redactChannel(channel))} failed (${error.message}) - this node receives no invalidations and serves stale allow decisions until a retry succeeds. A retry is attempted from publish() (at most once every ${RESUBSCRIBE_MIN_INTERVAL_MS}ms) and from any further subscribe(); an engine calls subscribe() once at setup and never again, so a node that never writes never retries. engine.healthCheck() reports \`invalidator: { subscribed: false }\` meanwhile. Pass \`onSubscribeError\` to handle this.`,
       )
@@ -661,7 +684,7 @@ export function createIamRedisInvalidator<TRole extends string = string>(
       // here as well, so a caller that drops the promise does not end Node under `--unhandled-rejections=throw`.
       const publishFailed = (err: unknown): Promise<void> => {
         const error = toError(err)
-        if (!tryHook(config.onPublishError, error, channel)) {
+        if (!tryHook('onPublishError', config.onPublishError, error, channel)) {
           // Separate budget from inbound drops; see `reportDrop`.
           reportDrop('publish', channel, `publish failed (${error.message})`)
         }

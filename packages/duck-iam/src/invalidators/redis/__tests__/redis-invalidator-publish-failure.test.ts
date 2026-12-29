@@ -125,3 +125,103 @@ describe('createIamRedisInvalidator publish failure', () => {
     expect(seen).toEqual([`${channel}:tenant:acme`])
   })
 })
+
+// A hook's type is `=> void`, which an async function is too, and the docs' arrow samples return the alert client's
+// promise. A throw was caught, but a promise that rejected was left unhandled, which ends the process on Node and Deno.
+describe('an operator hook whose promise rejects', () => {
+  /** A promise-like that rejects at once, and records whether anyone handled the rejection. */
+  function rejecting(reason: Error) {
+    const seen = { handled: false }
+    const thenable = {
+      // biome-ignore lint/suspicious/noThenProperty: a promise-like is what a hook may return
+      then(_onFulfilled?: unknown, onRejected?: (reason: unknown) => unknown) {
+        if (typeof onRejected === 'function') {
+          seen.handled = true
+          onRejected(reason)
+        }
+        return thenable
+      },
+    }
+    return { seen, thenable }
+  }
+
+  let errorSpy: ReturnType<typeof vi.spyOn>
+  let warnSpy: ReturnType<typeof vi.spyOn>
+  beforeEach(() => {
+    errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  })
+  afterEach(() => {
+    errorSpy.mockRestore()
+    warnSpy.mockRestore()
+  })
+
+  const logged = () => errorSpy.mock.calls.map((args: unknown[]) => args.map(String).join(' '))
+
+  it('onPublishError: is handled, and logged', () => {
+    const { seen, thenable } = rejecting(new Error('pager down'))
+    const inv = createIamRedisInvalidator({
+      channel: uniqueChannel(),
+      client: makeFailingBus(new Error('connection lost')),
+      onPublishError: () => thenable as unknown as void,
+      secret: 'k',
+    })
+    inv.publish({ kind: 'all' })
+    expect(seen.handled).toBe(true)
+    expect(logged().some((line) => line.includes('onPublishError') && line.includes('pager down'))).toBe(true)
+  })
+
+  it('onSubscribeError: is handled, and logged', () => {
+    const { seen, thenable } = rejecting(new Error('pager down'))
+    const inv = createIamRedisInvalidator({
+      channel: uniqueChannel(),
+      client: {
+        publish() {},
+        subscribe() {
+          throw new Error('NOPERM')
+        },
+      },
+      onSubscribeError: () => thenable as unknown as void,
+      secret: 'k',
+    })
+    inv.subscribe(() => {})
+    expect(seen.handled).toBe(true)
+    expect(logged().some((line) => line.includes('onSubscribeError') && line.includes('pager down'))).toBe(true)
+  })
+
+  it('onMessageDropped: is handled, and logged', () => {
+    const { seen, thenable } = rejecting(new Error('pager down'))
+    let deliver: (message: string) => void = () => {}
+    const inv = createIamRedisInvalidator({
+      channel: uniqueChannel(),
+      client: {
+        publish() {},
+        subscribe(_channel, handler) {
+          deliver = handler
+        },
+      },
+      onMessageDropped: () => thenable as unknown as void,
+      secret: 'k',
+    })
+    inv.subscribe(() => {})
+    deliver('not an envelope')
+    expect(seen.handled).toBe(true)
+    expect(logged().some((line) => line.includes('onMessageDropped') && line.includes('pager down'))).toBe(true)
+  })
+
+  it('a hook whose then cannot be read is left alone, and still counts as the hook', () => {
+    const hostile = {
+      get then(): never {
+        throw new Error('no then')
+      },
+    }
+    const inv = createIamRedisInvalidator({
+      channel: uniqueChannel(),
+      client: makeFailingBus(new Error('connection lost')),
+      onPublishError: () => hostile as unknown as void,
+      secret: 'k',
+    })
+    expect(() => inv.publish({ kind: 'all' })).not.toThrow()
+    expect(warnSpy).not.toHaveBeenCalled()
+  })
+})
