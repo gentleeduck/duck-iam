@@ -44,3 +44,11 @@ has for a stored `''` row, and a weakness 6.0.0 does not have for a grant handed
 `null` one. The engine holds such a row nowhere, yet each role it inherits that declares its own scope was held there,
 and under `scopeCombine: 'override'` that role took a ban held above it away. No app needs to change: such a row
 granted nothing on its own.
+
+**A deny on a role of an `inherits` cycle holds where the cycle carries the assigned role's own permissions.** This is
+a security weakness that 6.0.0 has. A role granted at a scope, in a cycle with a role that declares another scope, has
+its own permissions passed back to it by that role, which grants them by its own rules. The engine did not hold that
+role where they answered, nor the assigned role where they came back, so a deny on either missed there and the
+permission was allowed. Both are now held there. This grants nothing more, as each role of the cycle carries the
+other's permissions already. `getEffectiveRoles()` now lists both roles of such a cycle at those scopes. No app needs to
+change.

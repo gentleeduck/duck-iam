@@ -834,6 +834,22 @@ describe('Engine.authorize() - roles held through inherits', () => {
 // reach the scope of every role above it, through that role's rules, and there a deny on it missed: every path agreed
 // on the allow. Each shape below grants the permission at that scope, and the deny must hold there too.
 describe('a deny on an inherited role holds wherever its permissions reach', () => {
+  // `contractor` and `vendor-ops` inherit each other, and only `vendor-ops` declares a scope.
+  const CONTRACTOR: AccessControl.IRole[] = [
+    {
+      id: 'contractor',
+      inherits: ['vendor-ops'],
+      name: 'Contractor',
+      permissions: [{ action: 'delete', resource: 'doc' }],
+    },
+    {
+      id: 'vendor-ops',
+      inherits: ['contractor'],
+      name: 'Vendor ops',
+      permissions: [{ action: 'read', resource: 'doc' }],
+      scope: 'org-b',
+    },
+  ]
   type Grant = [role: string, scope: string]
   interface IShape {
     readonly name: string
@@ -962,6 +978,54 @@ describe('a deny on an inherited role holds wherever its permissions reach', () 
         { id: 'middle', inherits: ['owner'], name: 'Middle', permissions: [], scope: 'org-c' },
       ],
     },
+    ...(
+      [
+        [undefined, 'org-a'],
+        [{ scopeMode: 'hierarchical', scopeCombine: 'union' }, 'org-a'],
+        [{ scopeMode: 'hierarchical', scopeCombine: 'override' }, 'org-a'],
+        [{ scopeMode: 'hierarchical', scopeCombine: 'union' }, 'org-a.team'],
+        [{ scopeMode: 'hierarchical', scopeCombine: 'override' }, 'org-a.team'],
+      ] as const
+    ).map(
+      ([config, at]): IShape => ({
+        // A two-role cycle: `vendor-ops` passes the assigned role's own permission back to it, so a deny on it holds
+        // where the assigned role is held.
+        checks: [['delete', 'doc', at]],
+        config,
+        denied: 'vendor-ops',
+        grant: ['contractor', 'org-a'],
+        name: `a two-role cycle, at ${at}, ${config?.scopeMode ?? 'flat'} ${config?.scopeCombine ?? ''}`,
+        roles: CONTRACTOR,
+      }),
+    ),
+    {
+      // The same cycle the other way: the assigned role's own permission comes back to it at org-b, through
+      // `vendor-ops`, so a deny on the assigned role holds there too.
+      checks: [['delete', 'doc', 'org-b']],
+      denied: 'contractor',
+      grant: ['contractor', 'org-a'],
+      name: 'a two-role cycle, a deny on the assigned role where its permission comes back',
+      roles: CONTRACTOR,
+    },
+    ...(['auditor', 'clerk'] as const).map(
+      (denied): IShape => ({
+        // A three-role cycle through a role with no grants of its own.
+        checks: [['approve', 'expense', 'org-a']],
+        denied,
+        grant: ['manager', 'org-a'],
+        name: `a three-role cycle, a freeze on ${denied}`,
+        roles: [
+          {
+            id: 'manager',
+            inherits: ['auditor'],
+            name: 'Manager',
+            permissions: [{ action: 'approve', resource: 'expense' }],
+          },
+          { id: 'auditor', inherits: ['clerk'], name: 'Auditor', permissions: [], scope: 'org-b' },
+          { id: 'clerk', inherits: ['manager'], name: 'Clerk', permissions: [], scope: 'org-c' },
+        ],
+      }),
+    ),
     {
       // The diamond scoped.mdx shows: an unscoped inner role reached through an org-a parent and an org-b parent.
       checks: [
@@ -1030,9 +1094,10 @@ describe('a deny on an inherited role holds wherever its permissions reach', () 
     expect(await engine.getEffectiveRoles('alice', 'org-2')).toEqual(['org2-lead', 'billing'])
   })
 
-  // In a cycle the assigned role's own permissions pass through the role it inherits on their way back to it. They
-  // grant through its own rules, though, whatever it inherits, so the role it inherits gets no place from them.
-  it("holds no role where only the assigned role's own permissions reach, in a cycle", async () => {
+  // In a cycle the assigned role's own permissions pass through the role it inherits on their way back to it, and that
+  // role carries them by its own rules. So it is held where they answer, and the assigned role where the other's come
+  // back to it. Neither grants more there: each carries the other's permissions, gated alike.
+  it("holds the roles of a cycle where the assigned role's own permissions come back to it", async () => {
     const roles: AccessControl.IRole[] = [
       { id: 'a', inherits: ['b'], name: 'A', permissions: [{ action: 'read', resource: 'doc' }], scope: 'org-a' },
       { id: 'b', inherits: ['a'], name: 'B', permissions: [{ action: 'write', resource: 'doc' }], scope: 'org-b' },
@@ -1040,8 +1105,35 @@ describe('a deny on an inherited role holds wherever its permissions reach', () 
     const adapter = new IamMemoryAdapter({ roles })
     await adapter.assignRole('alice', 'a', 'org-a')
     const engine = new IamEngine({ adapter })
-    expect(await engine.getEffectiveRoles('alice', 'org-a')).toEqual(['a'])
-    expect(await engine.getEffectiveRoles('alice', 'org-b')).toEqual(['b'])
+    expect(await engine.getEffectiveRoles('alice', 'org-a')).toEqual(['a', 'b'])
+    expect(await engine.getEffectiveRoles('alice', 'org-b')).toEqual(['b', 'a'])
+    const doc = { attributes: {}, type: 'doc' }
+    const answers = [
+      await engine.can('alice', 'read', doc, undefined, 'org-a'),
+      await engine.can('alice', 'write', doc, undefined, 'org-a'),
+      await engine.can('alice', 'read', doc, undefined, 'org-b'),
+      await engine.can('alice', 'write', doc, undefined, 'org-b'),
+    ]
+    expect(answers).toEqual([true, false, false, true])
+  })
+
+  // With no deny, a cycle answers as it did: each permission where its own role's scope, or the grant's, holds it.
+  it.each([
+    ['flat', {}],
+    ['union', { scopeCombine: 'union', scopeMode: 'hierarchical' }],
+    ['override', { scopeCombine: 'override', scopeMode: 'hierarchical' }],
+  ] as const)('a cycle with no deny grants what it did, %s', async (_name, config) => {
+    const adapter = new IamMemoryAdapter({ roles: CONTRACTOR })
+    await adapter.assignRole('alice', 'contractor', 'org-a')
+    const engine = new IamEngine({ adapter, ...config })
+    const doc = { attributes: {}, type: 'doc' }
+    const answers = [
+      await engine.can('alice', 'delete', doc, undefined, 'org-a'),
+      await engine.can('alice', 'delete', doc, undefined, 'org-b'),
+      await engine.can('alice', 'read', doc, undefined, 'org-a'),
+      await engine.can('alice', 'read', doc, undefined, 'org-b'),
+    ]
+    expect(answers).toEqual([true, true, false, true])
   })
 
   // A grant stored at `'*'` is held at the scope `'*'` alone, as a write refuses one and a row of 6.0.0 stays literal. So
