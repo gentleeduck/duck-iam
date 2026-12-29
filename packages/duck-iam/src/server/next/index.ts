@@ -7,7 +7,7 @@ import { hasIamErrorCode, throwIamError } from '../../core/errors'
 import { toError } from '../../core/errors/normalize'
 import type { AccessControl, IamClient, IamPrimitives, IamRequest } from '../../core/types'
 import { refuseScopeInEnvironment } from '../../shared/environment-scope'
-import { iamCanRouteId, iamRouteIdFold } from '../../shared/guard-check'
+import { iamCanRouteId, iamNoticeNestedAttributes, iamRouteIdFold } from '../../shared/guard-check'
 import { iamErrorHookOr, iamRefusalHookOr, isThenable } from '../../shared/hook-answer'
 import { catchAllIdOf, iamNextParamIdOf } from '../../shared/resource-id'
 import { iamAsActionLiteral, iamAsRoleLiteral, iamAsScopeLiteral } from '../../shared/tenant-literals'
@@ -333,6 +333,7 @@ export function withIamAccess<
       const attributes = getResourceAttributes
         ? await getResourceAttributes(req, { action, resource: resourceType, resourceId, scope })
         : {}
+      iamNoticeNestedAttributes(attributes, 'next withIamAccess')
       let environment = getEnvironment(req)
       if (isThenable(environment)) environment = await environment
       refuseScopeInEnvironment(environment)
@@ -749,6 +750,7 @@ export function createIamNextMiddleware<
         let resourceId = getResourceId?.(req, ruleCtx)
         if (isThenable(resourceId)) resourceId = await resourceId
         const attributes = getResourceAttributes ? await getResourceAttributes(req, { ...ruleCtx, resourceId }) : {}
+        iamNoticeNestedAttributes(attributes, 'next createIamNextMiddleware')
         let environment = getEnvironment(req)
         if (isThenable(environment)) environment = await environment
         refuseScopeInEnvironment(environment)

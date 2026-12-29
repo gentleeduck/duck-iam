@@ -3,7 +3,12 @@ import { hasIamErrorCode, throwIamError } from '../../core/errors'
 import { toError } from '../../core/errors/normalize'
 import type { AccessControl, IamPrimitives, IamRequest } from '../../core/types'
 import { refuseScopeInEnvironment } from '../../shared/environment-scope'
-import { iamCanRouteId, iamRouteIdFold } from '../../shared/guard-check'
+import {
+  iamCanRouteId,
+  iamNoticeNestedAttributes,
+  iamNoticeResourceKeys,
+  iamRouteIdFold,
+} from '../../shared/guard-check'
 import { canOnceSettled, iamErrorHookOr, iamRefusalHookOr, ignoreRejection, isThenable } from '../../shared/hook-answer'
 import { resourceOfPath } from '../../shared/request-path'
 import { iamPatternMayMatchSlash, resourceIdOf } from '../../shared/resource-id'
@@ -729,6 +734,7 @@ async function canWithLoadedRow<
   refuseScopeInEnvironment(environment)
   if (routed.type === IAM_UNKNOWN_RESOURCE) return engine.can(userId, action, routed, environment, scope)
   const attributes = await extractors.load(c, { action, resource: routed.type, resourceId: routed.id, scope })
+  iamNoticeNestedAttributes(attributes, 'hono iamAccessMiddleware')
   return engine.can(userId, action, { attributes, id: routed.id, type: routed.type }, environment, scope)
 }
 
@@ -788,7 +794,9 @@ export function iamAccessMiddleware<
     onDenied = forbidden,
     onError = internalError,
   } = opts
-  if (getResourceAttributes !== undefined && opts.getResource !== undefined) refuseAttributesBesideResource('hono')
+  // A resource of the app's own is checked for keys the engine does not read; the middleware's own holds none.
+  const ownResource = opts.getResource !== undefined
+  if (getResourceAttributes !== undefined && ownResource) refuseAttributesBesideResource('hono')
   const loading =
     getResourceAttributes === undefined
       ? undefined
@@ -814,9 +822,10 @@ export function iamAccessMiddleware<
         environment = getEnvironment(c)
         scope = getScope?.(c)
         if (isThenable(action) || isThenable(resource) || isThenable(environment) || isThenable(scope)) {
-          return canOnceSettled(engine, userId, action, resource, environment, scope)
+          return canOnceSettled(engine, userId, action, resource, environment, scope, ownResource)
         }
         refuseScopeInEnvironment(environment)
+        if (ownResource) iamNoticeResourceKeys(resource, 'hono iamAccessMiddleware')
         return engine.can(userId, action, resource, environment, scope)
       } catch (err) {
         ignoreRejection(action)
@@ -1167,6 +1176,7 @@ export function iamGuard<
       const attributes = getResourceAttributes
         ? await getResourceAttributes(c, { action, resource: resourceType, resourceId, scope })
         : {}
+      iamNoticeNestedAttributes(attributes, 'hono iamGuard')
       let environment = getEnvironment(c)
       if (isThenable(environment)) environment = await environment
       refuseScopeInEnvironment(environment)

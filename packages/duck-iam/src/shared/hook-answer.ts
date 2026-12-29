@@ -1,6 +1,7 @@
 import type { IamEngine } from '../core'
 import type { AccessControl, IamRequest } from '../core/types'
 import { refuseScopeInEnvironment } from './environment-scope'
+import { iamNoticeResourceKeys } from './guard-check'
 
 /**
  * `hook`, answering as `fallback` does when the hook gives no response.
@@ -110,9 +111,12 @@ export function canOnceSettled<
   resource: IamRequest.IResource<TResource>,
   environment: IamRequest.IEnvironment,
   scope: TScope | undefined,
+  /** Whether the resource is one a `getResource` of the app's own answered, and so is checked for stray keys. */
+  ownResource = false,
 ): Promise<boolean> {
   return Promise.all([action, resource, environment, scope]).then(([a, r, e, s]) => {
     refuseScopeInEnvironment(e)
+    if (ownResource) iamNoticeResourceKeys(r, 'hono iamAccessMiddleware')
     return engine.can(userId, a, r, e, s)
   })
 }

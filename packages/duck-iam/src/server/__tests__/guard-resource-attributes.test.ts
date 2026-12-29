@@ -284,3 +284,194 @@ describe('an access middleware loading the row with getResourceAttributes', () =
     )
   })
 })
+
+// SECURITY: a guard's getResourceAttributes answers the bag itself, while a middleware's getResource answers a resource
+// that holds it, so code copied from one to the other nests the bag under `attributes`, or puts it beside `type`. The
+// engine then reads no attribute, and a deny on one, such as a locked post, never fires. Each integration says so
+// once.
+describe('attributes answered in the wrong place are reported once', () => {
+  const NESTED = { attributes: ARCHIVED }
+  const guards = [
+    {
+      name: 'express iamGuard',
+      run: async (answer: unknown) => {
+        const guard = expressGuard(await makeEngine(), 'read', 'post', {
+          getResourceAttributes: () => answer as never,
+          getResourceId: () => '7',
+          getUserId: () => 'u1',
+        })
+        await guard({ headers: {}, params: {} } as never, expressRes().res as never, vi.fn())
+      },
+    },
+    {
+      name: 'hono iamGuard',
+      run: async (answer: unknown) => {
+        const guard = honoGuard(await makeEngine(), 'read', 'post', {
+          getResourceAttributes: () => answer as never,
+          getResourceId: () => '7',
+          getUserId: () => 'u1',
+        })
+        const c = {
+          get: () => undefined,
+          json: (b: unknown, s: number) => Response.json(b, { status: s }),
+          req: { header: () => undefined, method: 'GET', param: () => undefined, path: '/post/7' },
+        }
+        await guard(c as never, async () => {})
+      },
+    },
+    {
+      name: 'nest',
+      run: async (answer: unknown) => {
+        const guard = iamNestAccessGuard(await makeEngine(), {
+          getResourceAttributes: () => answer as never,
+          getResourceId: () => '7',
+        })
+        await guard(nestCtx() as never)
+      },
+    },
+    {
+      name: 'next withIamAccess',
+      run: async (answer: unknown) => {
+        const wrapped = withIamAccess(await makeEngine(), 'read', 'post', async () => Response.json({}), {
+          getResourceAttributes: () => answer as never,
+          getResourceId: () => '7',
+          getUserId: () => 'u1',
+        })
+        await wrapped(new Request('https://x.test/post/7'), { params: {} })
+      },
+    },
+    {
+      name: 'express iamAccessMiddleware',
+      run: async (answer: unknown) => {
+        const mw = expressMiddleware(await makeEngine(), {
+          getResourceAttributes: () => answer as never,
+          getUserId: () => 'u1',
+        })
+        const res = Object.assign(expressRes().res, { headersSent: false })
+        await mw({ method: 'GET', path: '/post/7' } as never, res as never, vi.fn())
+      },
+    },
+    {
+      name: 'hono iamAccessMiddleware',
+      run: async (answer: unknown) => {
+        const mw = honoMiddleware(await makeEngine(), { getResourceAttributes: () => answer as never })
+        const c = {
+          get: (key: string) => (key === 'userId' ? 'u1' : undefined),
+          json: (b: unknown, s: number) => Response.json(b, { status: s }),
+          req: {
+            header: () => undefined,
+            method: 'GET',
+            path: '/post/7',
+            routePath: '/*',
+            url: 'https://x.test/post/7',
+          },
+        }
+        await mw(c as never, async () => {})
+      },
+    },
+    {
+      name: 'next middleware',
+      run: async (answer: unknown) => {
+        const mw = createIamNextMiddleware(await makeEngine(), {
+          getResourceAttributes: () => answer as never,
+          getUserId: () => 'u1',
+          rules: [{ action: 'read', pattern: '/post', resource: 'post' }],
+        })
+        await mw(new Request('https://x.test/post/7'))
+      },
+    },
+  ]
+
+  /** The notices `warn` was handed that hold `text`. */
+  const saying = (warn: { mock: { calls: unknown[][] } }, text: string) =>
+    warn.mock.calls.filter((c) => String(c[0]).includes(text)).length
+
+  // Controls first: each notice is said once a process, so a control after it could not fail.
+  it.each(guards)('control: $name says nothing of a bag answered as it is', async ({ run }) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      await run(ARCHIVED)
+      await run({ attributes: 'a field named attributes', locked: true })
+      await run({ attributes: { locked: true }, locked: true })
+      expect(saying(warn, 'under `attributes`')).toBe(0)
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it.each(guards)('$name reports a bag nested under attributes, once', async ({ run }) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      await run(NESTED)
+      await run(NESTED)
+      expect(saying(warn, 'under `attributes`')).toBe(1)
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  const honoMiddlewareCtx = () => ({
+    get: (key: string) => (key === 'userId' ? 'u1' : undefined),
+    json: (b: unknown, s: number) => Response.json(b, { status: s }),
+    req: { header: () => undefined, method: 'GET', path: '/post/7', routePath: '/*', url: 'https://x.test/post/7' },
+  })
+  const middlewares = [
+    {
+      name: 'express',
+      run: async (build: typeof expressMiddleware, resource: unknown) => {
+        const mw = build(await makeEngine(), { getResource: () => resource as never, getUserId: () => 'u1' })
+        const res = Object.assign(expressRes().res, { headersSent: false })
+        await mw({ method: 'GET', path: '/post/7' } as never, res as never, vi.fn())
+      },
+      load: async () => (await import('../express')).iamAccessMiddleware,
+    },
+    {
+      name: 'hono',
+      run: async (build: typeof honoMiddleware, resource: unknown) => {
+        const mw = build(await makeEngine(), { getResource: () => resource as never })
+        await mw(honoMiddlewareCtx() as never, async () => {})
+      },
+      load: async () => (await import('../hono')).iamAccessMiddleware,
+    },
+  ] as const
+
+  it.each(middlewares)('control: $name middleware says nothing of a resource of type, id and attributes', async (m) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      await m.run(m.name === 'express' ? (expressMiddleware as never) : (honoMiddleware as never), {
+        attributes: { archived: true },
+        id: '7',
+        type: 'post',
+      })
+      expect(saying(warn, 'beside type, id and attributes')).toBe(0)
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it.each(middlewares)('$name middleware reports a resource with an attribute beside type, once', async (m) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const build = m.name === 'express' ? (expressMiddleware as never) : (honoMiddleware as never)
+      await m.run(build, { archived: true, id: '7', type: 'post' })
+      await m.run(build, { archived: true, id: '7', type: 'post' })
+      expect(saying(warn, 'beside type, id and attributes')).toBe(1)
+      expect(saying(warn, '"archived"')).toBe(1)
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it.each(middlewares)('$name middleware reports it for a getResource that answers a promise too', async (m) => {
+    // A fresh copy of the module, whose notice has not been said yet.
+    vi.resetModules()
+    const build = await m.load()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      await m.run(build as never, Promise.resolve({ archived: true, id: '7', type: 'post' }))
+      expect(saying(warn, 'beside type, id and attributes')).toBe(1)
+    } finally {
+      warn.mockRestore()
+    }
+  })
+})

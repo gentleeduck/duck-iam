@@ -3,7 +3,7 @@ import { hasIamErrorCode, throwIamError } from '../../core/errors'
 import { toError } from '../../core/errors/normalize'
 import type { AccessControl, IamPrimitives, IamRequest } from '../../core/types'
 import { refuseScopeInEnvironment } from '../../shared/environment-scope'
-import { iamCanRouteId, iamRouteIdFold } from '../../shared/guard-check'
+import { iamCanRouteId, iamNoticeNestedAttributes, iamRouteIdFold } from '../../shared/guard-check'
 import { isThenable } from '../../shared/hook-answer'
 import { resourceIdOf, routeParamIdOf, wildcardIdOf } from '../../shared/resource-id'
 import {
@@ -734,6 +734,7 @@ export function iamNestAccessGuard<
       const attributes = getResourceAttributes
         ? await getResourceAttributes(request, { action, resource, resourceId, scope })
         : {}
+      iamNoticeNestedAttributes(attributes, 'nest iamNestAccessGuard')
       let environment = getEnvironment(request)
       if (isThenable(environment)) environment = await environment
       refuseScopeInEnvironment(environment)

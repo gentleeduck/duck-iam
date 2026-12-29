@@ -3,7 +3,14 @@ import { hasIamErrorCode, type IamError, throwIamError } from '../../core/errors
 import { toError } from '../../core/errors/normalize'
 import type { AccessControl, IamPrimitives, IamRequest } from '../../core/types'
 import { refuseScopeInEnvironment } from '../../shared/environment-scope'
-import { iamCanRouteId, iamCaseFoldOf, iamRefuseFurtherFolding, iamRouteIdFold } from '../../shared/guard-check'
+import {
+  iamCanRouteId,
+  iamCaseFoldOf,
+  iamNoticeNestedAttributes,
+  iamNoticeResourceKeys,
+  iamRefuseFurtherFolding,
+  iamRouteIdFold,
+} from '../../shared/guard-check'
 import { ignoreRejection, isThenable } from '../../shared/hook-answer'
 import { iamSpanHeld, iamTemplateParamsHeld, routeParamIdOf, wildcardIdOf } from '../../shared/resource-id'
 import {
@@ -678,6 +685,7 @@ function canFolding<TAction extends string, TResource extends string, TRole exte
   foldsCase: boolean,
 ): Promise<boolean> {
   refuseScopeInEnvironment(environment)
+  if (!foldsCase) iamNoticeResourceKeys(resource, 'express iamAccessMiddleware')
   if (foldsCase) {
     const id = resource.id
     const fold = typeof id === 'string' ? iamCaseFoldOf(id) : 'none'
@@ -798,6 +806,7 @@ async function canWithLoadedRow<
   const { load } = extractors
   const type = routed.type
   const attributes = await load(req, { action, resource: type, resourceId: routed.id, scope })
+  iamNoticeNestedAttributes(attributes, 'express iamAccessMiddleware')
   const resource = { attributes, id: routed.id, type }
   if (fold === 'none') return engine.can(userId, action, resource, environment, scope)
   const attributesOf = (id: string) => load(req, { action, resource: type, resourceId: id, scope })
@@ -997,6 +1006,7 @@ export function iamGuard<
       const attributes = getResourceAttributes
         ? await getResourceAttributes(req, { action, resource: resourceType, resourceId, scope })
         : {}
+      iamNoticeNestedAttributes(attributes, 'express iamGuard')
       let environment = getEnvironment(req)
       if (isThenable(environment)) environment = await environment
       refuseScopeInEnvironment(environment)
