@@ -225,7 +225,7 @@ await engine.preload({ validator: true })
 
 `engine.healthCheck()` does one timed adapter round-trip (`listPolicies`), builds the compiled table if there is none, and returns `{ ok, adapter: 'ok' | 'fail', cacheHitRate, adapterLatencyMs, lastError?, invalidator? }`. It is cheap enough for a readiness probe, and `ok: false` tells your orchestrator to pull the instance. `invalidator: { subscribed: false }` means this instance hears no invalidations. `ok` stays `true` then, so alert on that field too.
 
-`engine.preload()` loads the policies and roles and builds the compiled table, so the first request after boot does not pay for either. `{ validator: true }` also validates every stored policy and role and throws when one has an error, so a bad row stops the boot instead of surfacing later as a refusal. Leave it out if the instance should start anyway.
+`engine.preload()` loads the policies and roles and builds the compiled table, so the first request after boot does not pay for either. `{ validator: true }` also validates every stored policy and role and throws when one has an error, so a bad row stops the boot instead of surfacing later as a refusal. It checks the roles against each other too: a parent in `inherits` that no role defines, an id stored twice, a chain too deep. A misspelt parent would otherwise pass, and a deny aimed at that parent would stop applying to the roles meant to inherit it. Leave it out if the instance should start anyway.
 
 ## Step 5: validate before you ship
 
