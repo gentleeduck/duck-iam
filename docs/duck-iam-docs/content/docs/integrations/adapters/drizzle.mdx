@@ -254,7 +254,7 @@ const adapter = new IamDrizzleAdapter({
 })
 ```
 
-`dialect` must name the database the tables live in. `'pg'` writes SQL only Postgres runs: each JSON value cast to `jsonb` or `json`, and text compared under `collate "C"`. `'sqlite'` decides how a revoke or a delete matches text that holds half a surrogate pair, as 6.0.0 stored it on `bun:sqlite`, and that a scope move opens no transaction. An adapter built with `'pg'` over SQLite leaves such a row in place on revoke. `'sqlite'` is also what makes the config type match the tables, so pass it.
+`dialect` must name the database the tables live in. `'pg'` writes SQL only Postgres runs: with `json: 'native'` each JSON value cast to `jsonb` or `json`, and text compared under `collate "C"`. `'sqlite'` decides how a revoke or a delete matches text that holds half a surrogate pair, as 6.0.0 stored it on `bun:sqlite`, and that a scope move opens no transaction. An adapter built with `'pg'` over SQLite leaves such a row in place on revoke. `'sqlite'` is also what makes the config type match the tables, so pass it.
 
 ### `infinity` is the divergence that matters
 
@@ -342,7 +342,7 @@ Within a single statement, what is and is not atomic:
 | `deletePolicy` | one `DELETE`; on MySQL a `SELECT` of the id first | the `DELETE` is; the MySQL read only looks for another spelling |
 | `deleteRole` | on MySQL a `SELECT` of the id first; then a `DELETE` of its grants, the `DELETE` of the role, its grants again, a `SELECT` of all roles, and per role that inherited it an `UPDATE` of `inherits` where it still holds what was read, then a `SELECT` of that row | **no** |
 | `getSubjectAttributes` | one `SELECT … LIMIT 1`; on MySQL without `LIMIT 1` | n/a |
-| `setSubjectAttributes` on Postgres, with a `jsonb` column and `json: 'native'` | a `SELECT` that checks the stored bag, then one `INSERT … ON CONFLICT DO UPDATE` that merges in SQL | the merge is: a write that lands between the two is kept |
+| `setSubjectAttributes` on Postgres, with a `jsonb` column and `json: 'native'` | a `SELECT` that checks the stored bag, then one `INSERT ... ON CONFLICT DO UPDATE` that merges in SQL | the merge is: a write that lands between the two is kept |
 | `setSubjectAttributes` elsewhere | read, merge in JavaScript, upsert | **no**: read-modify-write |
 | `updateAssignmentScope` | `SELECT` source, `SELECT` target unless both scopes are the same, then a `DELETE` of the source, or a `DELETE` of each ended row at the target and an `UPDATE` | yes on Postgres and MySQL, which run it in one transaction with `FOR UPDATE` reads; **no** on SQLite and on a driver that opens no transaction |
 
