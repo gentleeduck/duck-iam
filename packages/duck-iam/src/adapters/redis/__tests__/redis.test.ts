@@ -1001,7 +1001,7 @@ describe('IamRedisAdapter', () => {
         expect.objectContaining({ code: 'IAM_UNREADABLE_ROLE', meta: expect.objectContaining({ roleId: 'r\uFFFD' }) }),
       ])
       expect(reported).toEqual([
-        expect.stringMatching(/its id "r\\ud800" is not well-formed text.*save the row again under a well-formed id/),
+        expect.stringMatching(/its id "r\\ud800" is not well-formed text.*: save the role again/),
       ])
     })
 
@@ -1030,23 +1030,34 @@ describe('IamRedisAdapter', () => {
       expect(errors).toEqual([expect.objectContaining({ code: 'IAM_UNREADABLE_POLICY' })])
     })
 
+    // SECURITY: deleting a role takes its grants, so a ban role saved under a new id and deleted before its holders had
+    // the new one was lifted for good. A policy holds no grants, so it is saved again and deleted.
     it.each([
-      ['role', 'IAM_UNREADABLE_ROLE', { roleId: 'r\uFFFD' }],
-      ['policy', 'IAM_UNREADABLE_POLICY', { policyId: 'p\uFFFD' }],
+      [
+        'role',
+        'IAM_UNREADABLE_ROLE',
+        { roleId: 'r\uFFFD' },
+        ': save the role again under a well-formed id, grant that id to every holder of this one and point the ' +
+          'policies at it, and only then delete this one, since deleting it takes its grants',
+      ],
+      [
+        'policy',
+        'IAM_UNREADABLE_POLICY',
+        { policyId: 'p\uFFFD' },
+        ': save the row again under a well-formed id, and delete this one',
+      ],
     ] as const)(
       'a %s 6.0.0 saved under such an id is refused, and the error says what to do',
-      async (kind, code, meta) => {
+      async (kind, code, meta, fix) => {
         const client = await stored(kind === 'role' ? { roles: [lone] } : { policies: [lonePolicy] }, ['member\0'])
         const { adapter, engine, reported } = await engineOn(client)
         await expect(kind === 'role' ? adapter.listRoles() : adapter.listPolicies()).rejects.toMatchObject({
           code,
           meta,
         })
-        expect(reported).toEqual([
-          expect.stringMatching(
-            /is not well-formed text.*save the row again under a well-formed id, and delete this one/,
-          ),
-        ])
+        expect(reported).toHaveLength(1)
+        expect(reported[0]).toContain('is not well-formed text, which Redis cannot keep in its field or its grants')
+        expect(reported[0]?.endsWith(fix)).toBe(true)
         expect(await engine.can('alice', 'read', POST)).toBe(false)
       },
     )

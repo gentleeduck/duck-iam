@@ -134,10 +134,15 @@ function storedRowProblem(
   raw: string,
 ): string | undefined {
   if (LONE_SURROGATE.test(id)) {
-    return (
-      `its id ${JSON.stringify(id)} is not well-formed text, which Redis cannot keep in its field or its grants: ` +
-      'save the row again under a well-formed id, and delete this one'
-    )
+    // SECURITY: deleting a role takes its grants. Saved under a new id and deleted before its holders had the new one,
+    // a ban role was lifted for good, and nothing recorded who held it, so the order is part of the fix, as
+    // `illFormedComparedTextProblem` gives it. A policy holds no grants.
+    const fix =
+      kind === 'role'
+        ? 'save the role again under a well-formed id, grant that id to every holder of this one and point the ' +
+          'policies at it, and only then delete this one, since deleting it takes its grants'
+        : 'save the row again under a well-formed id, and delete this one'
+    return `its id ${JSON.stringify(id)} is not well-formed text, which Redis cannot keep in its field or its grants: ${fix}`
   }
   if (id !== field) return idIsNotField(id)
   // PERF: the walk runs only for a row whose JSON may hold a lone surrogate, and once per load, not per check.
