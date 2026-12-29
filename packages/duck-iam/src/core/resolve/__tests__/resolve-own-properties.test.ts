@@ -206,6 +206,89 @@ describe('resolve refuses a path that reads below a value that is no object', ()
   })
 })
 
+// SECURITY: a `Map`, a `Set`, `URLSearchParams` or a promise keeps what it holds where no key reads it, so a path that
+// read below one found nothing and read as missing: a deny on `resource.attributes.meta.locked` was skipped for a `meta`
+// handed over as a `Map`, though the same `meta` as text, and a `Map` as the bag itself, were refused.
+describe('resolve refuses a path that finds nothing below a built-in that keeps its data inside', () => {
+  const problemOf = (meta: unknown, path = 'resource.attributes.meta.locked'): unknown => {
+    try {
+      return resolveHeld(withAttributes({ meta }), path)
+    } catch (err) {
+      return metaOf(err as IamError, 'IAM_VALIDATION_FAILED')
+    }
+  }
+  const pending = Promise.resolve({ locked: true })
+
+  it.each([
+    ['a Map', new Map([['locked', true]]), 'a Map, whose entries no path reads; pass Object.fromEntries() of it'],
+    ['a WeakMap', new WeakMap(), 'a WeakMap, whose entries no path reads; pass a plain object'],
+    ['a Set', new Set(['locked']), 'a Set, whose items no path reads; pass a list'],
+    ['a WeakSet', new WeakSet(), 'a WeakSet, whose items no path reads; pass a list'],
+    ['a promise', pending, 'a promise: await it first'],
+    [
+      'URLSearchParams',
+      new URLSearchParams('locked=true'),
+      'URLSearchParams, whose entries no path reads; pass Object.fromEntries() of it',
+    ],
+    [
+      'Headers',
+      new Headers({ locked: 'true' }),
+      'Headers, whose entries no path reads; pass Object.fromEntries() of them',
+    ],
+    ['a Date', new Date(0), 'a Date, whose time no path reads; pass getTime() or toISOString()'],
+  ])('below %s', (_what, meta, named) => {
+    expect(problemOf(meta)).toEqual({
+      issues: [`\`resource.attributes.meta.locked\` reads below \`resource.attributes.meta\`, which is ${named}`],
+      kind: 'request',
+    })
+    expect(() => resolve(withAttributes({ meta }), 'resource.attributes.meta.locked')).toThrow('IAM_VALIDATION_FAILED')
+  })
+
+  it('CONTROL: what such an object holds as a field of its own, or a getter of its class, is read', () => {
+    const map = Object.assign(new Map([['locked', true]]), { locked: false })
+    expect(problemOf(map)).toBe(false)
+    expect(problemOf(new Map([['a', 1]]), 'resource.attributes.meta.size')).toBe(1)
+    expect(problemOf(new URLSearchParams('a=1'), 'resource.attributes.meta.size')).toBe(1)
+    // A plain object, a list and a class of the app's own still read a missing field as missing.
+    class Row {
+      get status() {
+        return 'open'
+      }
+    }
+    expect(problemOf({})).toBeNull()
+    expect(problemOf(['a'], 'resource.attributes.meta.3')).toBeNull()
+    expect(problemOf(new Row())).toBeNull()
+    expect(problemOf(new Row(), 'resource.attributes.meta.status')).toBe('open')
+    expect(problemOf(Object.create(null))).toBeNull()
+  })
+
+  it('a deny on such a path denies', async () => {
+    const policy: AccessControl.IPolicy = {
+      algorithm: 'deny-overrides',
+      id: 'p1',
+      name: 'locked posts are closed',
+      rules: [
+        { actions: ['read'], conditions: { all: [] }, effect: 'allow', id: 'open', priority: 0, resources: ['post'] },
+        {
+          actions: ['read'],
+          conditions: { all: [{ field: 'resource.attributes.meta.locked', operator: 'eq', value: true }] },
+          effect: 'deny',
+          id: 'locked',
+          priority: 0,
+          resources: ['post'],
+        },
+      ],
+    }
+    const engine = new IamEngine({ adapter: new IamMemoryAdapter({ policies: [policy] }), cacheTTL: 0 })
+    const answer = (meta: unknown) => engine.can('u1', 'read', { attributes: { meta } as never, id: 'p', type: 'post' })
+    expect(await answer(new Map([['locked', true]]))).toBe(false)
+    expect(await answer(new Set(['locked']))).toBe(false)
+    expect(await answer(pending)).toBe(false)
+    // CONTROL: the same record as an object is read.
+    expect(await answer({ locked: false })).toBe(true)
+  })
+})
+
 /** A policy gated on `exists` / `not_exists`, to check the own-property rule at policy level. */
 function policy(operator: AccessControl.Operator, effect: AccessControl.Effect): AccessControl.IPolicy {
   return {

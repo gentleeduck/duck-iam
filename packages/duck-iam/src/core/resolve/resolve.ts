@@ -100,8 +100,8 @@ export function readField(node: object, key: string, path: string): unknown {
  * @param path - Dot-path starting with an allowed root, or the `action` / `scope` shorthand.
  * @param caches - Optional per-Engine path-segment cache; falls back to the module-global one.
  * @returns The resolved attribute value, or `null` when the path is invalid, missing or off-contract.
- * @throws `IAM_VALIDATION_FAILED` when the path leads to a value that is inherited, or reads below a value that is there
- * and is no object, such as text.
+ * @throws `IAM_VALIDATION_FAILED` when the path leads to a value that is inherited, reads below a value that is there
+ * and is no object, such as text, or finds nothing below a built-in that keeps its data inside, such as a `Map`.
  */
 export function resolve(
   request: IamRequest.IAccessRequest,
@@ -118,8 +118,9 @@ export function resolve(
  * What the request holds at `path`, whatever it is, or `null` when the path is invalid or missing.
  * SECURITY: for the conditions alone. A `Date` there is present, and reading it as missing let `deletedAt not_exists`
  * allow a deleted row.
- * @throws `IAM_VALIDATION_FAILED` when the path leads to a value that is inherited, or reads below a value that is there
- * and is no object, such as text.
+ * @throws `IAM_VALIDATION_FAILED` when the path leads to a value that is inherited, reads below a value that is there
+ * and is no object, such as text, or finds nothing below a built-in that keeps its data inside, such as a `Map`, a `Set`,
+ * a promise or `URLSearchParams`.
  */
 export function resolveHeld(
   request: IamRequest.IAccessRequest,
@@ -137,24 +138,59 @@ export function resolveHeld(
 
   for (let i = 0; i < segments.length; i++) {
     if (node == null) return null
-    if (typeof node !== 'object') refuseReadBelow(path, segments, i, node)
-    node = readField(node, segments[i] as string, path)
+    if (typeof node !== 'object')
+      refuseReadBelow(path, segments, i, `${scalarKind(node)} and not an object; parse it before the check`)
+    const next = readField(node, segments[i] as string, path)
+    // PERF: asked only of a read that found nothing, and answered at once for a plain object.
+    if (next === undefined) {
+      const kept = keptInside(node)
+      if (kept !== undefined) refuseReadBelow(path, segments, i, kept)
+    }
+    node = next
   }
   return node ?? null
 }
 
 /**
- * Throws `IAM_VALIDATION_FAILED` for a path that reads below `node`, a value that is there and is no object, at
- * `segments[i - 1]`.
+ * What a refusal says of a built-in object that keeps what it holds where no key reads it, by its tag.
+ * SECURITY: read as missing, a field below one turned off every deny on it, as `resource.attributes.meta.locked` did
+ * for a `meta` handed over as a `Map`. By the tag, so one from another realm is known too.
+ */
+const KEPT_INSIDE: ReadonlyMap<string, string> = new Map([
+  ['[object Map]', 'a Map, whose entries no path reads; pass Object.fromEntries() of it'],
+  ['[object WeakMap]', 'a WeakMap, whose entries no path reads; pass a plain object'],
+  ['[object Set]', 'a Set, whose items no path reads; pass a list'],
+  ['[object WeakSet]', 'a WeakSet, whose items no path reads; pass a list'],
+  ['[object Promise]', 'a promise: await it first'],
+  ['[object URLSearchParams]', 'URLSearchParams, whose entries no path reads; pass Object.fromEntries() of it'],
+  ['[object Headers]', 'Headers, whose entries no path reads; pass Object.fromEntries() of them'],
+  ['[object FormData]', 'FormData, whose entries no path reads; pass Object.fromEntries() of it'],
+  ['[object Date]', 'a Date, whose time no path reads; pass getTime() or toISOString()'],
+])
+
+/**
+ * What a refusal says of `node` when it is a built-in that keeps what it holds where no key reads it, as
+ * {@link KEPT_INSIDE} names them, or `undefined`.
+ * PERF: a plain object is answered at once.
+ */
+export function keptInside(node: object): string | undefined {
+  return isPlain(node) ? undefined : KEPT_INSIDE.get(Object.prototype.toString.call(node))
+}
+
+/** How a refusal names a value that is there and is no object. */
+function scalarKind(node: unknown): string {
+  return typeof node === 'string' ? 'text' : `a ${typeof node}`
+}
+
+/**
+ * Throws `IAM_VALIDATION_FAILED` for a path that reads below the value at `segments[i - 1]`, which is `what`.
  * SECURITY: read as missing, a record that arrived as JSON text turned off every deny on a field inside it, and the
  * request chooses how it sends one. A missing or `null` parent is still missing.
  */
-function refuseReadBelow(path: string, segments: readonly string[], i: number, node: unknown): never {
-  const kind = typeof node === 'string' ? 'text' : `a ${typeof node}`
+function refuseReadBelow(path: string, segments: readonly string[], i: number, what: string): never {
+  const below = i === 0 ? 'the request' : `\`${segments.slice(0, i).join('.')}\``
   throwIamError('IAM_VALIDATION_FAILED', {
-    issues: [
-      `\`${path}\` reads below \`${segments.slice(0, i).join('.')}\`, which is ${kind} and not an object; parse it before the check`,
-    ],
+    issues: [`\`${path}\` reads below ${below}, which is ${what}`],
     kind: 'request',
   })
 }
