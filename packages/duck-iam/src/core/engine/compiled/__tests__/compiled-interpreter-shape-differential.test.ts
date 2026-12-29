@@ -320,3 +320,56 @@ describe('the compiled table and the interpreter answer every shape the same', (
     )
   })
 })
+
+// SECURITY: an adapter or a seed may hand a policy row over as an ORM model, whose fields are getters of its class. A
+// policy that holds a wildcard is copied for the table's residual pass, and a spread of it kept no getter, so the copy
+// had no `targets`: an allow meant for one role applied to every subject.
+describe('a policy row of a class', () => {
+  /** `policy` with `getters` as getters of its class over private fields, as an ORM's model holds a relation. */
+  function asModel(policy: AccessControl.IPolicy, getters: readonly (keyof AccessControl.IPolicy)[]) {
+    const own: Record<string, unknown> = { ...policy }
+    const hidden: Record<string, unknown> = {}
+    for (const name of getters) {
+      hidden[name] = own[name]
+      delete own[name]
+    }
+    class Model {
+      readonly #fields = hidden
+      static read(model: Model, name: string): unknown {
+        return Reflect.get(model.#fields, name)
+      }
+    }
+    for (const name of getters) {
+      Object.defineProperty(Model.prototype, name, {
+        get(this: Model) {
+          return Model.read(this, name)
+        },
+      })
+    }
+    return Object.assign(new Model(), own) as unknown as AccessControl.IPolicy
+  }
+
+  const POLICY = (effect: AccessControl.Effect, action: string): AccessControl.IPolicy => ({
+    algorithm: 'deny-overrides',
+    id: 'others',
+    name: 'Others',
+    rules: [{ actions: ['*'], conditions: { all: [] }, effect, id: 'r', priority: 0, resources: ['post'] }],
+    targets: { roles: ['other'] },
+  })
+
+  it.each([
+    ['an allow, its targets a getter', 'allow', 'update', ['targets']],
+    ['a deny, its targets a getter', 'deny', 'delete', ['targets']],
+    ['an allow, every field a getter', 'allow', 'update', ['algorithm', 'id', 'name', 'rules', 'targets']],
+    ['a deny, every field a getter', 'deny', 'delete', ['algorithm', 'id', 'name', 'rules', 'targets']],
+  ] as const)('is read by the table as by the interpreter: %s', (_what, effect, action, getters) => {
+    const policy = asModel(POLICY(effect, action), getters)
+    // The writer may delete a post and may not update one, and holds no role the policy names.
+    const req: IamRequest.IAccessRequest = { ...REQ, action }
+    for (const combine of COMBINES) {
+      const table = compileTable(ROLES, [policy], combine)
+      const interpreted = evaluate([policy, rolesToPolicy(ROLES)], req, 'deny', combine).allowed
+      expect([combine, lookup(table, req.action, req.resource.type, req, 'deny')]).toEqual([combine, interpreted])
+    }
+  })
+})

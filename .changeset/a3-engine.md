@@ -154,3 +154,9 @@ memory. Now such a load holds its place until the store answers its reads, so a 
 whose timeout never ran, as on Cloudflare Workers, where a timer goes with the request that set it, still stops
 counting, as it will never settle. An invalidation that drops the loads in flight no longer lets more start either. No
 app needs to change.
+
+**The compiled table reads a policy row of a class as the interpreter does.** This is a security weakness that 6.0.0
+has. A policy that holds a wildcard is copied for the table's second pass, and the copy was a spread, which keeps a
+row's own enumerable fields alone. A policy handed over as an ORM's model, whose fields are getters of its class, or
+with a field that is not enumerable, lost its `targets` there, so an allow meant for one role applied to every subject
+in production. It now reads each field of the policy by name, through the row. No app needs to change.

@@ -198,6 +198,18 @@ export function assertTableFits(
 }
 
 /**
+ * `policy` for the residual pass, with a list of its rules of its own. Every field the interpreter reads of a policy is
+ * read by name, through the row, as the interpreter reads it.
+ * SECURITY: a spread keeps a row's own enumerable fields alone. An ORM's model holds its fields as getters of its class,
+ * and a row may hold one that is not enumerable, so the copy had no `targets`, and an allow meant for one role applied
+ * to every subject, or no `algorithm`, and the policy was refused, where the interpreter read both.
+ */
+function residualCopy(policy: AccessControl.IPolicy): AccessControl.IPolicy {
+  const { algorithm, description, id, name, rules, targets, version } = policy
+  return { ...policy, algorithm, description, id, name, rules: [...rules], targets, version }
+}
+
+/**
  * Compiles roles and policies into a flat lookup table. ABAC and RBAC stay separate votes, combined in `lookup()`.
  * Throws `IAM_POLICY_COMPILE_FAILED` on a malformed policy or role, and `IAM_TABLE_TOO_LARGE` past
  * {@link IAM_MAX_TABLE_PAIRS} cells, the index of the policies it leaves out counted with them.
@@ -215,7 +227,7 @@ export function compileTable(
     if (!isResidualPolicy(policy)) flatPolicies.push(policy)
     // A list of its own, since `indexPolicy` knows a policy's rules by their list. An adapter may hand out one it edits
     // in place, and this table would go on reading the index an earlier one made.
-    else residualPolicies.push({ ...policy, rules: [...policy.rules] })
+    else residualPolicies.push(residualCopy(policy))
   }
   // SECURITY: `assertReadableRows` above refused two roles with one id, since nobody could tell which one a holder
   // holds. A role nobody holds must not count as "some role grants this", or a default allow fails open.
