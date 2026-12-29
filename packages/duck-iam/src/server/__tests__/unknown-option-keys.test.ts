@@ -4,7 +4,7 @@ import { IamMemoryAdapter } from '../../adapters/memory'
 import { IamEngine } from '../../core/engine'
 import { iamAccessMiddleware as expressAccess, iamGuard as expressGuard, iamAdminRouter } from '../express'
 import { iamAccessMiddleware as honoAccess, iamGuard as honoGuard, iamBindAdminRouter } from '../hono'
-import { createIamAdminOperations, iamNestAccessGuard } from '../nest'
+import { createIamAdminOperations, IamAuthorize, iamNestAccessGuard } from '../nest'
 import { createIamAdminHandlers, createIamNextMiddleware, withIamAccess } from '../next'
 
 // SECURITY: an option key an integration does not read was ignored, so `getAttributes` for `getResourceAttributes`
@@ -174,5 +174,94 @@ describe('every server integration refuses an option key it does not read', () =
     })
     expect((thrown as { meta: { detail: string } }).meta.detail).toContain('rules[1]')
     expect((thrown as { meta: { detail: string } }).meta.detail).toContain('"action"')
+  })
+})
+
+// SECURITY: the check read only own enumerable keys, so a misspelt option a class defines, as a getter, a field set on
+// its prototype or a method, or one `Object.create(defaults)` inherits, was ignored, and the default it left in place
+// could allow.
+describe('every server integration refuses an option key it does not read, wherever the options hold it', () => {
+  /** Options that hold `key` the way a class or a prototype does. */
+  const shapes = (key: string, value: unknown): readonly (readonly [string, object])[] => {
+    class WithGetter {}
+    Object.defineProperty(WithGetter.prototype, key, { configurable: true, get: () => value })
+    class WithMethod {}
+    Object.defineProperty(WithMethod.prototype, key, { configurable: true, value: () => value, writable: true })
+    return [
+      ['a getter of a class', new WithGetter()],
+      ['a method of a class', new WithMethod()],
+      ['a key Object.create inherits', Object.create({ [key]: value })],
+      ['a key defined as not enumerable on an instance', Object.defineProperty(new WithGetter(), key, { value })],
+    ]
+  }
+
+  /**
+   * The options as the setup is handed them, not spread into a literal: a setup that needs `authorize` or `getUserId`
+   * gets it as an own field of the same object.
+   */
+  const RAW: Readonly<Record<string, (o: object) => unknown>> = {
+    'express iamAdminRouter': (o) => iamAdminRouter(engine, Object.assign(o, { authorize }) as never),
+    'hono iamBindAdminRouter': (o) => iamBindAdminRouter(new Hono(), engine, Object.assign(o, { authorize }) as never),
+    'nest createIamAdminOperations': (o) => createIamAdminOperations(engine, Object.assign(o, { authorize }) as never),
+    'next withIamAccess': (o) =>
+      withIamAccess(engine, 'read', 'post', handler, Object.assign(o, { getUserId: () => 'u' }) as never),
+    'next createIamNextMiddleware': (o) =>
+      createIamNextMiddleware(engine, Object.assign(o, { getUserId: () => 'u', rules: [] }) as never),
+    'next createIamAdminHandlers': (o) => createIamAdminHandlers(engine, Object.assign(o, { authorize }) as never),
+  }
+  const raw = (setup: ISetup) => RAW[`${setup.framework} ${setup.fn}`] ?? ((o: object) => setup.build(o as never))
+
+  for (const setup of SETUPS) {
+    it.each(shapes(setup.misspelt, setup.value))(
+      `${setup.framework} ${setup.fn} refuses ${setup.misspelt} held as %s`,
+      (_shape, opts) => {
+        const thrown = thrownBy(() => raw(setup)(opts))
+        expect(thrown).toMatchObject({
+          code: 'IAM_SERVER_OPTION_INVALID',
+          meta: { fn: setup.fn, framework: setup.framework, reason: 'unknown-option' },
+        })
+        expect((thrown as { meta: { detail: string } }).meta.detail).toContain(`"${setup.meant}"`)
+      },
+    )
+  }
+
+  it.each(SETUPS)('control: $framework $fn takes $meant held as a getter of a class', (setup) => {
+    class Options {}
+    Object.defineProperty(Options.prototype, setup.meant, { configurable: true, get: () => setup.value })
+    expect(thrownBy(() => raw(setup)(new Options()))).toBeUndefined()
+  })
+})
+
+describe('a rule or a decorator built from a class is checked for near misses the same way', () => {
+  class WithActions {
+    get actions() {
+      return 'approve'
+    }
+    get pattern() {
+      return '/invoices'
+    }
+    get resource() {
+      return 'invoice'
+    }
+  }
+
+  it('createIamNextMiddleware refuses a rule whose class holds `actions`', () => {
+    const thrown = thrownBy(() =>
+      createIamNextMiddleware(engine, { getUserId: () => 'u', rules: [new WithActions() as never] }),
+    )
+    expect(thrown).toMatchObject({
+      code: 'IAM_SERVER_OPTION_INVALID',
+      meta: { fn: 'createIamNextMiddleware', option: 'rules', reason: 'unknown-option' },
+    })
+  })
+
+  it('@IamAuthorize refuses metadata whose class holds `actions`', () => {
+    const thrown = thrownBy(() =>
+      IamAuthorize(new WithActions() as never)({}, 'approve', { value: () => undefined } as PropertyDescriptor),
+    )
+    expect(thrown).toMatchObject({
+      code: 'IAM_SERVER_OPTION_INVALID',
+      meta: { fn: 'IamAuthorize', option: 'actions', reason: 'unknown-option' },
+    })
   })
 })

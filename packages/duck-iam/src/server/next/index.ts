@@ -426,7 +426,12 @@ export async function checkIamAccessWith<
   resourceType: TResource,
   options: IamNext.ICheckOptions<NoInfer<TScope>> = {},
 ): Promise<boolean> {
-  iamAssertKnownOptions(options, CHECK_OPTIONS, { fn: 'checkIamAccessWith', framework: 'next', path: 'options' })
+  iamAssertKnownOptions(options, CHECK_OPTIONS, {
+    fn: 'checkIamAccessWith',
+    framework: 'next',
+    methodsAreOptions: false,
+    path: 'options',
+  })
   refuseScopeInEnvironment(options.environment)
   return engine.can(
     subjectId,
@@ -522,6 +527,7 @@ function assertRulePatterns(rules: readonly { pattern: unknown }[]): void {
     iamAssertKnownOptions(rule, RULE_OPTIONS, {
       fn: 'createIamNextMiddleware',
       framework: 'next',
+      methodsAreOptions: false,
       option: 'rules',
       path: `rules[${index}]`,
     })

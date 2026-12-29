@@ -229,10 +229,35 @@ function isAuthorizeMeta(value: unknown): value is IamNest.IAuthorizeMeta {
   if (resource !== undefined && typeof resource !== 'string') return false
   if (scope !== undefined && typeof scope !== 'string') return false
   if (infer !== undefined && typeof infer !== 'boolean') return false
-  for (const key in value) {
-    if (Object.hasOwn(value, key) && metaNearMiss(key) !== undefined) return false
+  return nearMissOf(value) === undefined
+}
+
+/**
+ * The first key `meta` holds that is a near miss of one the guard reads, with the key it was meant as.
+ * SECURITY: every key is checked, own or inherited, enumerable or not, up to `Object.prototype`, as the guard reads its
+ * four through the prototype: read only as own enumerable keys, `actions` held as a getter of a class was skipped.
+ * PERF: a plain object, as a literal gives, is walked in place and allocates nothing, since the guard asks on every
+ * request.
+ */
+function nearMissOf(meta: object): readonly [key: string, meant: string] | undefined {
+  const proto: unknown = Object.getPrototypeOf(meta)
+  if (proto === Object.prototype || proto === null) {
+    for (const key in meta) {
+      if (!Object.hasOwn(meta, key)) continue
+      const meant = metaNearMiss(key)
+      if (meant !== undefined) return [key, meant]
+    }
+    return undefined
   }
-  return true
+  for (let level: object | null = meta; level !== null && level !== Object.prototype; ) {
+    for (const key of Object.getOwnPropertyNames(level)) {
+      if (level !== meta && key === 'constructor') continue
+      const meant = metaNearMiss(key)
+      if (meant !== undefined) return [key, meant]
+    }
+    level = Object.getPrototypeOf(level)
+  }
+  return undefined
 }
 
 /** The four keys the guard reads in `@IamAuthorize` metadata. */
@@ -336,18 +361,16 @@ export function IamAuthorize<
     }
     // SECURITY: a near miss of a key the guard reads, such as `actions`, read as no action, and the method's own one
     // applied. Refused here, so the app does not start with it; the guard denies one set by hand through `onError`.
-    if (typeof meta === 'object' && meta !== null) {
-      for (const key of Object.keys(meta)) {
-        const meant = metaNearMiss(key)
-        if (meant === undefined) continue
-        throwIamError('IAM_SERVER_OPTION_INVALID', {
-          detail: `@IamAuthorize on ${String(propertyKey)} has no key ${JSON.stringify(key)}; did you mean ${JSON.stringify(meant)}?`,
-          fn: 'IamAuthorize',
-          framework: 'nest',
-          option: key,
-          reason: 'unknown-option',
-        })
-      }
+    const nearMiss = typeof meta === 'object' && meta !== null ? nearMissOf(meta) : undefined
+    if (nearMiss !== undefined) {
+      const [key, meant] = nearMiss
+      throwIamError('IAM_SERVER_OPTION_INVALID', {
+        detail: `@IamAuthorize on ${String(propertyKey)} has no key ${JSON.stringify(key)}; did you mean ${JSON.stringify(meant)}?`,
+        fn: 'IamAuthorize',
+        framework: 'nest',
+        option: key,
+        reason: 'unknown-option',
+      })
     }
     if (Reflect?.defineMetadata) {
       Reflect.defineMetadata(IAM_ACCESS_METADATA_KEY, meta, descriptor.value as object)
