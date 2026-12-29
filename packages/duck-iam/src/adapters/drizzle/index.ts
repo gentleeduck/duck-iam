@@ -4,6 +4,7 @@ import type { PgTableWithColumns } from 'drizzle-orm/pg-core/table'
 import type { SQLiteTableWithColumns } from 'drizzle-orm/sqlite-core/table'
 import { creditWrites } from '../../core/batch'
 import type { IamConfig } from '../../core/config'
+import { type IamKnownOptions, type IamOptionsProblem, iamReadOptions } from '../../core/config/read-options'
 import { fail, throwIamError } from '../../core/errors'
 import { toError, toErrorMessage } from '../../core/errors/normalize'
 import type { AccessControl, IamAdapter, IamPrimitives, IamRequest } from '../../core/types'
@@ -480,7 +481,30 @@ export class IamDrizzleAdapter<
   private readonly _config: IamDrizzle.IConfig<TDb, TType>
 
   /** Warns, once per process, when `ops.isNull` or `ops.or` is missing. */
-  constructor(config: IamDrizzle.IConfig<TDb, TType>) {
+  constructor(input: IamDrizzle.IConfig<TDb, TType>) {
+    // SECURITY: read by name, so a config built from a class or `Object.create(defaults)` keeps every option, here and
+    // in `withClient`'s rebind, where a spread fell back to dialect pg and json native inside a transaction.
+    const config = iamReadOptions<IamDrizzle.IConfig<TDb, TType>>(input, CONFIG_KEYS, refuseConfig)
+    for (const field of ['db', 'tables', 'ops'] as const) {
+      const value: unknown = config[field]
+      if (typeof value !== 'object' && typeof value !== 'function') {
+        throwIamError('IAM_ENGINE_INVALID_CONFIG', {
+          constraint: `IamDrizzleAdapter needs ${field}`,
+          field,
+          got: value === null ? 'null' : typeof value,
+        })
+      }
+    }
+    if (config.dialect !== undefined && !DIALECTS.includes(config.dialect)) {
+      throwIamError('IAM_ENGINE_INVALID_CONFIG', { allowed: DIALECTS, field: 'dialect', got: String(config.dialect) })
+    }
+    if (config.json !== undefined && config.json !== 'native' && config.json !== 'string') {
+      throwIamError('IAM_ENGINE_INVALID_CONFIG', {
+        allowed: ['native', 'string'],
+        field: 'json',
+        got: String(config.json),
+      })
+    }
     this._config = config
     this._db = config.db
     this._t = config.tables
@@ -2422,6 +2446,36 @@ export class IamDrizzleAdapter<
 type IStoredBag =
   | { readonly ok: true; readonly attrs: IamPrimitives.Attributes }
   | { readonly ok: false; readonly error: Error; readonly stored?: unknown }
+
+/** Every option of {@link IamDrizzle.IConfig}, and so all a config may hold. */
+const CONFIG_KEYS: IamKnownOptions<IamDrizzle.IConfig<IamDrizzle.AnyDrizzleDb, 'pg' | 'mysql' | 'sqlite'>> = {
+  db: true,
+  dialect: true,
+  json: true,
+  onPolicyError: true,
+  ops: true,
+  tables: true,
+}
+
+/** The dialects the adapter speaks. */
+const DIALECTS: readonly string[] = ['mysql', 'pg', 'sqlite']
+
+/** Throws for a config `iamReadOptions` refuses: no object, or an option the adapter does not know. */
+function refuseConfig(problem: IamOptionsProblem): never {
+  if (problem.reason === 'not-an-object') {
+    return throwIamError('IAM_ENGINE_INVALID_CONFIG', {
+      constraint: 'an object of IamDrizzleAdapter options',
+      field: 'config',
+      got: problem.got,
+    })
+  }
+  return throwIamError('IAM_ENGINE_INVALID_CONFIG', {
+    constraint: 'an option of IamDrizzleAdapter',
+    field: problem.key,
+    got: 'unknown option',
+    ...(problem.nearest !== undefined && { nearest: problem.nearest }),
+  })
+}
 
 /** Whether a Drizzle column is a `jsonb` one. */
 function isJsonbColumn(column: unknown): boolean {

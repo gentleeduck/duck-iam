@@ -118,4 +118,65 @@ describe('IamAdapter.withClient', () => {
 
     expect(other.rows[0]?.attributes).toBe('{"dept":"eng"}')
   })
+
+  // SECURITY: the rebind spread the caller's config, which keeps only its own fields, so a config built from a class
+  // or from Object.create(defaults) fell back to dialect pg and json native inside withTransaction. On an unmigrated
+  // MySQL table that read alice's grants for ALICE.
+  it.each([
+    [
+      'a class with getters',
+      (db: IamDrizzle.AnyDrizzleDb) =>
+        new (class Config {
+          readonly db = db
+          get json(): 'string' {
+            return 'string'
+          }
+          get ops() {
+            return OPS
+          }
+          get tables() {
+            return TABLES
+          }
+        })(),
+    ],
+    [
+      'Object.create(defaults)',
+      (db: IamDrizzle.AnyDrizzleDb) =>
+        Object.assign(Object.create({ json: 'string', ops: OPS, tables: TABLES }), { db }),
+    ],
+  ])('carries every option of a config built as %s across the rebind', async (_label, build) => {
+    const original = makeDb()
+    const other = makeDb()
+    const config = build(original.db) as IamDrizzle.IConfig<IamDrizzle.AnyDrizzleDb, 'pg'>
+    const adapter = new IamDrizzleAdapter<'read', 'post', 'editor', 'org-1'>(config)
+
+    await adapter.withClient(other.db).assignRole('u3', 'editor', 'org-1', { attributes: { dept: 'eng' } })
+
+    expect(other.rows[0]?.attributes).toBe('{"dept":"eng"}')
+  })
+
+  // A misspelt `dialect` fell back to pg, and a misspelt `json` to native, with no error.
+  it.each([
+    ['dialekt', 'dialect'],
+    ['jsonMode', 'json'],
+  ])('refuses the unknown option %s, naming the one it is nearest', (key, nearest) => {
+    const { db } = makeDb()
+    const config = { db, ops: OPS, tables: TABLES, [key]: 'mysql' } as IamDrizzle.IConfig<IamDrizzle.AnyDrizzleDb, 'pg'>
+
+    expect(() => new IamDrizzleAdapter(config)).toThrow(
+      expect.objectContaining({
+        code: 'IAM_ENGINE_INVALID_CONFIG',
+        meta: expect.objectContaining({ field: key, nearest }),
+      }),
+    )
+  })
+
+  it.each([
+    ['no object', null],
+    ['an array', []],
+  ])('refuses a config that is %s', (_label, config) => {
+    expect(() => new IamDrizzleAdapter(config as unknown as IamDrizzle.IConfig<IamDrizzle.AnyDrizzleDb, 'pg'>)).toThrow(
+      expect.objectContaining({ code: 'IAM_ENGINE_INVALID_CONFIG' }),
+    )
+  })
 })
