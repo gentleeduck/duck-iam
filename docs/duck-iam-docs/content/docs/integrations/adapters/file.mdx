@@ -269,15 +269,20 @@ Reading the branches from the top: the containment check runs first, so a hostil
 | A **role** row fails `parseRoleRow` | reported, then the read **throws** `IAM_UNREADABLE_ROLE` (`meta: { adapter: 'file', roleId, detail }`) - no role is returned | yes, with the row's key and the validator's issues |
 | A policy or role row is valid, but its `id` is not the key it is stored under | the same as a row that fails to parse: reported, then the read **throws** `IAM_UNREADABLE_POLICY` or `IAM_UNREADABLE_ROLE`, with the key as `policyId` or `roleId` | yes, with the row's key, and a `detail` that names the `id` |
 | One `assignments` entry is malformed, or has a key besides `role` and `scope` | that subject is marked corrupt: reading or changing its roles **throws** `IAM_FILE_ASSIGNMENTS_CORRUPT` (`meta: { subjectId }`). The row stays in the file as it was, so repair it there | yes, with the index of the entry |
-| One `attributes` row is not an object, or holds a value nested deeper than one flat record | that subject is marked corrupt; `getSubjectAttributes` **throws** `IAM_ATTRIBUTES_CORRUPT` (`meta: { adapter: 'file', subjectId, reason: 'not-object' }`) until an admin write replaces it. `setSubjectAttributes` refuses such a value, so only an edit of the file or a 6.0.0 write makes one. In 6.0.0 the write took it, a restart found the row corrupt, and the next write replaced the row, a deny attribute such as `suspended` with it | yes |
+| One `attributes` row is not an object, or holds a value nested deeper than one flat record | that subject is marked corrupt; `getSubjectAttributes` **throws** `IAM_ATTRIBUTES_CORRUPT` (`meta: { adapter: 'file', subjectId, reason: 'not-object' }`) until it is repaired, as the sample below shows. `setSubjectAttributes` refuses such a value, so only an edit of the file or a 6.0.0 write makes one. In 6.0.0 the write took it, a restart found the row corrupt, and the next write replaced the row, a deny attribute such as `suspended` with it | yes |
 | Subject id is `__proto__` or `constructor` | reads return `[]` / `{}`; writes do not touch `Object.prototype` | no |
 
-The throws are deliberate. A corrupt `policies` field throws rather than loading empty, because zero policies reads as "no denies exist", and a malformed policy *row* throws for the same reason. A malformed role row or assignments entry throws because a deny can select on a role's id: lose the role, and that deny can stop applying. And a corrupt attributes row throws instead of returning `{}`, because `{}` would silently strip every ABAC condition about that subject - which usually widens access. An `assignments` or `attributes` field that is not an object would do both to everybody, so it throws too, and no write replaces it. An admin write recovers an attributes row:
+The throws are deliberate. A corrupt `policies` field throws rather than loading empty, because zero policies reads as "no denies exist", and a malformed policy *row* throws for the same reason. A malformed role row or assignments entry throws because a deny can select on a role's id: lose the role, and that deny can stop applying. And a corrupt attributes row throws instead of returning `{}`, because `{}` would silently strip every ABAC condition about that subject - which usually widens access. An `assignments` or `attributes` field that is not an object would do both to everybody, so it throws too, and no write replaces it.
+
+A write repairs an attributes row only when the row is an object and the write names each key that does not read. It keeps the keys that do, so a `suspended` beside the broken key stays. Say the row is `{ "suspended": true, "team": { "lead": { "id": "u-1" } } }`, where `team` nests one level too deep:
 
 ```ts
-await adapter.setSubjectAttributes('user-bad', { tier: 'pro' })
-await adapter.getSubjectAttributes('user-bad') // { tier: 'pro' } - the corrupt marker is cleared
+await adapter.setSubjectAttributes('user-bad', { tier: 'pro' }) // throws IAM_ATTRIBUTES_CORRUPT, nothing written
+await adapter.setSubjectAttributes('user-bad', { team: 'platform' })
+await adapter.getSubjectAttributes('user-bad') // { suspended: true, team: 'platform' } - repaired
 ```
+
+Any other write onto a corrupt row throws `IAM_ATTRIBUTES_CORRUPT` and writes nothing, and a row that is not an object at all is repaired by hand in the file. Up to 6.0.0 a write of any key merged onto an empty bag, so the next write dropped every key of a corrupt row, `suspended` among them, and the subject was let in. To find such rows, read each subject in `attributes` with `adapter.getSubjectAttributes(id)` and note the ones that throw; each is also reported at load through `onPolicyError`, with the subject id as `rowId`.
 
 All the maps built during a load use `Object.create(null)`, so an attacker-controlled row id such as `__proto__` can neither read `Object.prototype` back nor pollute the prototype chain.
 
