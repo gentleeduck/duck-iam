@@ -35,7 +35,12 @@ import {
 } from '../generic'
 import { iamSettledAdminActorOptions } from '../generic/admin-actor'
 import { iamAdminClientErrorOf } from '../generic/admin-client-error'
-import { type IamKnownOptions, iamAssertBooleanOption, iamAssertKnownOptions } from '../generic/known-options'
+import {
+  type IamKnownOptions,
+  iamAssertBooleanOption,
+  iamAssertKnownOptions,
+  refuseAttributesBesideResource,
+} from '../generic/known-options'
 
 /** Minimal Express request shape. */
 export interface Req {
@@ -109,8 +114,26 @@ export namespace IamExpress {
   > {
     /** Extracts the current user ID from the request. */
     getUserId?: (req: Req) => string | null
-    /** Derives the target resource from the request. */
+    /**
+     * Derives the target resource from the request, in place of the one read from the path.
+     * SECURITY: one of the app's own is checked as it answers: an upper-case type is not refused, and an upper-case
+     * id is not checked in lower case too, though Express serves `/ADMIN/1` from the `/admin/:id` route and
+     * `/users/EXPORT` from `/users/export`. To add the row's attributes, pass `getResourceAttributes` instead, which
+     * keeps both checks.
+     */
     getResource?: (req: Req) => IamRequest.IResource<TResource>
+    /**
+     * The row's own attributes, for a rule reading `resource.attributes.*`: loaded by the type and the id the default
+     * `getResource` read from the path, which keeps its case checks. It may be async. An id checked in lower case as
+     * well gets the attributes loaded for that id. Not called for a path the middleware refuses. Not with a
+     * `getResource` of the app's own, which answers the attributes itself: the two are refused together at setup.
+     * SECURITY: take owner, status and org from the row, never from the body, the query or a header, which the client
+     * writes. A loader that throws or rejects refuses the request through `onError`.
+     */
+    getResourceAttributes?: (
+      req: Req,
+      ctx: IamResourceAttributesContext<TAction, TResource, TScope>,
+    ) => Readonly<IamPrimitives.Attributes> | Promise<Readonly<IamPrimitives.Attributes>>
     /** Derives the action being performed from the request. */
     getAction?: (req: Req) => TAction
     /** Extracts environment context (IP, user-agent, etc.) from the request. */
@@ -744,10 +767,49 @@ function routeTemplateOf(req: Req): unknown {
 }
 
 /**
+ * The middleware's check with `getResourceAttributes`: the resource {@link routedResource} read, with the attributes
+ * `load` answers for it, and the lower-case id, where there is one, with its own.
+ * SECURITY: an id a file system may fold further than lower case does is refused before any extractor runs, and a
+ * type the engine refuses is not loaded.
+ */
+async function canWithLoadedRow<
+  TAction extends string,
+  TResource extends string,
+  TRole extends string,
+  TScope extends string,
+>(
+  engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
+  userId: string,
+  req: Req,
+  extractors: {
+    readonly getAction: (req: Req) => TAction
+    readonly getEnvironment: (req: Req) => IamRequest.IEnvironment
+    readonly getScope: ((req: Req) => TScope | undefined) | undefined
+    readonly load: NonNullable<IamExpress.IOptions<TScope, TAction, TResource>['getResourceAttributes']>
+  },
+): Promise<boolean> {
+  const routed = iamResourceAtCallerType<TResource>(routedResource(req))
+  const fold = iamRouteIdFold(routed.id)
+  const action = await extractors.getAction(req)
+  const environment = await extractors.getEnvironment(req)
+  const scope = await extractors.getScope?.(req)
+  refuseScopeInEnvironment(environment)
+  if (routed.type === IAM_UNKNOWN_RESOURCE) return engine.can(userId, action, routed, environment, scope)
+  const { load } = extractors
+  const type = routed.type
+  const attributes = await load(req, { action, resource: type, resourceId: routed.id, scope })
+  const resource = { attributes, id: routed.id, type }
+  if (fold === 'none') return engine.can(userId, action, resource, environment, scope)
+  const attributesOf = (id: string) => load(req, { action, resource: type, resourceId: id, scope })
+  return iamCanRouteId(engine, userId, action, resource, environment, scope, attributesOf, fold)
+}
+
+/**
  * Builds global Express middleware that runs `engine.can(...)` on every request: 401 without a user, 403 on deny.
  *
- * SECURITY: a rule reading `resource.attributes.*` sees only what `getResource` puts there, and it is synchronous:
- * attributes an earlier middleware already attached work, loading the row here does not.
+ * SECURITY: a rule reading `resource.attributes.*` sees only what `getResourceAttributes` loads, or what a
+ * `getResource` of the app's own puts there. Without either a condition that needs a value is false, and a negated
+ * one is true.
  * SECURITY: Express routes in any case, so with the default `getResource` an id that holds an upper-case letter is
  * checked as sent and again in lower case, and both must allow. A rule on a literal id, such as the `export` of
  * `/users/export`, must be written in lower case: the middleware cannot see how the route spells it, so one on `Export`
@@ -782,6 +844,7 @@ export function iamAccessMiddleware<
     getResource = (req) => iamResourceAtCallerType<TResource>(routedResource(req)),
     getAction = (req) => iamAsActionLiteral<TAction>(iamActionForMethod(req.method)),
     getEnvironment = iamExtractEnvironment,
+    getResourceAttributes,
     getScope,
     onDenied = (_, res) => forbidden(res),
     onError = defaultOnError,
@@ -789,11 +852,17 @@ export function iamAccessMiddleware<
   // Only the resource this module reads from the path is checked in either case; one the app's `getResource` answers
   // is checked as it answers.
   const foldsCase = opts.getResource === undefined
+  if (getResourceAttributes !== undefined && !foldsCase) refuseAttributesBesideResource('express')
+  const loading =
+    getResourceAttributes === undefined
+      ? undefined
+      : { getAction, getEnvironment, getScope, load: getResourceAttributes }
 
   return async (req, res, next) => {
     // INFO: `getUserId` runs inside the shared check because it may do I/O, and Express 4 answers nothing for a
     // rejected middleware promise, leaving the client to time out.
     const result = await iamRunAccessCheck(req, getUserId, (userId) => {
+      if (loading !== undefined) return canWithLoadedRow(engine, userId, req, loading)
       // SECURITY: an extractor typed as synchronous may still be async, in plain JavaScript or through a cast. The
       // engine took its promise for the action, resource, environment or scope, and a rejection went unhandled, which
       // stops the process. Such an answer is awaited inside the check's try; a synchronous one is not, so the usual
@@ -1217,6 +1286,7 @@ const ACCESS_OPTIONS: IamKnownOptions<IamExpress.IOptions> = {
   getAction: true,
   getEnvironment: true,
   getResource: true,
+  getResourceAttributes: true,
   getScope: true,
   getUserId: true,
   onDenied: true,

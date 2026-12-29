@@ -1,10 +1,10 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../adapters/memory'
 import { IamEngine } from '../../core/engine'
 import type { AccessControl, IamPrimitives } from '../../core/types'
 import { iamGuard as expressGuard, iamAccessMiddleware as expressMiddleware } from '../express'
 import { createIamSubjectCan } from '../generic'
-import { iamGuard as honoGuard } from '../hono'
+import { iamGuard as honoGuard, iamAccessMiddleware as honoMiddleware } from '../hono'
 import { IamAuthorize, iamNestAccessGuard } from '../nest'
 import { checkIamAccess, createIamNextMiddleware, withIamAccess } from '../next'
 
@@ -195,5 +195,92 @@ describe('a guard and the row it has not loaded', () => {
     const engine = await makeEngine()
     expect(await engine.can('u1', 'read', { attributes: ARCHIVED, id: '42', type: 'post' })).toBe(false)
     expect(await engine.can('u1', 'read', { attributes: {}, id: '42', type: 'post' })).toBe(true)
+  })
+})
+
+// SECURITY: the middleware pages said a getResource cannot load the row, and showed one of the app's own adding what
+// the request already carried. `getResourceAttributes` loads the row by the type and id the middleware read from the
+// path, async allowed, so a deny on what the row holds applies.
+describe('an access middleware loading the row with getResourceAttributes', () => {
+  function honoCtx(path: string) {
+    return {
+      get: (key: string) => (key === 'userId' ? 'u1' : undefined),
+      json: (body: unknown, status: number) => Response.json(body, { status }),
+      req: { header: () => undefined, method: 'GET', path, routePath: '/*', url: `https://x.test${path}` },
+    }
+  }
+  const surfaces = [
+    {
+      name: 'express',
+      run: async (path: string, load: (req: unknown, ctx: { resourceId: string | undefined }) => unknown) => {
+        const mw = expressMiddleware(await makeEngine(), {
+          getResourceAttributes: load as never,
+          getUserId: () => 'u1',
+        })
+        const answer = expressRes()
+        const next = vi.fn()
+        await mw({ method: 'GET', path } as never, Object.assign(answer.res, { headersSent: false }) as never, next)
+        return next.mock.calls.length > 0 ? 'passed' : `refused ${answer.status}`
+      },
+    },
+    {
+      name: 'hono',
+      run: async (path: string, load: (req: unknown, ctx: { resourceId: string | undefined }) => unknown) => {
+        const mw = honoMiddleware(await makeEngine(), { getResourceAttributes: load as never })
+        const next = vi.fn(async () => {})
+        const answer = await mw(honoCtx(path) as never, next)
+        return next.mock.calls.length > 0 ? 'passed' : `refused ${answer?.status}`
+      },
+    },
+  ]
+
+  it.each(surfaces)('$name refuses the archived post the loader finds', async ({ run }) => {
+    const load = vi.fn(async (_req: unknown, ctx: { resourceId: string | undefined }) =>
+      ctx.resourceId === '7' ? ARCHIVED : {},
+    )
+    expect(await run('/post/7', load)).toBe('refused 403')
+    expect(load.mock.calls[0]?.[1]).toMatchObject({ action: 'read', resource: 'post', resourceId: '7' })
+  })
+
+  it.each(surfaces)('control: $name lets another post through', async ({ run }) => {
+    expect(await run('/post/8', async () => ({}))).toBe('passed')
+  })
+
+  it.each(surfaces)('$name refuses the request when the loader fails', async ({ run }) => {
+    expect(
+      await run('/post/7', async () => {
+        throw new Error('store down')
+      }),
+    ).toBe('refused 500')
+  })
+
+  it('express refuses getResourceAttributes beside a getResource of the app at setup', async () => {
+    const engine = await makeEngine()
+    expect(() =>
+      expressMiddleware(engine, {
+        getResource: () => ({ attributes: {}, id: undefined, type: 'post' }),
+        getResourceAttributes: () => ({}),
+      }),
+    ).toThrow(
+      expect.objectContaining({
+        code: 'IAM_SERVER_OPTION_INVALID',
+        meta: expect.objectContaining({ reason: 'ignored-beside-getResource' }),
+      }),
+    )
+  })
+
+  it('hono refuses getResourceAttributes beside a getResource of the app at setup', async () => {
+    const engine = await makeEngine()
+    expect(() =>
+      honoMiddleware(engine, {
+        getResource: () => ({ attributes: {}, id: undefined, type: 'post' }),
+        getResourceAttributes: () => ({}),
+      }),
+    ).toThrow(
+      expect.objectContaining({
+        code: 'IAM_SERVER_OPTION_INVALID',
+        meta: expect.objectContaining({ reason: 'ignored-beside-getResource' }),
+      }),
+    )
   })
 })

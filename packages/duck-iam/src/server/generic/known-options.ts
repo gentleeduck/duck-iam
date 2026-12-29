@@ -104,3 +104,22 @@ export function iamAssertBooleanOption(
     reason: 'not-a-boolean',
   })
 }
+
+/**
+ * Refuses an access middleware's `getResourceAttributes` beside a `getResource` of the app's own.
+ * SECURITY: the loader is handed the resource the default `getResource` reads from the path. Beside one of the app's
+ * own it would load a row the check does not name, or none, without a word.
+ *
+ * @throws `IAM_SERVER_OPTION_INVALID` with `reason: 'ignored-beside-getResource'`.
+ */
+export function refuseAttributesBesideResource(framework: 'express' | 'hono'): never {
+  return throwIamError('IAM_SERVER_OPTION_INVALID', {
+    detail:
+      'getResourceAttributes loads the row of the resource the default getResource reads from the path, so it does ' +
+      'nothing beside your own: put the attributes in what your getResource answers, or leave getResource out',
+    fn: 'iamAccessMiddleware',
+    framework,
+    option: 'getResourceAttributes',
+    reason: 'ignored-beside-getResource',
+  })
+}

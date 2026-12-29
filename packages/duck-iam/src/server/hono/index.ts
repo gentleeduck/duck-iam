@@ -37,7 +37,12 @@ import {
 } from '../generic'
 import { iamSettledAdminActorOptions } from '../generic/admin-actor'
 import { iamAdminClientErrorOf } from '../generic/admin-client-error'
-import { type IamKnownOptions, iamAssertBooleanOption, iamAssertKnownOptions } from '../generic/known-options'
+import {
+  type IamKnownOptions,
+  iamAssertBooleanOption,
+  iamAssertKnownOptions,
+  refuseAttributesBesideResource,
+} from '../generic/known-options'
 
 /** Minimal Hono context shape. */
 export interface HonoContext {
@@ -87,8 +92,22 @@ export namespace IamHono {
   > {
     /** Extracts the current user ID from the context. */
     getUserId?: (c: HonoContext) => string | null
-    /** Derives the target resource from the context. */
+    /**
+     * Derives the target resource from the context, in place of the one read from the path. To add the row's
+     * attributes, pass `getResourceAttributes` instead, which keeps the path the middleware read.
+     */
     getResource?: (c: HonoContext) => IamRequest.IResource<TResource>
+    /**
+     * The row's own attributes, for a rule reading `resource.attributes.*`: loaded by the type and the id the default
+     * `getResource` read from the path. It may be async. Not called for a path the middleware refuses. Not with a
+     * `getResource` of the app's own, which answers the attributes itself: the two are refused together at setup.
+     * SECURITY: take owner, status and org from the row, never from the body, the query or a header, which the client
+     * writes. A loader that throws or rejects refuses the request through `onError`.
+     */
+    getResourceAttributes?: (
+      c: HonoContext,
+      ctx: IamResourceAttributesContext<TAction, TResource, TScope>,
+    ) => Readonly<IamPrimitives.Attributes> | Promise<Readonly<IamPrimitives.Attributes>>
     /** Derives the action being performed from the context. */
     getAction?: (c: HonoContext) => TAction
     /** Extracts environment context (IP, user-agent, etc.) from the context. */
@@ -684,6 +703,36 @@ function anotherRouteMayHandle(
 }
 
 /**
+ * The middleware's check with `getResourceAttributes`: the resource {@link routedResource} read, with the attributes
+ * `load` answers for it. A type the engine refuses is not loaded.
+ */
+async function canWithLoadedRow<
+  TAction extends string,
+  TResource extends string,
+  TRole extends string,
+  TScope extends string,
+>(
+  engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
+  userId: string,
+  c: HonoContext,
+  extractors: {
+    readonly getAction: (c: HonoContext) => TAction
+    readonly getEnvironment: (c: HonoContext) => IamRequest.IEnvironment
+    readonly getScope: ((c: HonoContext) => TScope | undefined) | undefined
+    readonly load: NonNullable<IamHono.IOptions<TScope, TAction, TResource>['getResourceAttributes']>
+  },
+): Promise<boolean> {
+  const routed = iamResourceAtCallerType<TResource>(routedResource(c))
+  const action = await extractors.getAction(c)
+  const environment = await extractors.getEnvironment(c)
+  const scope = await extractors.getScope?.(c)
+  refuseScopeInEnvironment(environment)
+  if (routed.type === IAM_UNKNOWN_RESOURCE) return engine.can(userId, action, routed, environment, scope)
+  const attributes = await extractors.load(c, { action, resource: routed.type, resourceId: routed.id, scope })
+  return engine.can(userId, action, { attributes, id: routed.id, type: routed.type }, environment, scope)
+}
+
+/**
  * Builds Hono middleware that runs `engine.can(...)` on every request: 401 without a user, 403 on deny.
  * The default `getResource` reads the path below the middleware's mount point: under `app.use('/api/*', ...)`,
  * `app.route('/api', ...)` or `basePath('/api')`, `/api/posts/42` is the type `posts` with the id `42`. On a route of
@@ -698,8 +747,9 @@ function anotherRouteMayHandle(
  * whatever follows on a Hono that records the base path of each route. The Hono integration page lists each shape
  * Hono registers alike, under "Shapes Hono registers alike".
  *
- * SECURITY: a rule reading `resource.attributes.*` sees only what `getResource` puts there, and it is synchronous:
- * attributes an earlier middleware already attached work, loading the row here does not.
+ * SECURITY: a rule reading `resource.attributes.*` sees only what `getResourceAttributes` loads, or what a
+ * `getResource` of the app's own puts there. Without either a condition that needs a value is false, and a negated
+ * one is true.
  *
  * @template TAction - Constrains valid action strings.
  * @template TResource - Constrains valid resource strings.
@@ -733,16 +783,23 @@ export function iamAccessMiddleware<
     getAction = (c) => iamAsActionLiteral<TAction>(iamActionForMethod(c.req.method)),
     trustCloudflareHeaders = false,
     getEnvironment = (c: HonoContext) => defaultEnv(c, trustCloudflareHeaders),
+    getResourceAttributes,
     getScope,
     onDenied = forbidden,
     onError = internalError,
   } = opts
+  if (getResourceAttributes !== undefined && opts.getResource !== undefined) refuseAttributesBesideResource('hono')
+  const loading =
+    getResourceAttributes === undefined
+      ? undefined
+      : { getAction, getEnvironment, getScope, load: getResourceAttributes }
   const answers = gateAnswers(onDenied, onError)
 
   return async (c, next) => {
     // INFO: `getUserId` runs inside the shared check, like every other extractor, so a throwing `getUserId`
     // reaches `onError`.
     const result = await iamRunAccessCheck(c, getUserId, (userId) => {
+      if (loading !== undefined) return canWithLoadedRow(engine, userId, c, loading)
       // SECURITY: an extractor typed as synchronous may still be async, in plain JavaScript or through a cast. The
       // engine took its promise for the action, resource, environment or scope, and a rejection went unhandled, which
       // stops the process. Such an answer is awaited inside the check's try; a synchronous one is not, so the usual
@@ -1135,6 +1192,7 @@ const ACCESS_OPTIONS: IamKnownOptions<IamHono.IOptions> = {
   getAction: true,
   getEnvironment: true,
   getResource: true,
+  getResourceAttributes: true,
   getScope: true,
   getUserId: true,
   onDenied: true,

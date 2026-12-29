@@ -46,12 +46,12 @@ const SETUPS: readonly ISetup[] = [
     value: fn,
   },
   {
-    // The key the sister gate reads: this one takes the attributes from getResource.
+    // A key the sister gate reads: this one reads the id with the rest of the resource, from getResource.
     build: (o) => expressAccess(engine, o),
     fn: 'iamAccessMiddleware',
     framework: 'express',
     meant: 'getResource',
-    misspelt: 'getResourceAttributes',
+    misspelt: 'getResourceId',
     value: fn,
   },
   {

@@ -236,3 +236,57 @@ describe('iamAccessMiddleware applies a deny on a literal id in whatever case th
     expect(await runExport('/users/EXPORT', { getResource })).toEqual({ called: true, ids: ['Export'], status: 0 })
   })
 })
+
+// SECURITY: the pages showed a `getResource` of the app's own for adding attributes, which drops both checks above: an
+// upper-case type is read as it was sent, and an upper-case id only as sent. `getResourceAttributes` loads them for the
+// resource the default read from the path, and keeps both checks.
+describe('iamAccessMiddleware keeps its case checks with getResourceAttributes', () => {
+  it.each([['/ADMIN/1'], ['/Admin/1']])('denies %s', async (path) => {
+    const engine = await denyAdminEngine()
+    const loader = vi.fn(() => ({}))
+    const mw = iamAccessMiddleware(engine, { getResourceAttributes: loader, getUserId: () => 'u1' })
+    const res = makeRes()
+    const next = vi.fn()
+    await mw({ method: 'GET', path } as never, res as never, next)
+    expect({ called: next.mock.calls.length > 0, status: res.statusCode }).toEqual({ called: false, status: 403 })
+    // The type the engine refuses is not loaded.
+    expect(loader).not.toHaveBeenCalled()
+  })
+
+  it.each([['/users/EXPORT'], ['/users/Export']])('denies %s, checking the id in lower case too', async (path) => {
+    const loader = vi.fn((_req: unknown, ctx: { resourceId: string | undefined }) => ({ row: ctx.resourceId ?? '' }))
+    expect(await runExport(path, { getResourceAttributes: loader })).toMatchObject({
+      called: false,
+      ids: [path.slice('/users/'.length), 'export'],
+      status: 403,
+    })
+    // Each id is checked with its own row.
+    expect(loader.mock.calls.map((c) => c[1].resourceId)).toEqual([path.slice('/users/'.length), 'export'])
+  })
+
+  it('refuses an id a file system folds further before it loads anything', async () => {
+    const loader = vi.fn(() => {
+      throw new Error('no such row')
+    })
+    const onError = vi.fn((_err: Error, _req: unknown, res: MockRes) => {
+      res.status(500).json({})
+    })
+    const { called, status } = await runExport('/users/\u017fecret', {
+      getResourceAttributes: loader,
+      onError: onError as never,
+    })
+    expect({ called, status }).toEqual({ called: false, status: 500 })
+    expect(loader).not.toHaveBeenCalled()
+    expect((onError.mock.calls[0]?.[0] as { code?: string }).code).toBe('IAM_VALIDATION_FAILED')
+  })
+
+  it('control: a lower-case id is loaded and checked once', async () => {
+    const loader = vi.fn(() => ({}))
+    expect(await runExport('/users/42', { getResourceAttributes: loader })).toEqual({
+      called: true,
+      ids: ['42'],
+      status: 0,
+    })
+    expect(loader).toHaveBeenCalledOnce()
+  })
+})
