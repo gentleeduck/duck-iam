@@ -467,10 +467,10 @@ onMessageDropped?: (reason: string, channel: string, suppressed: number) => void
 Three properties of the hook are deliberate:
 
 - **`reason` is one of the module's own fixed strings, never anything from the message.** A drop reason reaches a log or an alert and must not be attacker-composed. The one exception is `publish failed (<message>)`, which interpolates the client's own error text - so if you label a counter with `reason`, normalise that row to a constant first or the label is unbounded.
-- **It fires on the same coalescing schedule as the warning it replaces** - at most once per 60 s per invalidator and kind. Inbound traffic is attacker-driven, and a hook invoked per message would be an amplifier pointed at your own alerting. `suppressed` carries the count coalesced since the last report, so wire it as `counter.inc(1 + suppressed)` to see the true rate.
+- **It fires on the same coalescing schedule as the warning it replaces** - per invalidator, kind and reason, the first drop of a reason at once, and the drops of that reason in the next 60 s in one call when the window closes. Inbound traffic is attacker-driven, and a hook invoked per message would be an amplifier pointed at your own alerting. Each call stands for one drop plus the `suppressed` it held back, so `counter.inc(1 + suppressed)` counts every drop.
 - **A throwing hook is swallowed.** A pub/sub callback that throws takes the client's listener down with it.
 
-The hook replaces the console warning rather than doubling it. Read the reason, not the count:
+The hook replaces the console warning rather than doubling it. Since each reason has a window of its own, junk on the channel cannot hide the reason a real revoke was dropped. Read the reason, not the count:
 
 | Reason class | Action |
 | --- | --- |
@@ -526,13 +526,13 @@ The guards in the diagram carry specific reasoning:
 
 ### Warn coalescing
 
-Drop warns are rate-limited per invalidator to one of each kind every 60 seconds. The first drop warns immediately and opens the window; further drops inside it are counted silently; the next drop after the window closes warns again and reports how many were suppressed:
+Drop warns are rate-limited per invalidator to one of each reason every 60 seconds. The first drop of a reason warns immediately and opens its window; further drops of that reason inside it are counted silently; when the window closes, one warning reports how many there were. A timer reports it, one that does not keep the process up for it, and where no timer runs the next drop of that reason reports it:
 
 ```
-[@gentleduck/iam:invalidator:redis] dropping unverifiable message on channel "duck-iam:invalidate" (signature mismatch). 412 prior drops coalesced.
+[@gentleduck/iam:invalidator:redis] dropping unverifiable message on channel "duck-iam:invalidate" (signature mismatch). 412 further drops for this reason were coalesced in the last 60000ms.
 ```
 
-The window replaced a one-shot latch that an attacker could burn on a benign first drop and then flood behind. Each invalidator keeps one window per **kind**, so inbound drops and publish failures never share one. A single window for both meant one junk message a minute claimed it and coalesced away the publish-failure warning for a broker outage happening at the same time: the report an operator needs most, suppressed by traffic anyone with PUBLISH rights can generate.
+The window replaced a one-shot latch that an attacker could burn on a benign first drop and then flood behind. Each invalidator keeps one window per **kind** and **reason**, so inbound drops and publish failures never share one, and neither do two reasons. A single window for both kinds meant one junk message a minute claimed it and coalesced away the publish-failure warning for a broker outage happening at the same time: the report an operator needs most, suppressed by traffic anyone with PUBLISH rights can generate. Up to 6.0.0 the reasons of one kind still shared a window, so junk on the channel counted a dropped revoke under its own reason, and a half-done secret rotation or a clock out of step went unnamed. The count a window held was lost, too, when no drop came after it. Past 32 reasons of one kind the rest share one window, since `publish failed (<message>)` quotes the client's error.
 
 Two invalidators on one channel in one process, such as one per engine, each report their own drops on that schedule. Up to 6.0.0 the windows lived at module scope, keyed by channel, so the first of the two to drop a message used up the window and the other's `onMessageDropped` heard nothing for 60 seconds.
 
@@ -594,7 +594,7 @@ Returns an invalidator bound to the resolved channel. For an engine whose roles 
 | `secret` | `string \| null` | `null` | Shared HMAC-SHA256 secret. When set, publishes `v:2` channel-bound signed envelopes and drops anything that does not verify. Required in production. An empty string is refused at construction with `IAM_REDIS_INVALIDATOR_SECRET_EMPTY`, so a variable that is set but empty does not pass for a secret |
 | `onPublishError` | `(err: Error, channel: string) => void` | rate-limited `console.warn` | Called when `client.publish` throws **or rejects**. Receives the effective channel |
 | `onSubscribeError` | `(err: Error, channel: string) => void` | `console.warn` on every failed attempt | Called when `client.subscribe` throws or rejects. Page on this |
-| `onMessageDropped` | `(reason: string, channel: string, suppressed: number) => void` | rate-limited `console.warn` | An inbound message was refused. Coalesced to one call per 60 s per invalidator and kind |
+| `onMessageDropped` | `(reason: string, channel: string, suppressed: number) => void` | rate-limited `console.warn` | An inbound message was refused. Coalesced per invalidator, kind and reason: the first drop at once, the rest of 60 s in one call. `1 + suppressed` counts every drop |
 | `acceptLegacyUnboundEnvelopes` | `boolean` | `false` | Accept pre-v2, channel-unbound envelopes during a rolling upgrade. It lets this node hear nodes on 5.0 to 5.9, not them hear it. Turn it off after |
 
 ### `IamRedisInvalidator.IPubSubLike`
