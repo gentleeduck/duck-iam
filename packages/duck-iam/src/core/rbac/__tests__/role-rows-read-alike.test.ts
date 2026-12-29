@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
 import { IamEngine } from '../../engine/engine'
 import { type IamError, metaOf } from '../../errors'
+import { MAX_REQUEST_TEXT_LENGTH } from '../../evaluate/evaluate.libs'
 import type { AccessControl } from '../../types'
 
 const post = { attributes: {}, type: 'post' }
@@ -69,11 +70,13 @@ describe.each(PERMISSIONS)('%s', (_name, permission) => {
       expect(await verdicts({ id: 'r', scope: ORG }, permission, scopeMode, `x${ORG}.team`)).toEqual(everywhere(false))
     })
 
-    // A pattern stops at 128 characters, and the text it reads at 2048. The table compares the scope at any length.
+    // A pattern stops at 128 characters. The table compares the scope at any length a request may hold.
     it('a scope that starts with `$` covers what is below it at any length, only when hierarchical', async () => {
       const below = everywhere(scopeMode === 'hierarchical')
-      expect(await verdicts({ id: 'r', scope: '$org' }, permission, scopeMode, `$org.${'x'.repeat(2100)}`)).toEqual(
-        below,
+      const longest = `$org.${'x'.repeat(MAX_REQUEST_TEXT_LENGTH - 5)}`
+      expect(await verdicts({ id: 'r', scope: '$org' }, permission, scopeMode, longest)).toEqual(below)
+      await expect(verdicts({ id: 'r', scope: '$org' }, permission, scopeMode, `${longest}x`)).rejects.toThrow(
+        'IAM_VALIDATION_FAILED',
       )
       const long = `$${'o'.repeat(87)}`
       expect(await verdicts({ id: 'r', scope: long }, permission, scopeMode, `${long}.team`)).toEqual(below)
