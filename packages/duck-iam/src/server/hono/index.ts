@@ -734,7 +734,7 @@ async function canWithLoadedRow<
   refuseScopeInEnvironment(environment)
   if (routed.type === IAM_UNKNOWN_RESOURCE) return engine.can(userId, action, routed, environment, scope)
   const attributes = await extractors.load(c, { action, resource: routed.type, resourceId: routed.id, scope })
-  iamNoticeNestedAttributes(attributes, 'hono iamAccessMiddleware')
+  iamNoticeNestedAttributes(attributes, 'hono', 'iamAccessMiddleware')
   return engine.can(userId, action, { attributes, id: routed.id, type: routed.type }, environment, scope)
 }
 
@@ -825,7 +825,7 @@ export function iamAccessMiddleware<
           return canOnceSettled(engine, userId, action, resource, environment, scope, ownResource)
         }
         refuseScopeInEnvironment(environment)
-        if (ownResource) iamNoticeResourceKeys(resource, 'hono iamAccessMiddleware')
+        if (ownResource) iamNoticeResourceKeys(resource, 'hono', 'iamAccessMiddleware')
         return engine.can(userId, action, resource, environment, scope)
       } catch (err) {
         ignoreRejection(action)
@@ -1176,7 +1176,7 @@ export function iamGuard<
       const attributes = getResourceAttributes
         ? await getResourceAttributes(c, { action, resource: resourceType, resourceId, scope })
         : {}
-      iamNoticeNestedAttributes(attributes, 'hono iamGuard')
+      iamNoticeNestedAttributes(attributes, 'hono', 'iamGuard')
       let environment = getEnvironment(c)
       if (isThenable(environment)) environment = await environment
       refuseScopeInEnvironment(environment)

@@ -121,12 +121,15 @@ export async function iamCanRouteId<
   return engine.can(userId, action, { type: resource.type, id, attributes }, environment, scope)
 }
 
+/** The integrations whose guards and middleware say the notices below. */
+type Framework = 'express' | 'hono' | 'nest' | 'next'
+
 /** The sites, as `'express iamGuard'`, that said each notice already, so each says it at most once a process. */
 const nestedNoticed = new Set<string>()
 const besideNoticed = new Set<string>()
 
 /**
- * Says once for `site` that a `getResourceAttributes` answered the attributes nested under `attributes`, as
+ * Says once for each integration's setup `fn` that a `getResourceAttributes` answered the attributes nested under `attributes`, as
  * `{ attributes: { locked: true } }`: what the engine read as the attribute `attributes`, so a rule on `locked` saw
  * none.
  * SECURITY: a middleware's `getResource` answers a resource that holds the attributes, a guard's
@@ -134,37 +137,39 @@ const besideNoticed = new Set<string>()
  * such as a locked post, never fires. TypeScript refuses that only in an object literal written at the return.
  * PERF: an answer with no own `attributes` key costs one lookup, and nothing is allocated. No getter is run.
  */
-export function iamNoticeNestedAttributes(answer: unknown, site: string): void {
+export function iamNoticeNestedAttributes(answer: unknown, framework: Framework, fn: string): void {
   if (typeof answer !== 'object' || answer === null) return
   const nested = Object.getOwnPropertyDescriptor(answer, 'attributes')
   if (nested === undefined || !('value' in nested)) return
   const inner: unknown = nested.value
   if (typeof inner !== 'object' || inner === null || Array.isArray(inner)) return
   for (const key in answer) if (key !== 'attributes') return
+  const site = `${framework} ${fn}`
   if (nestedNoticed.has(site)) return
   nestedNoticed.add(site)
   console.warn(
-    `[@gentleduck/iam] ${site}: getResourceAttributes answered the attributes under \`attributes\`, as ` +
+    `[@gentleduck/iam:${framework}] ${fn}: getResourceAttributes answered the attributes under \`attributes\`, as ` +
       '{ attributes: { locked: true } }, so a rule reading resource.attributes.locked sees none and a deny on it ' +
       'never fires. Answer the attributes themselves, as { locked: true }.',
   )
 }
 
 /**
- * Says once for `site` that a middleware's `getResource` answered a resource with a key beside `type`, `id` and
+ * Says once for each integration's setup `fn` that a middleware's `getResource` answered a resource with a key beside `type`, `id` and
  * `attributes`, the only keys the engine reads, as `{ type, id, locked: true }`.
  * SECURITY: such a key is read as no attribute, so a deny on it, such as a locked post, never fires.
  * PERF: a few keys walked for each answer of a `getResource` of the app's own, and nothing is allocated; never called
  * for the middleware's own resource.
  */
-export function iamNoticeResourceKeys(resource: unknown, site: string): void {
+export function iamNoticeResourceKeys(resource: unknown, framework: Framework, fn: string): void {
   if (typeof resource !== 'object' || resource === null) return
   for (const key in resource) {
     if (key === 'type' || key === 'id' || key === 'attributes') continue
+    const site = `${framework} ${fn}`
     if (besideNoticed.has(site)) return
     besideNoticed.add(site)
     console.warn(
-      `[@gentleduck/iam] ${site}: getResource answered a resource with the key ${JSON.stringify(key)} beside type, ` +
+      `[@gentleduck/iam:${framework}] ${fn}: getResource answered a resource with the key ${JSON.stringify(key)} beside type, ` +
         'id and attributes, the only keys the engine reads, so a rule reading resource.attributes sees none of it ' +
         'and a deny on it never fires. Put it under attributes, as { type, id, attributes: { locked: true } }.',
     )

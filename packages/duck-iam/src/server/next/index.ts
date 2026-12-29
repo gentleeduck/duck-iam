@@ -333,7 +333,7 @@ export function withIamAccess<
       const attributes = getResourceAttributes
         ? await getResourceAttributes(req, { action, resource: resourceType, resourceId, scope })
         : {}
-      iamNoticeNestedAttributes(attributes, 'next withIamAccess')
+      iamNoticeNestedAttributes(attributes, 'next', 'withIamAccess')
       let environment = getEnvironment(req)
       if (isThenable(environment)) environment = await environment
       refuseScopeInEnvironment(environment)
@@ -750,7 +750,7 @@ export function createIamNextMiddleware<
         let resourceId = getResourceId?.(req, ruleCtx)
         if (isThenable(resourceId)) resourceId = await resourceId
         const attributes = getResourceAttributes ? await getResourceAttributes(req, { ...ruleCtx, resourceId }) : {}
-        iamNoticeNestedAttributes(attributes, 'next createIamNextMiddleware')
+        iamNoticeNestedAttributes(attributes, 'next', 'createIamNextMiddleware')
         let environment = getEnvironment(req)
         if (isThenable(environment)) environment = await environment
         refuseScopeInEnvironment(environment)

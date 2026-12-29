@@ -734,7 +734,7 @@ export function iamNestAccessGuard<
       const attributes = getResourceAttributes
         ? await getResourceAttributes(request, { action, resource, resourceId, scope })
         : {}
-      iamNoticeNestedAttributes(attributes, 'nest iamNestAccessGuard')
+      iamNoticeNestedAttributes(attributes, 'nest', 'iamNestAccessGuard')
       let environment = getEnvironment(request)
       if (isThenable(environment)) environment = await environment
       refuseScopeInEnvironment(environment)

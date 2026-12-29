@@ -116,7 +116,7 @@ export function canOnceSettled<
 ): Promise<boolean> {
   return Promise.all([action, resource, environment, scope]).then(([a, r, e, s]) => {
     refuseScopeInEnvironment(e)
-    if (ownResource) iamNoticeResourceKeys(r, 'hono iamAccessMiddleware')
+    if (ownResource) iamNoticeResourceKeys(r, 'hono', 'iamAccessMiddleware')
     return engine.can(userId, a, r, e, s)
   })
 }

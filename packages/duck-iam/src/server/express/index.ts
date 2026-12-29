@@ -685,7 +685,7 @@ function canFolding<TAction extends string, TResource extends string, TRole exte
   foldsCase: boolean,
 ): Promise<boolean> {
   refuseScopeInEnvironment(environment)
-  if (!foldsCase) iamNoticeResourceKeys(resource, 'express iamAccessMiddleware')
+  if (!foldsCase) iamNoticeResourceKeys(resource, 'express', 'iamAccessMiddleware')
   if (foldsCase) {
     const id = resource.id
     const fold = typeof id === 'string' ? iamCaseFoldOf(id) : 'none'
@@ -806,7 +806,7 @@ async function canWithLoadedRow<
   const { load } = extractors
   const type = routed.type
   const attributes = await load(req, { action, resource: type, resourceId: routed.id, scope })
-  iamNoticeNestedAttributes(attributes, 'express iamAccessMiddleware')
+  iamNoticeNestedAttributes(attributes, 'express', 'iamAccessMiddleware')
   const resource = { attributes, id: routed.id, type }
   if (fold === 'none') return engine.can(userId, action, resource, environment, scope)
   const attributesOf = (id: string) => load(req, { action, resource: type, resourceId: id, scope })
@@ -1006,7 +1006,7 @@ export function iamGuard<
       const attributes = getResourceAttributes
         ? await getResourceAttributes(req, { action, resource: resourceType, resourceId, scope })
         : {}
-      iamNoticeNestedAttributes(attributes, 'express iamGuard')
+      iamNoticeNestedAttributes(attributes, 'express', 'iamGuard')
       let environment = getEnvironment(req)
       if (isThenable(environment)) environment = await environment
       refuseScopeInEnvironment(environment)
