@@ -48,49 +48,88 @@ import { Redis } from 'ioredis'
 /** How many handlers listen to each channel on a subscriber connection, whichever wrapper added them. */
 const channelsOf = new WeakMap<Redis, Map<string, number>>()
 
-/** An `IPubSubLike` over two ioredis connections. Any number of invalidators may share `sub`. */
-function ioredisPubSub(pub: Redis, sub: Redis): IamRedisInvalidator.IPubSubLike {
+/**
+ * An `IPubSubLike` over two ioredis connections. Any number of invalidators may share `sub`. Make `sub` with
+ * `autoResubscribe: false`: this wrapper subscribes again itself after a reconnect, so a refusal shows in
+ * `isSubscribed` and is tried again every 5 seconds. `onBack` runs once that SUBSCRIBE is answered.
+ */
+function ioredisPubSub(pub: Redis, sub: Redis, onBack?: () => void): IamRedisInvalidator.IPubSubLike {
   const counts = channelsOf.get(sub) ?? new Map<string, number>()
   channelsOf.set(sub, counts)
-  const listeners = new Map<(message: string) => void, (chan: string, message: string) => void>()
+  type Listener = (chan: string, message: string) => void
+  const handlers = new Map<(message: string) => void, { ch: string; listener: Listener }>()
+  const live = new Set<string>() // the channels Redis took on this connection since it last connected
+  let retry: ReturnType<typeof setTimeout> | undefined
+
+  const resubscribe = async () => {
+    retry = undefined
+    let refused = false
+    for (const ch of new Set([...handlers.values()].map((held) => held.ch))) {
+      try {
+        await sub.subscribe(ch)
+        live.add(ch)
+      } catch {
+        refused = true // NOAUTH or an ACL refusal: isSubscribed answers false until a retry gets through
+      }
+    }
+    if (refused) retry ??= setTimeout(resubscribe, 5_000).unref()
+    else onBack?.()
+  }
+  const lost = () => live.clear()
+  const back = () => void resubscribe()
+
+  /** Undoes what `subscribe` attached for `handler`; answers how many handlers on `sub` still count its channel. */
+  const detach = (handler: (message: string) => void): number | undefined => {
+    const held = handlers.get(handler)
+    if (held === undefined) return undefined
+    handlers.delete(handler)
+    sub.off('message', held.listener)
+    if (handlers.size === 0) {
+      sub.off('ready', back).off('close', lost)
+      clearTimeout(retry)
+      retry = undefined
+      live.clear()
+    }
+    const left = (counts.get(held.ch) ?? 1) - 1
+    if (left > 0) counts.set(held.ch, left)
+    else counts.delete(held.ch)
+    return left
+  }
+
   return {
     publish: (ch, msg) => pub.publish(ch, msg),
     subscribe: async (ch, handler) => {
-      const listener = (chan: string, message: string) => {
+      const listener: Listener = (chan, message) => {
         if (chan === ch) handler(message)
       }
+      if (handlers.size === 0) sub.on('ready', back).on('close', lost)
+      // Counted before SUBSCRIBE goes out, so another wrapper's release meanwhile sends no UNSUBSCRIBE under it.
+      handlers.set(handler, { ch, listener })
+      counts.set(ch, (counts.get(ch) ?? 0) + 1)
       sub.on('message', listener)
       try {
         await sub.subscribe(ch)
       } catch (err) {
-        sub.off('message', listener) // a refused attempt leaves nothing behind
+        detach(handler) // a refused attempt leaves nothing behind
         throw err
       }
-      listeners.set(handler, listener)
-      counts.set(ch, (counts.get(ch) ?? 0) + 1)
+      if (handlers.has(handler)) live.add(ch)
     },
     unsubscribe: async (ch, handler) => {
-      const listener = handler === undefined ? undefined : listeners.get(handler)
-      if (handler === undefined || listener === undefined) return
-      listeners.delete(handler)
-      sub.off('message', listener)
-      const left = (counts.get(ch) ?? 1) - 1
-      if (left > 0) {
-        counts.set(ch, left) // another invalidator on this connection still listens
-        return
-      }
-      counts.delete(ch)
-      await sub.unsubscribe(ch)
+      // UNSUBSCRIBE only once nothing on the connection listens to `ch` or is subscribing to it.
+      if (handler !== undefined && detach(handler) === 0) await sub.unsubscribe(ch)
     },
-    isSubscribed: (ch) => sub.status === 'ready' && (counts.get(ch) ?? 0) > 0,
+    isSubscribed: (ch) => sub.status === 'ready' && live.has(ch),
   }
 }
 
 const pub = new Redis()
-const sub = new Redis() // subscriber must be a separate connection
+// The subscriber must be a separate connection. The wrapper subscribes again after a reconnect, so ioredis must not.
+const sub = new Redis({ autoResubscribe: false })
 
 const invalidator = createIamRedisInvalidator({
-  client: ioredisPubSub(pub, sub),
+  // Once the connection is back, drop what this node cached while it heard nothing.
+  client: ioredisPubSub(pub, sub, () => engine.cache.invalidate({ broadcast: false })),
   secret: process.env.IAM_INVALIDATE_SECRET, // required in production
   onSubscribeError: (err, channel) => alerts.page('iam-invalidation-deaf', { channel, err }),
 })
@@ -102,9 +141,11 @@ process.on('SIGTERM', () => engine.dispose())
 
 `await sub.subscribe(ch)` is load-bearing. The invalidator awaits whatever `subscribe` returns and only latches `subscribed` once it resolves, so awaiting is what makes a NOAUTH or a bad ACL reach `onSubscribeError` instead of vanishing into an unobserved promise.
 
-The counts and the listener map are load-bearing too. Redis keeps one set of channels per connection, so a plain `sub.unsubscribe(ch)` when one engine is disposed drops the channel for every invalidator on that connection: up to 6.0.1 the page's wrapper did that, and the others went deaf while they still reported themselves subscribed. It also kept the listener of every attempt, so after a retried subscribe each envelope was handled twice and the copy reported as a replay. The invalidator now passes `unsubscribe` the handler it gave `subscribe`, and ignores a handler of an earlier attempt. `isSubscribed` lets `engine.healthCheck()` report `subscribed: false` while ioredis reconnects.
+The counts and the listener map are load-bearing too. Redis keeps one set of channels per connection, so a plain `sub.unsubscribe(ch)` when one engine is disposed drops the channel for every invalidator on that connection: up to 6.0.1 the page's wrapper did that, and the others went deaf while they still reported themselves subscribed. It also kept the listener of every attempt, so after a retried subscribe each envelope was handled twice and the copy reported as a replay. The invalidator now passes `unsubscribe` the handler it gave `subscribe`, and ignores a handler of an earlier attempt. The wrapper counts a handler from when it sends `SUBSCRIBE`, not from the answer, and undoes the count if Redis refuses. Redis applies the commands of one connection in the order they are sent, and the wrapper used to count only once the answer came, so an engine disposed meanwhile could send `UNSUBSCRIBE` after another engine's `SUBSCRIBE`, and that engine heard nothing while it said it was subscribed. `isSubscribed` lets `engine.healthCheck()` report `subscribed: false` while ioredis reconnects.
 
-Several engines in one process should share one invalidator, which counts its own engines. When they need their own, give each the same `ioredisPubSub` over the shared `sub`.
+The wrapper also subscribes again itself after a reconnect, so make `sub` with `autoResubscribe: false`. ioredis's own resubscribe drops a refusal without a word, such as a NOAUTH, or an ACL that changed while the connection was down. On Bun the refusal is lost, and on Node it is an unhandled rejection, which ends the process by default. Either way ioredis takes the channel off its own list, so restoring the ACL does not bring it back, and the node heard no revoke until it restarted while `healthCheck()` looked fine. The wrapper marks the channel as not subscribed instead, so `isSubscribed` and `healthCheck()` show it, and tries again every 5 seconds until Redis takes it. `onBack` runs once the `SUBSCRIBE` is answered, and the sample clears the engine's caches there, since Redis keeps no message for a subscriber that is away.
+
+Several engines in one process should share one invalidator, which counts its own engines. When they need their own, give each the same `ioredisPubSub` over the shared `sub`. Engines on different channels, such as one per tenant, hear nothing of each other's writes: see [Per-tenant channels](#per-tenant-channels).
 
 For node-redis v4+ the adapter is thinner, because its `subscribe` already takes a per-channel listener:
 
@@ -314,13 +355,13 @@ The invalidator does not implement reconnection. Reconnection belongs to the Red
     Subscribed --> Idle: last handler detached, client.unsubscribe issued
     Idle --> [*]: engine.dispose`} />
 
-`client.subscribe(channel, handler)` is issued on the first `subscribe()` call. Once it has succeeded an internal latch keeps it from being issued again, so registering more handlers reuses the same subscription. The teardown function returned by `subscribe()` removes one handler; only when the last handler detaches does the invalidator clear the latch and call `client.unsubscribe?.(channel, handler)`, with the handler it gave `client.subscribe`. A subscribe that resolves after that teardown is released the same way. `engine.dispose()` invokes that teardown, which is why disposing an engine actually releases the Redis subscription instead of leaking it.
+`client.subscribe(channel, handler)` is issued on the first `subscribe()` call. Once it has succeeded an internal latch keeps it from being issued again, so registering more handlers reuses the same subscription. The teardown function returned by `subscribe()` removes one handler; only when the last handler detaches does the invalidator clear the latch and call `client.unsubscribe?.(channel, handler)`, with the handler it gave `client.subscribe`. A subscribe that resolves after that teardown is released the same way, and the invalidator sends the next `SUBSCRIBE` only once that release is answered, so Redis cannot apply the release after it. A `SUBSCRIBE` whose engine left while it waited is never sent. `engine.dispose()` invokes that teardown, which is why disposing an engine actually releases the Redis subscription instead of leaking it.
 
 What this means operationally:
 
 - **The invalidator never re-issues a SUBSCRIBE that succeeded.** Once `subscribe()` resolves the latch stays set. A `CLIENT KILL`, a failover, or a Redis restart leaves the node permanently deaf unless the client library resubscribes on reconnect.
-- **ioredis** re-subscribes automatically after a reconnect, so the handler keeps receiving messages with no involvement from the invalidator.
-- **node-redis v4+** likewise restores subscriptions on reconnect. A hand-rolled client may not.
+- **ioredis** re-subscribes automatically after a reconnect, but drops a refusal without a word, and then never tries that channel again. The wrapper above turns that off with `autoResubscribe: false` and subscribes again itself, so a refusal shows in `isSubscribed` and is retried every 5 seconds.
+- **node-redis v4+** likewise restores subscriptions on reconnect. Check what yours does with a refused one. A hand-rolled client may not restore them at all.
 - **A *rejected* first subscribe is different from a killed connection.** It is reported through `onSubscribeError` and retried by the next `publish()` (at most once every 5 seconds) or `subscribe()`, because the latch is only set after the promise resolves. The engine calls `subscribe()` once, so a node that never writes never retries.
 - **Messages published during the disconnect window are lost.** Redis buffers nothing for a disconnected subscriber. Those nodes are stale until TTL expiry, per the previous section.
 
@@ -329,7 +370,9 @@ What this means operationally:
 subscribe has succeeded, and while the client's `isSubscribed` answers `false`.
 `ok` stays `true`, so alert on that field. Without `isSubscribed` it cannot see a
 connection that was killed later and never restored: that replica looks
-healthy while serving pre-revocation decisions for up to one `cacheTTL`.
+healthy while serving pre-revocation decisions for up to one `cacheTTL`. Nor
+can it see a resubscribe the client dropped, unless `isSubscribed` reads
+whether Redis took it, as the ioredis wrapper above does.
 Monitor `PUBSUB NUMSUB <channel>` for it either way, and alert when it sits below the
 replica count for longer than one `cacheTTL`. Page on `onSubscribeError` as
 well - a failed publish drops one event, a failed subscribe drops every one
@@ -348,7 +391,7 @@ subscribed in one request and reported itself subscribed while deaf in every
 later one.
 </Callout>
 
-If a minute of staleness after a Redis blip is too much for your risk profile, close the gap explicitly by clearing the local caches when the client reports it is back:
+If a minute of staleness after a Redis blip is too much for your risk profile, close the gap explicitly by clearing the local caches when the client reports it is back. The ioredis wrapper above does it through `onBack`, once its `SUBSCRIBE` is answered. With another client, clear them on its `ready`:
 
 ```ts
 sub.on('ready', () => {
@@ -612,12 +655,12 @@ Works with NATS, Kafka, RabbitMQ, MQTT, or an in-process `EventEmitter`. Add `st
 ## Gotchas
 
 - **A subscribed Redis connection cannot publish.** Passing the same client for both directions works until the first `subscribe`, then every `publish` errors - and with `onPublishError` unwired, that surfaces only as a coalesced warn.
-- **`engine.dispose()` is what releases the subscription.** In a serverless or test setup that constructs engines per invocation, skipping `dispose` leaks a handler per engine on a shared client. With a shared `sub`, `dispose` releases only that engine's handler when the wrapper removes the handler it is given and counts the channel's listeners, as the samples above do. A wrapper that sends `UNSUBSCRIBE` whatever else listens deafens every other invalidator on the connection.
+- **`engine.dispose()` is what releases the subscription.** In a serverless or test setup that constructs engines per invocation, skipping `dispose` leaks a handler per engine on a shared client. With a shared `sub`, `dispose` releases only that engine's handler when the wrapper removes the handler it is given and counts the channel's handlers from when it sends `SUBSCRIBE`, as the samples above do. A wrapper that sends `UNSUBSCRIBE` whatever else listens deafens every other invalidator on the connection.
 - **Do not raise `cacheTTL` because you have an invalidator.** The TTL is the floor that bounds a dropped message; the invalidator is only the fast path.
 - **`{ kind: 'roles' }` with no `roleId` is a much bigger hammer than one with a `roleId`.** It clears the whole subject cache on every node. `admin.import()` emits exactly this, so a bulk import is a fleet-wide subject-cache flush - schedule accordingly.
 - **The unsigned-mode warn fires once per channel**, latched at module scope on the full channel name. It is a configuration statement, not an event stream: grep for it at startup, do not alert on its rate, and do not read its absence after the first line as evidence that anything was fixed.
 - **Publishing is fire-and-forget even in the happy path.** A `publish` that Redis accepts but never delivers - because the subscriber was mid-reconnect - is indistinguishable from success on the publishing node.
-- **`healthCheck()` is not invalidation liveness.** Its `ok` stays `true` on a node that never subscribed, and only the `invalidator: { subscribed: false }` field shows it. A connection that dropped later shows there only through the client's `isSubscribed`. `PUBSUB NUMSUB <channel>` is the check.
+- **`healthCheck()` is not invalidation liveness.** Its `ok` stays `true` on a node that never subscribed, and only the `invalidator: { subscribed: false }` field shows it. A connection that dropped later shows there only through the client's `isSubscribed`, and a resubscribe Redis refused only through one that reads whether Redis took the channel, as the ioredis wrapper above does. `PUBSUB NUMSUB <channel>` is the check.
 
 ## See also
 

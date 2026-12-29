@@ -1,4 +1,6 @@
 import { EventEmitter } from 'node:events'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
 import { IamEngine } from '../../../core/engine/engine'
@@ -28,6 +30,17 @@ class FakeSubConnection extends EventEmitter {
   async unsubscribe(channel: string): Promise<void> {
     this.channels.delete(channel)
   }
+  /** The connection drops: Redis forgets its channels, and ioredis says `close` and then reconnects. */
+  lose(): void {
+    this.channels.clear()
+    this.status = 'reconnecting'
+    this.emit('close')
+  }
+  /** The connection is back, with no channel, as ioredis made with `autoResubscribe: false` leaves it. */
+  reconnect(): void {
+    this.status = 'ready'
+    this.emit('ready')
+  }
   /** What Redis sends a subscriber of `channel`. */
   deliver(channel: string, message: string): void {
     if (this.channels.has(channel)) this.emit('message', channel, message)
@@ -46,43 +59,78 @@ function makePub(subs: FakeSubConnection[]) {
 
 // The wrapper the invalidator page shows for ioredis, kept as it is written there.
 const channelsOf = new WeakMap<FakeSubConnection, Map<string, number>>()
+
 function ioredisPubSub(
   pub: { publish(channel: string, message: string): Promise<number> },
   sub: FakeSubConnection,
+  onBack?: () => void,
 ): IamRedisInvalidator.IPubSubLike {
   const counts = channelsOf.get(sub) ?? new Map<string, number>()
   channelsOf.set(sub, counts)
-  const listeners = new Map<(message: string) => void, (chan: string, message: string) => void>()
+  type Listener = (chan: string, message: string) => void
+  const handlers = new Map<(message: string) => void, { ch: string; listener: Listener }>()
+  const live = new Set<string>() // the channels Redis took on this connection since it last connected
+  let retry: ReturnType<typeof setTimeout> | undefined
+
+  const resubscribe = async () => {
+    retry = undefined
+    let refused = false
+    for (const ch of new Set([...handlers.values()].map((held) => held.ch))) {
+      try {
+        await sub.subscribe(ch)
+        live.add(ch)
+      } catch {
+        refused = true // NOAUTH or an ACL refusal: isSubscribed answers false until a retry gets through
+      }
+    }
+    if (refused) retry ??= setTimeout(resubscribe, 5_000).unref()
+    else onBack?.()
+  }
+  const lost = () => live.clear()
+  const back = () => void resubscribe()
+
+  /** Undoes what `subscribe` attached for `handler`; answers how many handlers on `sub` still count its channel. */
+  const detach = (handler: (message: string) => void): number | undefined => {
+    const held = handlers.get(handler)
+    if (held === undefined) return undefined
+    handlers.delete(handler)
+    sub.off('message', held.listener)
+    if (handlers.size === 0) {
+      sub.off('ready', back).off('close', lost)
+      clearTimeout(retry)
+      retry = undefined
+      live.clear()
+    }
+    const left = (counts.get(held.ch) ?? 1) - 1
+    if (left > 0) counts.set(held.ch, left)
+    else counts.delete(held.ch)
+    return left
+  }
+
   return {
     publish: (ch, msg) => pub.publish(ch, msg),
     subscribe: async (ch, handler) => {
-      const listener = (chan: string, message: string) => {
+      const listener: Listener = (chan, message) => {
         if (chan === ch) handler(message)
       }
+      if (handlers.size === 0) sub.on('ready', back).on('close', lost)
+      // Counted before SUBSCRIBE goes out, so another wrapper's release meanwhile sends no UNSUBSCRIBE under it.
+      handlers.set(handler, { ch, listener })
+      counts.set(ch, (counts.get(ch) ?? 0) + 1)
       sub.on('message', listener)
       try {
         await sub.subscribe(ch)
       } catch (err) {
-        sub.off('message', listener)
+        detach(handler) // a refused attempt leaves nothing behind
         throw err
       }
-      listeners.set(handler, listener)
-      counts.set(ch, (counts.get(ch) ?? 0) + 1)
+      if (handlers.has(handler)) live.add(ch)
     },
     unsubscribe: async (ch, handler) => {
-      const listener = handler === undefined ? undefined : listeners.get(handler)
-      if (handler === undefined || listener === undefined) return
-      listeners.delete(handler)
-      sub.off('message', listener)
-      const left = (counts.get(ch) ?? 1) - 1
-      if (left > 0) {
-        counts.set(ch, left)
-        return
-      }
-      counts.delete(ch)
-      await sub.unsubscribe(ch)
+      // UNSUBSCRIBE only once nothing on the connection listens to `ch` or is subscribing to it.
+      if (handler !== undefined && detach(handler) === 0) await sub.unsubscribe(ch)
     },
-    isSubscribed: (ch) => sub.status === 'ready' && (counts.get(ch) ?? 0) > 0,
+    isSubscribed: (ch) => sub.status === 'ready' && live.has(ch),
   }
 }
 
@@ -96,6 +144,23 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 5))
 function engineOn(client: IamRedisInvalidator.IPubSubLike, adapter = new IamMemoryAdapter()) {
   return new IamEngine({ adapter, cacheTTL: 300, invalidator: createIamRedisInvalidator({ client, secret: 'k' }) })
 }
+
+describe("the invalidator page's ioredis wrapper", () => {
+  /** From the wrapper's first statement to `isSubscribed`, the part that holds the logic. */
+  const logicOf = (text: string) => {
+    const start = text.indexOf('  const counts = channelsOf.get(sub)')
+    return text.slice(start, text.indexOf('    isSubscribed: (ch) => sub.status', start))
+  }
+
+  it('is the one this file runs, line for line', () => {
+    const repo = join(import.meta.dirname, '../../../../../..')
+    const page = readFileSync(join(repo, 'docs/duck-iam-docs/content/docs/integrations/invalidators/redis.mdx'), 'utf8')
+    const copy = readFileSync(join(import.meta.dirname, 'redis-invalidator-shared-connection.test.ts'), 'utf8')
+    expect(logicOf(page).length).toBeGreaterThan(500)
+    expect(logicOf(copy)).toBe(logicOf(page))
+    expect(page).toContain('new Redis({ autoResubscribe: false })')
+  })
+})
 
 describe('invalidators that share one subscriber connection', () => {
   let warn: ReturnType<typeof vi.spyOn>
@@ -150,6 +215,8 @@ describe('invalidators that share one subscriber connection', () => {
     expect(await lasting.can('alice', 'read', POST)).toBe(false)
     expect((await lasting.healthCheck()).invalidator).toBeUndefined()
     expect(subB.listenerCount('message')).toBe(1)
+    expect(subB.listenerCount('ready')).toBe(1)
+    expect(subB.listenerCount('close')).toBe(1)
     expect(subB.channels.has('duck-iam:invalidate')).toBe(true)
   })
 
@@ -294,9 +361,91 @@ describe('an invalidator whose subscription is gone', () => {
   })
 })
 
+// ioredis subscribes again after a reconnect on its own, and drops a refusal without a word: an ACL changed meanwhile
+// left the node deaf until restart while the page's wrapper still said it was subscribed. The page's wrapper now turns
+// that off and subscribes again itself.
+describe("the page's ioredis wrapper after a reconnect", () => {
+  let warn: ReturnType<typeof vi.spyOn>
+  beforeEach(() => {
+    warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  })
+  afterEach(() => {
+    warn.mockRestore()
+    vi.useRealTimers()
+  })
+
+  it('reports a refused SUBSCRIBE as unsubscribed, and hears again once a retry gets through', async () => {
+    const sub = new FakeSubConnection()
+    const peerSub = new FakeSubConnection()
+    const pub = makePub([sub, peerSub])
+    const store = new IamMemoryAdapter({ assignments: { u1: ['viewer'] }, roles: [VIEWER] })
+    const engine = engineOn(ioredisPubSub(pub, sub), store)
+    await vi.advanceTimersByTimeAsync(10)
+    expect((await engine.healthCheck()).invalidator).toBeUndefined()
+
+    sub.lose()
+    sub.refuse = 1
+    sub.reconnect()
+    await vi.advanceTimersByTimeAsync(10)
+    expect((await engine.healthCheck()).invalidator).toEqual({ subscribed: false })
+    expect(sub.channels.has('duck-iam:invalidate')).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect((await engine.healthCheck()).invalidator).toBeUndefined()
+    expect(await engine.can('u1', 'read', POST)).toBe(true)
+    await store.revokeRole('u1', 'viewer')
+    engineOn(ioredisPubSub(pub, peerSub), store).cache.invalidateSubject('u1')
+    await vi.advanceTimersByTimeAsync(10)
+    expect(await engine.can('u1', 'read', POST)).toBe(false)
+  })
+
+  it('runs onBack once the SUBSCRIBE after a reconnect is answered, so what was missed meanwhile is dropped', async () => {
+    const sub = new FakeSubConnection()
+    const peerSub = new FakeSubConnection()
+    const pub = makePub([sub, peerSub])
+    const store = new IamMemoryAdapter({ assignments: { u1: ['viewer'] }, roles: [VIEWER] })
+    const engine: IamEngine = engineOn(
+      ioredisPubSub(pub, sub, () => engine.cache.invalidate({ broadcast: false })),
+      store,
+    )
+    await vi.advanceTimersByTimeAsync(10)
+    expect(await engine.can('u1', 'read', POST)).toBe(true)
+
+    sub.lose()
+    await store.revokeRole('u1', 'viewer')
+    engineOn(ioredisPubSub(pub, peerSub), store).cache.invalidateSubject('u1')
+    await vi.advanceTimersByTimeAsync(10)
+    sub.reconnect()
+    await vi.advanceTimersByTimeAsync(10)
+
+    expect(sub.channels.has('duck-iam:invalidate')).toBe(true)
+    expect(await engine.can('u1', 'read', POST)).toBe(false)
+  })
+
+  it('CONTROL: without onBack the revoke published while the connection was down is missed', async () => {
+    const sub = new FakeSubConnection()
+    const peerSub = new FakeSubConnection()
+    const pub = makePub([sub, peerSub])
+    const store = new IamMemoryAdapter({ assignments: { u1: ['viewer'] }, roles: [VIEWER] })
+    const engine = engineOn(ioredisPubSub(pub, sub), store)
+    await vi.advanceTimersByTimeAsync(10)
+    expect(await engine.can('u1', 'read', POST)).toBe(true)
+
+    sub.lose()
+    await store.revokeRole('u1', 'viewer')
+    engineOn(ioredisPubSub(pub, peerSub), store).cache.invalidateSubject('u1')
+    await vi.advanceTimersByTimeAsync(10)
+    sub.reconnect()
+    await vi.advanceTimersByTimeAsync(10)
+
+    expect(await engine.can('u1', 'read', POST)).toBe(true)
+  })
+})
+
 /**
  * A connection on a slow link: Redis applies each command in the order it was sent, but the answer comes only when the
- * test lets it. The invalidator page's wrapper counts a subscription once the answer is in.
+ * test lets it. The invalidator page's wrapper counts a subscription from when its SUBSCRIBE is sent.
  */
 class SlowSubConnection extends FakeSubConnection {
   private readonly answers: Array<() => void> = []
@@ -316,51 +465,6 @@ class SlowSubConnection extends FakeSubConnection {
       if (answer === undefined) return
       answer()
     }
-  }
-}
-
-/** The page's wrapper with the count and the listener taken before the subscribe is sent, and undone if refused. */
-function countedFirstPubSub(
-  pub: { publish(channel: string, message: string): Promise<number> },
-  sub: FakeSubConnection,
-): IamRedisInvalidator.IPubSubLike {
-  const counts = channelsOf.get(sub) ?? new Map<string, number>()
-  channelsOf.set(sub, counts)
-  const listeners = new Map<(message: string) => void, (chan: string, message: string) => void>()
-  return {
-    publish: (ch, msg) => pub.publish(ch, msg),
-    subscribe: async (ch, handler) => {
-      const listener = (chan: string, message: string) => {
-        if (chan === ch) handler(message)
-      }
-      sub.on('message', listener)
-      listeners.set(handler, listener)
-      counts.set(ch, (counts.get(ch) ?? 0) + 1)
-      try {
-        await sub.subscribe(ch)
-      } catch (err) {
-        sub.off('message', listener)
-        listeners.delete(handler)
-        const left = (counts.get(ch) ?? 1) - 1
-        if (left > 0) counts.set(ch, left)
-        else counts.delete(ch)
-        throw err
-      }
-    },
-    unsubscribe: async (ch, handler) => {
-      const listener = handler === undefined ? undefined : listeners.get(handler)
-      if (handler === undefined || listener === undefined) return
-      listeners.delete(handler)
-      sub.off('message', listener)
-      const left = (counts.get(ch) ?? 1) - 1
-      if (left > 0) {
-        counts.set(ch, left)
-        return
-      }
-      counts.delete(ch)
-      await sub.unsubscribe(ch)
-    },
-    isSubscribed: (ch) => sub.status === 'ready' && (counts.get(ch) ?? 0) > 0,
   }
 }
 
@@ -402,16 +506,16 @@ describe('an engine let go of while its subscribe is still on the wire', () => {
     const sub = new SlowSubConnection()
     const pub = makePub([sub])
     const store = new IamMemoryAdapter({ assignments: { u1: ['viewer'] }, roles: [VIEWER] })
-    const old = engineOn(countedFirstPubSub(pub, sub), store)
+    const old = engineOn(ioredisPubSub(pub, sub), store)
     await sub.answerAll()
-    const next = engineOn(countedFirstPubSub(pub, sub), store)
+    const next = engineOn(ioredisPubSub(pub, sub), store)
     old.dispose()
     await sub.answerAll()
 
     expect(sub.channels.has('duck-iam:invalidate')).toBe(true)
     expect(await next.can('u1', 'read', POST)).toBe(true)
     await store.revokeRole('u1', 'viewer')
-    const writer = engineOn(countedFirstPubSub(pub, new FakeSubConnection()), store)
+    const writer = engineOn(ioredisPubSub(pub, new FakeSubConnection()), store)
     writer.cache.invalidateSubject('u1')
     await settle()
     expect(await next.can('u1', 'read', POST)).toBe(false)
