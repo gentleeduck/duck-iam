@@ -252,6 +252,8 @@ iamScopeCovers('org-1', 'org-1.team-2', 'hierarchical')  // true
 iamScopeCovers('org-1', 'org-1.team-2', 'flat')          // false
 ```
 
+Both read a scope as a role or a permission declares it. A grant is held otherwise, so do not use them to tell where a grant reaches: the engine holds a grant stored at `'*'` at the scope `'*'` alone, and one at `''` nowhere, while `iamScopeCovers('*', 'org-1', 'flat')` is `true`. A mode other than `'flat'` or `'hierarchical'` throws `IAM_ENGINE_INVALID_CONFIG`, as the engine's config does. Up to 6.0.0 a misspelt `'Hierarchical'` was read as flat.
+
 ## Combining global and scoped grants
 
 ```ts
