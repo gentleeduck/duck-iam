@@ -342,11 +342,14 @@ Within a single statement, what is and is not atomic:
 | `deletePolicy` | one `DELETE`; on MySQL a `SELECT` of the id first | the `DELETE` is; the MySQL read only looks for another spelling |
 | `deleteRole` | on MySQL a `SELECT` of the id first; then a `DELETE` of its grants, the `DELETE` of the role, its grants again, a `SELECT` of all roles, and per role that inherited it an `UPDATE` of `inherits` where it still holds what was read, then a `SELECT` of that row | **no** |
 | `getSubjectAttributes` | one `SELECT … LIMIT 1`; on MySQL without `LIMIT 1` | n/a |
-| `setSubjectAttributes` | read, merge in JavaScript, upsert | **no**: read-modify-write |
+| `setSubjectAttributes` on Postgres, with a `jsonb` column and `json: 'native'` | a `SELECT` that checks the stored bag, then one `INSERT … ON CONFLICT DO UPDATE` that merges in SQL | the merge is: a write that lands between the two is kept |
+| `setSubjectAttributes` elsewhere | read, merge in JavaScript, upsert | **no**: read-modify-write |
 | `updateAssignmentScope` | `SELECT` source, `SELECT` target unless both scopes are the same, then a `DELETE` of the source, or a `DELETE` of each ended row at the target and an `UPDATE` | yes on Postgres and MySQL, which run it in one transaction with `FOR UPDATE` reads; **no** on SQLite and on a driver that opens no transaction |
 
-<Callout tone="warning" title="`setSubjectAttributes` can lose a concurrent write">
-  The merge happens in the adapter, not the database: the current bag is read, spread with the patch, and written back whole. Two concurrent merges to the same subject can leave only one of them. Wrap the call in `db.transaction` with row-level locking, or write the patch yourself with `jsonb ||` (Postgres) / `JSON_MERGE_PATCH` (MySQL), if that matters for your workload.
+<Callout tone="warning" title="`setSubjectAttributes` can lose a concurrent write on MySQL and SQLite">
+  On Postgres, with a `jsonb` bag column and `json: 'native'`, the adapter merges in the upsert itself, so two concurrent writes to one subject both land, a subject's first bag included. A bag stored as a jsonb string, as bun-sql stored one up to 6.0.0, merges as the object it holds. Everywhere else, and on Postgres with `json: 'string'`, the merge happens in the adapter: the current bag is read, spread with the patch, and written back whole, so two concurrent merges to one subject can leave only one of them. Where that matters, write through `engine.withTransaction` inside a `db.transaction` at `isolationLevel: 'serializable'`, and run the transaction again when the database fails it on the conflict, as [Subject attributes](/duck-iam/advanced/engine/admin#subject-attributes) does for Prisma. A row lock is not enough: a subject's first bag has no row to lock yet. Do not merge with MySQL's `JSON_MERGE_PATCH`, which drops a key whose new value is `null`, so a key you blank is gone.
+
+  A write of your own in SQL goes around the engine. Call `engine.admin.invalidateSubjects([subjectId])` after it, which reaches every engine through the invalidator, or every engine that already checked that subject, the writing one included, keeps the old bag for up to `cacheTTL`. On a subject column that folds ids, such as `citext`, call `engine.cache.invalidateRoles()` instead, as [above](#mysql-compares-ids-byte-for-byte) says.
 </Callout>
 
 ### Upserts and the MySQL branch
