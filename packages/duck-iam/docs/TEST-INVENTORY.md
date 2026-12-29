@@ -42,9 +42,9 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 |---|---|---|
 | `adapters/__tests__/adapter-contract-parity.test.ts` | 65 | assignRole options are refused, not discarded |
 | `adapters/__tests__/attributes-caller-isolation.test.ts` | 20 | the file adapter’s copy survives a reopen |
-| `adapters/__tests__/e2e-adapter-drizzle-pg.e2e.test.ts` | 142 | E2E harness reachability (drizzle/pg) |
-| `adapters/__tests__/e2e-adapter-prisma-pg.e2e.test.ts` | 110 | E2E harness reachability (prisma/pg) |
-| `adapters/__tests__/e2e-adapter-redis.e2e.test.ts` | 272 | E2E harness reachability (redis) |
+| `adapters/__tests__/e2e-adapter-drizzle-pg.e2e.test.ts` | 160 | E2E harness reachability (drizzle/pg) |
+| `adapters/__tests__/e2e-adapter-prisma-pg.e2e.test.ts` | 128 | E2E harness reachability (prisma/pg) |
+| `adapters/__tests__/e2e-adapter-redis.e2e.test.ts` | 311 | E2E harness reachability (redis) |
 | `adapters/__tests__/optional-method-matrix.test.ts` | 8 | the optional-method support matrix is what the adapters actually implement |
 | `adapters/__tests__/policy-save-order.test.ts` | 32 | the file adapter lists policies in the order they were saved |
 | `adapters/__tests__/role-id-reuse-resurrection.test.ts` | 12 |  |
@@ -53,9 +53,9 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `adapters/drizzle/__tests__/drizzle-actor-provenance.test.ts` | 11 | assignRole records who made the grant |
 | `adapters/drizzle/__tests__/drizzle-assignment-expiry-attributes.test.ts` | 104 | IamDrizzleAdapter assignment expiry |
 | `adapters/drizzle/__tests__/drizzle-native-attr-shape.test.ts` | 18 | IamDrizzleAdapter native JSONB shape validation |
-| `adapters/drizzle/__tests__/drizzle-sqlite-real-engine.test.ts` | 312 | drizzle sqlite dialect, against a real SQLite engine |
+| `adapters/drizzle/__tests__/drizzle-sqlite-real-engine.test.ts` | 348 | drizzle sqlite dialect, against a real SQLite engine |
 | `adapters/drizzle/__tests__/drizzle-update-assignment-scope.test.ts` | 25 | IamDrizzleAdapter.updateAssignmentScope |
-| `adapters/drizzle/__tests__/drizzle.test.ts` | 324 | IamDrizzleAdapter |
+| `adapters/drizzle/__tests__/drizzle.test.ts` | 376 | IamDrizzleAdapter |
 | `adapters/drizzle/__tests__/ops-wiring-types.test.ts` | 3 | drizzle-orm operators satisfy the adapter ops bundle as-is |
 | `adapters/drizzle/__tests__/schema-parity.test.ts` | 52 | the dialect-only allow-list stays honest |
 | `adapters/drizzle/__tests__/with-client.test.ts` | 11 | IamAdapter.withClient |
@@ -69,8 +69,8 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `adapters/file/__tests__/file-malformed-payload.test.ts` | 32 | IamFileAdapter malformed assignments/attributes |
 | `adapters/file/__tests__/file-other-writers.test.ts` | 27 | a file store another process writes |
 | `adapters/file/__tests__/file-rootdir-warn.test.ts` | 5 | the missing-rootDir warning, against a module whose latch has not fired |
-| `adapters/file/__tests__/file.test.ts` | 132 | IamFileAdapter |
-| `adapters/http/__tests__/http-compliance.test.ts` | 100 |  |
+| `adapters/file/__tests__/file.test.ts` | 153 | IamFileAdapter |
+| `adapters/http/__tests__/http-compliance.test.ts` | 129 |  |
 | `adapters/http/__tests__/http-config-numbers.test.ts` | 15 | a numeric option that would disable what it configures is refused |
 | `adapters/http/__tests__/http-empty-body.test.ts` | 9 | a bodiless success is not a parse error |
 | `adapters/http/__tests__/http-error-body-cap.test.ts` | 6 | IamHttpAdapter error body cap |
@@ -84,7 +84,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `adapters/http/__tests__/http.test.ts` | 110 | IamHttpAdapter |
 | `adapters/memory/__tests__/memory-input-shape.test.ts` | 17 | IamMemoryAdapter direct-call input shape |
 | `adapters/memory/__tests__/memory-seed-parity.test.ts` | 35 | the memory adapter seed agrees with the equivalent write |
-| `adapters/memory/__tests__/memory.test.ts` | 122 | IamMemoryAdapter |
+| `adapters/memory/__tests__/memory.test.ts` | 143 | IamMemoryAdapter |
 | `adapters/prisma/__tests__/prisma-actor-provenance.test.ts` | 3 | prisma definition writes record their author |
 | `adapters/prisma/__tests__/prisma-attribute-corruption.test.ts` | 19 | IamPrismaAdapter attribute corruption defense |
 | `adapters/prisma/__tests__/prisma-client-type.test.ts` | 3 | IamPrismaAdapter takes the client prisma generates |
@@ -93,15 +93,15 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `adapters/prisma/__tests__/prisma-unreadable-role.test.ts` | 6 | prisma names a role row it cannot read |
 | `adapters/prisma/__tests__/prisma-update-assignment-scope.test.ts` | 14 | IamPrismaAdapter.updateAssignmentScope |
 | `adapters/prisma/__tests__/prisma-with-client.test.ts` | 6 | IamPrismaAdapter.withClient rebinds writes onto the given client |
-| `adapters/prisma/__tests__/prisma.test.ts` | 385 | IamPrismaAdapter |
+| `adapters/prisma/__tests__/prisma.test.ts` | 447 | IamPrismaAdapter |
 | `adapters/redis/__tests__/a-scope-move-without-eval.test.ts` | 11 | a Redis scope move without eval |
 | `adapters/redis/__tests__/redis-attributes-merge.test.ts` | 16 | redis setSubjectAttributes distinguishes corruption from a failed read |
 | `adapters/redis/__tests__/redis-input-shape.test.ts` | 14 | IamRedisAdapter direct-call input shape |
 | `adapters/redis/__tests__/redis-io-failure.test.ts` | 8 | IamRedisAdapter connection failure |
 | `adapters/redis/__tests__/redis-legacy-migration-optin.test.ts` | 10 | redis legacy assignment migration is opt-in |
 | `adapters/redis/__tests__/redis-mutation-survivors.test.ts` | 18 | M-1: the legacy-encoding heuristic |
-| `adapters/redis/__tests__/redis.test.ts` | 265 | IamRedisAdapter |
-| **Subtotal** | **3504** | |
+| `adapters/redis/__tests__/redis.test.ts` | 286 | IamRedisAdapter |
+| **Subtotal** | **3821** | |
 
 ---
 
@@ -154,7 +154,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/conditions/__tests__/regex-detector-corners.test.ts` | 50 | the pattern screen reads every spelling of a quantifier |
 | `core/conditions/__tests__/regex-detector-false-positives.test.ts` | 20 | detectCatastrophicRegex accepts safe lookaround guards |
 | `core/conditions/__tests__/regex-safety-agreement.test.ts` | 43 | regex safety: one predicate, two call sites |
-| `core/conditions/__tests__/regex-steps.test.ts` | 159 | a pattern that can take too many steps is refused |
+| `core/conditions/__tests__/regex-steps.test.ts` | 160 | a pattern that can take too many steps is refused |
 | `core/conditions/__tests__/unrecognised-node.test.ts` | 50 | an unrecognised condition node does not read as "no conditions" |
 | `core/conditions/regex/__tests__/regex.chars.test.ts` | 11 | charReader |
 | `core/conditions/regex/__tests__/regex.parse.test.ts` | 32 | parseRegex |
@@ -268,7 +268,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/evaluate/__tests__/evaluate-priority-nonfinite.test.ts` | 22 | CONTROL: a finite priority still ranks |
 | `core/evaluate/__tests__/evaluate-priority-tie-shuffle.test.ts` | 3 | equal-priority tie-break under shuffled rule order |
 | `core/evaluate/__tests__/evaluate-priority-tie-source-order.test.ts` | 9 | priority ties resolve by source order on both evaluation paths |
-| `core/evaluate/__tests__/evaluate.libs.test.ts` | 33 | ruleTargetsMatch() |
+| `core/evaluate/__tests__/evaluate.libs.test.ts` | 34 | ruleTargetsMatch() |
 | `core/evaluate/__tests__/evaluate.test.ts` | 54 | evaluatePolicy() |
 | `core/evaluate/__tests__/fail-open-optin-parity.test.ts` | 22 | fail-open opt-in is required by every public evaluator entry point |
 | `core/evaluate/__tests__/failopen-signal.test.ts` | 70 | failOpen on an applicable policy whose rules all evaluated false |
@@ -332,13 +332,13 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/validate/__tests__/validate-role-permissions.test.ts` | 13 | validateRole: permission entry shape |
 | `core/validate/__tests__/validate-role-scope.test.ts` | 9 | validateRole: role-level scope |
 | `core/validate/__tests__/validate-roles-untrusted-input.test.ts` | 29 | validateRoles on input it does not trust |
-| `core/validate/__tests__/validate-rows.test.ts` | 38 | parsePolicyRow() |
+| `core/validate/__tests__/validate-rows.test.ts` | 42 | parsePolicyRow() |
 | `core/validate/__tests__/validate-rule-conditions.test.ts` | 7 | validateRuleShape - conditions |
 | `core/validate/__tests__/validate-unknown-keys.test.ts` | 33 | unknown fields |
 | `core/validate/__tests__/validate-unreachable-target.test.ts` | 18 | validatePolicy() - unreachable targets |
 | `core/validate/__tests__/validate-value-length.test.ts` | 8 | validatePolicy condition value length cap |
 | `core/validate/__tests__/validate.test.ts` | 91 | validateRoles() |
-| **Subtotal** | **6097** | |
+| **Subtotal** | **6103** | |
 
 ---
 
@@ -499,9 +499,9 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Area | Files | Tests |
 |---|---|---|
 | Core / compiled engine | 13 | 290 |
-| Adapters | 61 | 3504 |
+| Adapters | 61 | 3821 |
 | Clients | 12 | 186 |
-| Core | 209 | 6097 |
+| Core | 209 | 6103 |
 | Devtools | 16 | 337 |
 | Invalidators | 16 | 228 |
 | Observability | 3 | 24 |
@@ -509,4 +509,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 12 | 220 |
 | Package surface | 14 | 233 |
 | Other | 1 | 4 |
-| **Total** | **391** | **13525** |
+| **Total** | **391** | **13848** |
