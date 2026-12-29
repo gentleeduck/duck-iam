@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { IamMemoryAdapter } from '../../../adapters/memory'
 import { IamLRUCache } from '../../../shared/cache'
 import type { AccessControl, IamRequest } from '../../types'
+import { IamEngine } from '../engine'
 import { disposeInvalidator, preloadEngine, runHealthCheck } from '../engine.lifecycle'
 import type { IIamCachesForStats } from '../engine.stats'
 
@@ -114,5 +116,81 @@ describe('disposeInvalidator', () => {
       throw new Error('stdout closed')
     })
     expect(disposeInvalidator(broken)).toEqual({ unsub: null })
+  })
+})
+
+// Next 14.0 to 14.1.2 run middleware in a sandbox with no `performance`. The health probe read `performance.now()`
+// bare, so it threw there instead of answering.
+describe('runHealthCheck where the runtime has no performance clock', () => {
+  it('times the probe on the wall clock instead', async () => {
+    vi.resetModules()
+    vi.stubGlobal('performance', undefined)
+    try {
+      const lifecycle = await import('../engine.lifecycle')
+      const { IamLRUCache: Cache } = await import('../../../shared/cache')
+      const bare: IIamCachesForStats = {
+        mergedPolicyCache: new Cache<AccessControl.IPolicy[]>(100, 60_000),
+        policyCache: new Cache<AccessControl.IPolicy[]>(100, 60_000),
+        rbacPolicyCache: new Cache<AccessControl.IPolicy>(100, 60_000),
+        roleCache: new Cache<AccessControl.IRole[]>(100, 60_000),
+        subjectCache: new Cache<IamRequest.ISubject>(100, 60_000),
+      }
+      const h = await lifecycle.runHealthCheck(bare, async () => {})
+      expect(h).toMatchObject({ adapter: 'ok', ok: true })
+      expect(h.adapterLatencyMs).toBeGreaterThanOrEqual(0)
+    } finally {
+      vi.unstubAllGlobals()
+      vi.resetModules()
+    }
+  })
+})
+
+// An engine released with dispose() hears no peer's revoke and tells no peer of its own, yet answers checks, and its
+// health report looked the same as before. A server that went on taking requests after dispose(), which a SIGTERM
+// handler that only disposes allows, served answers no invalidation reached and looked healthy.
+describe('healthCheck of an engine released with dispose()', () => {
+  const adapter = () =>
+    new IamMemoryAdapter({ policies: [], roles: [{ id: 'viewer', name: 'Viewer', permissions: [] }] })
+  const invalidator = (status?: () => { subscribed: boolean }) => ({
+    publish: vi.fn(),
+    subscribe: vi.fn(() => () => {}),
+    ...(status !== undefined && { status }),
+  })
+
+  it.each([
+    ['one that reports it is subscribed', () => invalidator(() => ({ subscribed: true }))],
+    ['one with no status', () => invalidator()],
+  ])('says the invalidator is no longer subscribed, for %s', async (_label, make) => {
+    const engine = new IamEngine({ adapter: adapter(), invalidator: make() })
+    expect((await engine.healthCheck()).invalidator).toBeUndefined()
+    engine.dispose()
+    expect((await engine.healthCheck()).invalidator).toEqual({ subscribed: false })
+    engine.dispose()
+    expect((await engine.healthCheck()).invalidator).toEqual({ subscribed: false })
+  })
+
+  it('publishes nothing afterwards, as before', async () => {
+    const attached = invalidator(() => ({ subscribed: true }))
+    const engine = new IamEngine({ adapter: adapter(), invalidator: attached })
+    engine.dispose()
+    await engine.admin.assignRole('u1', 'viewer')
+    engine.cache.invalidate()
+    expect(attached.publish).not.toHaveBeenCalled()
+  })
+
+  it('reports what is attached once another invalidator is, or none when it is detached', async () => {
+    const engine = new IamEngine({ adapter: adapter(), invalidator: invalidator(() => ({ subscribed: true })) })
+    engine.dispose()
+    engine.setInvalidator(invalidator(() => ({ subscribed: true })))
+    expect((await engine.healthCheck()).invalidator).toBeUndefined()
+    engine.dispose()
+    engine.setInvalidator(null)
+    expect((await engine.healthCheck()).invalidator).toBeUndefined()
+  })
+
+  it('CONTROL: an engine that never had an invalidator reports none', async () => {
+    const engine = new IamEngine({ adapter: adapter() })
+    engine.dispose()
+    expect((await engine.healthCheck()).invalidator).toBeUndefined()
   })
 })

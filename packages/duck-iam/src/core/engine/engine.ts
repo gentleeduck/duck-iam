@@ -78,7 +78,7 @@ import {
   withRoles,
   withSubject,
 } from './engine.libs'
-import { disposeInvalidator, preloadEngine, runHealthCheck } from './engine.lifecycle'
+import { disposeInvalidator, preloadEngine, releasedInvalidator, runHealthCheck } from './engine.lifecycle'
 import {
   cachedRoles,
   closedSubject,
@@ -1096,12 +1096,16 @@ export class IamEngine<
   }
 
   /**
-   * Release the invalidator subscription and detach the invalidator. Call when discarding the engine.
+   * Release the invalidator subscription and detach the invalidator. Call when discarding the engine, once nothing
+   * sends it requests: it still answers checks, from caches no peer's revoke reaches any more.
    * Detaches both directions: an engine that still publishes but can no longer receive is the worse half.
+   * An engine that had an invalidator then reports `invalidator: { subscribed: false }` from `healthCheck()`, until
+   * `setInvalidator` attaches another or detaches it.
    */
   dispose(): void {
+    const had = this._invalidator !== undefined
     this._invalidatorUnsub = disposeInvalidator(this._invalidatorUnsub).unsub
-    this._invalidator = undefined
+    this._invalidator = had ? releasedInvalidator<TRole>() : undefined
   }
 
   private _deps: IIamLoaderDeps<TAction, TResource, TRole, TScope> | undefined

@@ -1,5 +1,6 @@
 // Boot, health and dispose helpers, testable without an engine.
 
+import { iamSteadyNow } from '../../shared/cache'
 import { throwIamError } from '../errors'
 import { toErrorMessage } from '../errors/normalize'
 import type { AccessControl } from '../types'
@@ -9,13 +10,14 @@ import type { IamEngineTypes } from './engine.types'
 
 /**
  * Probes the adapter and reports health with the cache hit rate. `adapterLatencyMs` is liveness, not performance.
- * NOTE: a failed probe returns `ok: false` instead of throwing, so a load balancer gets an answer it can act on.
+ * NOTE: a failed probe returns `ok: false` instead of throwing, so a load balancer gets an answer it can act on. Timed
+ * with {@link iamSteadyNow}, as a runtime with no `performance`, Next 14.0's middleware among them, has to be.
  */
 export async function runHealthCheck(
   caches: IIamCachesForStats,
   probe: () => Promise<void>,
 ): Promise<IamEngineTypes.IHealth> {
-  const t0 = performance.now()
+  const t0 = iamSteadyNow()
   let adapter: 'ok' | 'fail' = 'ok'
   let lastError: string | undefined
   try {
@@ -30,7 +32,7 @@ export async function runHealthCheck(
     ok: adapter === 'ok',
     adapter,
     cacheHitRate: rate,
-    adapterLatencyMs: Math.round(performance.now() - t0),
+    adapterLatencyMs: Math.round(iamSteadyNow() - t0),
     ...(lastError !== undefined && { lastError }),
   }
 }
@@ -146,6 +148,20 @@ function reportRowWarnings(rows: readonly IRowIssues[]): void {
         `warnings. ${shown.join(' | ')}${more > 0 ? ` | and ${more} more` : ''}`,
     )
   } catch {}
+}
+
+/**
+ * What a released engine keeps in place of its invalidator: it publishes nothing and receives nothing, and its `status`
+ * says so, so `healthCheck` reports `invalidator: { subscribed: false }`.
+ * NOTE: `dispose()` leaves checks running. A server that goes on taking requests after it answers from caches no peer's
+ * revoke reaches, and its health report looked the same as before.
+ */
+export function releasedInvalidator<TRole extends string>(): IamEngineTypes.IInvalidator<TRole> {
+  return {
+    publish: () => {},
+    status: () => ({ subscribed: false }),
+    subscribe: () => () => {},
+  }
 }
 
 /**
