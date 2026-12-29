@@ -255,3 +255,22 @@ describe('a hook promise whose constructor cannot be read', () => {
     }
   })
 })
+
+// The same for an adapter: the race took an answer whose `then` was not there yet as a value, and the `await` after it
+// adopted the `then` that appeared, which never settled, so the timeout could no longer reject.
+describe('an adapter answer is read once, so its then cannot appear after the timeout', () => {
+  it.each([50, 0])('adapterTimeoutMs %i', async (adapterTimeoutMs) => {
+    const a = adapter()
+    let reads = 0
+    const answer = Object.defineProperty(['viewer'], 'then', {
+      get: () => (++reads === 1 ? undefined : (_ok: unknown, _no: unknown) => undefined),
+    })
+    vi.spyOn(a, 'getSubjectRoles').mockImplementation(() => answer as never)
+    const engine = new IamEngine<Action, Res, Role>({ adapter: a, adapterTimeoutMs, mode: 'production' })
+    const settled = await Promise.race([
+      engine.can('u1', 'read', post),
+      new Promise<'hung'>((resolve) => setTimeout(() => resolve('hung'), 1_000)),
+    ])
+    expect(settled).toBe(false)
+  })
+})

@@ -104,3 +104,9 @@ They are now called as methods of the hooks object, and a throwing `onPolicyErro
 `beforeEvaluate` result whose `then` appeared only when `await` read it a second time was adopted as a promise that
 never settled, past `hookTimeoutMs`, so the check hung. A hook promise whose `constructor` getter threw escaped the
 hook wrapper and rejected the check it belonged to. Both are now read once, inside the wrapper. No app needs to change.
+
+**An adapter's answer is settled by the `then` the engine read from it once.** This is a weakness that 6.0.0 has. The
+race against `adapterTimeoutMs` took an answer whose `then` was not there yet as a value, and the `await` after it
+adopted the `then` that appeared, which never settled, so the check hung and the timeout could no longer reject. Such
+an answer is now refused, and the check denied. No app needs to change; a custom adapter must answer a promise or a
+value, not a value that turns into a promise.

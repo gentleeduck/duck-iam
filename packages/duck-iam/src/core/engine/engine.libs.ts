@@ -20,6 +20,7 @@ import type { AccessControl, IamAdapter, IamClient, IamPrimitives, IamRequest } 
 import { isResolvablePath } from '../validate/validate.libs'
 import type { IamValidate } from '../validate/validate.types'
 import { IAM_INDEX_ENTRY_COST, IAM_MAX_TABLE_PAIRS } from './compiled/compiled.types'
+import { settledBox, thenOf } from './engine.hooks'
 import type { IamEngineTypes } from './engine.types'
 
 /**
@@ -44,10 +45,23 @@ function neverAbortedSignal(): AbortSignal {
  */
 export function callAdapter<T>(fn: (opts: { signal: AbortSignal }) => Promise<T>, signal: AbortSignal): Promise<T> {
   try {
-    return fn({ signal })
+    const answer: unknown = fn({ signal })
+    // SECURITY: settled by the `then` read once, and a value that holds one by then refused; see settledBox. The race
+    // of a timeout took an answer whose `then` was not there yet as a value, and the `await` after it adopted the one
+    // that appeared, which never settled, so the timeout could no longer reject.
+    const then = thenOf(answer)
+    const boxed = then === undefined ? Promise.resolve({ value: answer }) : settledBox<unknown>(answer, then)
+    return boxed.then(unboxedAnswer<T>)
   } catch (error) {
     return Promise.reject(error)
   }
+}
+
+/** The value an adapter call settled to, refused when it holds a `then`, which the `await` of the caller would adopt. */
+function unboxedAnswer<T>(box: { readonly value: unknown }): T {
+  if (thenOf(box.value) !== undefined)
+    throw new Error('[@gentleduck/iam:engine] an adapter answered a promise of a promise')
+  return box.value as T
 }
 
 /**
