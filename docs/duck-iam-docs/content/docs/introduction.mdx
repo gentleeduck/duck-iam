@@ -82,7 +82,7 @@ The engine sits between your request handlers and your policy storage. Everythin
 
 **Engine.** Construct an `IamEngine` with an `IamEngineTypes.IConfig`, then call `can()`, `check()`, `permissions()`, `explain()`, or `authorize()`. `RES` and `LOAD` are the cache-backed loaders; a steady-state request hits cache and never reaches `AD`.
 
-**Adapter.** The storage backend, implementing policy, role, and subject stores. `IamMemoryAdapter` is for tests and small apps; `IamPrismaAdapter` and `IamDrizzleAdapter` back production databases; `IamHttpAdapter` reads from a remote authorization service.
+**Adapter.** The storage backend, implementing policy, role, and subject stores. `IamMemoryAdapter` is for tests, demos and prototypes, since a restart loses every write; a small single-process app wants `IamFileAdapter` or SQLite through `IamDrizzleAdapter`; `IamPrismaAdapter` and `IamDrizzleAdapter` back production databases; `IamHttpAdapter` reads from a remote authorization service.
 
 **Policies.** ABAC rules grouped into policy objects. Each policy carries a combining algorithm and a rule list; each rule carries an effect, target actions and resources, conditions, and a priority. Policies evaluate independently, then `EV` combines them with `policyCombine`.
 
