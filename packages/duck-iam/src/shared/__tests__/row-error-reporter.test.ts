@@ -59,3 +59,47 @@ describe('iamRowErrorReporter', () => {
     }
   })
 })
+
+// An async onPolicyError whose promise rejected, as an arrow returning the pager client's promise does, left a
+// rejection nobody handled, which ends the process on Node and Deno.
+describe('iamRowErrorReporter and a handler whose promise rejects', () => {
+  it('logs the rejection instead of leaving it unhandled', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const report = iamRowErrorReporter('redis', async () => {
+        throw new Error('pager down')
+      })
+      report(new Error('bad row'), 'row-1')
+      await new Promise((r) => setTimeout(r, 0))
+      expect(error).toHaveBeenCalledTimes(1)
+      expect(String(error.mock.calls[0]?.[0])).toContain('[@gentleduck/iam:redis] onPolicyError rejected')
+    } finally {
+      error.mockRestore()
+    }
+  })
+
+  it('takes a thenable whose then cannot be read, and a console.error that throws', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {
+      throw new Error('stdout closed')
+    })
+    try {
+      const odd = Object.defineProperty({}, 'then', {
+        get() {
+          throw new Error('no then')
+        },
+      })
+      expect(() => iamRowErrorReporter('file', () => odd as never)(new Error('bad'), 'r')).not.toThrow()
+      const report = iamRowErrorReporter('file', () => Promise.reject(new Error('down')) as never)
+      expect(() => report(new Error('bad'), 'r')).not.toThrow()
+      await new Promise((r) => setTimeout(r, 0))
+    } finally {
+      error.mockRestore()
+    }
+  })
+
+  it('CONTROL: still hands a handler that returns nothing the report', () => {
+    const onPolicyError = vi.fn()
+    iamRowErrorReporter('http', onPolicyError)(new Error('bad'), 'r')
+    expect(onPolicyError).toHaveBeenCalledTimes(1)
+  })
+})
