@@ -65,8 +65,16 @@ export function useIamSubjectsPanel(engine: IamIDevtoolsEngine) {
     // Narrow first: `setAttributes` writes whatever it is given, and this came from a textarea.
     const attributes = parsed.value === undefined ? {} : iamNarrowAttributes(parsed.value)
     if (attributes === null) return setError('attributes JSON: expected an object of scalar values')
+    // SECURITY: only the keys whose value differs from what was loaded. The box holds every key it loaded, so a save
+    // of the whole box wrote those back over what another writer stored since: a ban set after the load was lifted by
+    // a save meant to change the team. A box nothing was loaded into is written whole.
+    const changed = attrs === null ? attributes : changedSince(attrs, attributes)
     return attempt(async () => {
-      await engine.admin.setAttributes(subjectId, attributes)
+      if (attrs !== null && Object.keys(changed).length === 0) {
+        await read()
+        return 'no attribute changed'
+      }
+      await engine.admin.setAttributes(subjectId, changed)
       // Saving merges, so a key that is no longer in the JSON is still stored.
       await read()
       return 'attributes saved'
@@ -107,4 +115,20 @@ export function useIamSubjectsPanel(engine: IamIDevtoolsEngine) {
     status,
     subjectId,
   }
+}
+
+/** The entries of `next` whose value differs from the one `loaded` holds for that key, a list compared by its items. */
+function changedSince(loaded: IamPrimitives.Attributes, next: IamPrimitives.Attributes): IamPrimitives.Attributes {
+  const out: IamPrimitives.Attributes = {}
+  for (const [key, value] of Object.entries(next)) {
+    if (Object.hasOwn(loaded, key) && sameValue(loaded[key], value)) continue
+    // As `iamNarrowAttributes` stores a key: `out[key] = value` runs the inherited setter for `__proto__`.
+    Object.defineProperty(out, key, { configurable: true, enumerable: true, value, writable: true })
+  }
+  return out
+}
+
+function sameValue(a: unknown, b: unknown): boolean {
+  if (!Array.isArray(a) || !Array.isArray(b)) return Object.is(a, b)
+  return a.length === b.length && a.every((item, i) => Object.is(item, b[i]))
 }

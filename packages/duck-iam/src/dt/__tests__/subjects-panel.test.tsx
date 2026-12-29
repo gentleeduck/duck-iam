@@ -56,6 +56,61 @@ describe.each(VERSIONS)('the Subjects panel, $name', ({ load, Panel, save }) => 
     expect(container.textContent).toContain('admin:true')
   })
 
+  // SECURITY: a save sent every key of the box, so a key the box still showed as loaded overwrote what another writer
+  // stored since: a ban set after the load was lifted by a save that only meant to change the team.
+  it('saves only the keys you changed, so what was stored since the load stays', async () => {
+    const adapter = new IamMemoryAdapter<string, string, string, string>({
+      attributes: { alice: { banned: false, team: 'blue' } },
+    })
+    const engine = new IamEngine({ adapter, cacheTTL: 0, mode: 'development' })
+    const write = vi.spyOn(adapter, 'setSubjectAttributes')
+    render(<Panel engine={engine} />)
+    type('subject id', 'alice')
+    press(load)
+    await screen.findByText('"blue"')
+    await adapter.setSubjectAttributes('alice', { banned: true })
+    write.mockClear()
+    press('Edit attributes (JSON)')
+    type(JSON_BOX, '{"banned":false,"team":"red","since":2}')
+    press(save)
+    await screen.findByText('attributes saved')
+    expect(write.mock.calls.map((c) => c[1])).toEqual([{ since: 2, team: 'red' }])
+    expect(await adapter.getSubjectAttributes('alice')).toEqual({ banned: true, since: 2, team: 'red' })
+  })
+
+  it('writes nothing when no key changed', async () => {
+    const { adapter, engine } = seeded()
+    const write = vi.spyOn(adapter, 'setSubjectAttributes')
+    render(<Panel engine={engine} />)
+    type('subject id', 'alice')
+    press(load)
+    await screen.findByText('"blue"')
+    press('Edit attributes (JSON)')
+    press(save)
+    await screen.findByText('no attribute changed')
+    expect(write).not.toHaveBeenCalled()
+  })
+
+  it('control: a list is compared by its items', async () => {
+    const adapter = new IamMemoryAdapter<string, string, string, string>({
+      attributes: { alice: { teams: ['blue', 'red'] } },
+    })
+    const engine = new IamEngine({ adapter, cacheTTL: 0, mode: 'development' })
+    const write = vi.spyOn(adapter, 'setSubjectAttributes')
+    render(<Panel engine={engine} />)
+    type('subject id', 'alice')
+    press(load)
+    await screen.findByText('loaded 1 attributes')
+    press('Edit attributes (JSON)')
+    type(JSON_BOX, '{"teams":["blue","red"]}')
+    press(save)
+    await screen.findByText('no attribute changed')
+    type(JSON_BOX, '{"teams":["blue"]}')
+    press(save)
+    await screen.findByText('attributes saved')
+    expect(write.mock.calls.map((c) => c[1])).toEqual([{ teams: ['blue'] }])
+  })
+
   it.each([
     ['{', /^attributes JSON: /],
     ['["admin"]', /^attributes JSON: expected an object of scalar values$/],
