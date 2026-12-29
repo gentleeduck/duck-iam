@@ -447,7 +447,13 @@ try {
 }
 ```
 
-better-sqlite3 and `bun:sqlite` cannot hold that transaction (see [transactions and consistency](#transactions-and-consistency)). There a check between the two writes sees no grant. For a role that grants access, that denies. For a role that bans, it lets the subject in, so assign the ban's new window under a second ban role first, then revoke the first one.
+Pass the grant's scope to the revoke, as above. A revoke with no scope removes the role at every scope, scoped bans included, so a grant with no scope cannot be revoked alone: assign the role's scoped grants again too. The grant comes back as a new row, so it can take another place in `scopedRoles`, and a condition that reads a grant by its place, as `subject.scopedRoles.0`, can then read another grant.
+
+better-sqlite3 and `bun:sqlite` cannot hold that transaction (see [transactions and consistency](#transactions-and-consistency)). There a check between the two writes sees no grant. For a role that grants access, that denies. For a role that bans, it lets the subject in, so assign the ban's new window under a second role first, then revoke the first one. The second role must inherit the first, as `banned-2` inherits `banned` below, so every deny that targets the first reaches it, or each such deny must name it too. A role that does neither lifts the ban for good once the first is revoked:
+
+```ts
+await engine.admin.saveRole({ id: 'banned-2', name: 'Banned', permissions: [], inherits: ['banned'] })
+```
 
 `getSubjectGrantBoundary` exists here for the same reason: it answers the earliest *future* `starts_at` or `expires_at` across a subject's grants so the engine can cap its cache entry there, instead of serving a grant that lapsed thirty seconds into a sixty-second TTL.
 
