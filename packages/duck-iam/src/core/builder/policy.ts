@@ -7,6 +7,9 @@ import { RuleBuilder } from './rule'
 /**
  * Chainable builder for an ABAC {@link AccessControl.IPolicy}: time windows, geo-fencing, maintenance guards.
  * `.algorithm()` resolves conflicts between its rules; {@link AccessControl.PolicyCombine} merges policies.
+ * WARN: a policy votes on every request one of its rules is about, and denies the ones it allows nothing for. Under the
+ * default `'and'`, a policy of deny rules alone denies every request they cover, even one a role grants, so give each
+ * deny an allow where it does not hold.
  *
  * @template TAction   - Union of valid action strings.
  * @template TResource - Union of valid resource strings.
@@ -18,16 +21,17 @@ import { RuleBuilder } from './rule'
  * ```typescript
  * import { definePolicy } from '@gentleduck/iam'
  *
- * const weekendDeny = definePolicy('deny-weekends')
- *   .name('Deny on Weekends')
- *   .desc('Block all write operations on weekends')
+ * // No writes on weekends, written as an allow on weekdays: the policy covers these writes and allows them only from
+ * // Monday to Friday, so it denies the weekend and a check that carries no dayOfWeek.
+ * const weekdayWrites = definePolicy('weekday-writes')
+ *   .name('Writes on weekdays only')
  *   .version(1)
  *   .algorithm('deny-overrides')
- *   .rule('r-deny-weekends', r => r
- *     .deny()
+ *   .rule('allow-weekday-writes', r => r
+ *     .allow()
  *     .on('create', 'update', 'delete')
- *     .of('*')
- *     .when(w => w.env('dayOfWeek', 'in', [0, 6]))
+ *     .of('post', 'comment')
+ *     .when(w => w.env('dayOfWeek', 'in', [1, 2, 3, 4, 5]))
  *   )
  *   .build()
  * ```
@@ -101,12 +105,12 @@ export class PolicyBuilder<
    *
    * @example
    * ```typescript
-   * definePolicy('ip-guard')
-   *   .rule('block-bad-ips', r => r
-   *     .deny()
-   *     .on('*')
-   *     .of('*')
-   *     .when(w => w.env('ip', 'in', ['10.0.0.99', '10.0.0.100']))
+   * definePolicy('published-posts')
+   *   .rule('read-published', r => r
+   *     .allow()
+   *     .on('read')
+   *     .of('post')
+   *     .when(w => w.resourceAttr('status', 'eq', 'published'))
    *   )
    * ```
    */
@@ -132,6 +136,7 @@ export class PolicyBuilder<
    * ```typescript
    * import { defineRule } from '@gentleduck/iam'
    *
+   * const readPosts = defineRule('read-posts').allow().on('read').of('post').build()
    * const denyDrafts = defineRule('deny-drafts')
    *   .deny()
    *   .on('read')
@@ -139,7 +144,8 @@ export class PolicyBuilder<
    *   .when(w => w.resourceAttr('status', 'eq', 'draft'))
    *   .build()
    *
-   * definePolicy('post-access').addRule(denyDrafts)
+   * // deny-overrides: a draft is denied, and every other post is read.
+   * definePolicy('post-access').addRule(readPosts).addRule(denyDrafts)
    * ```
    */
   addRule(rule: AccessControl.IRule<TAction, TResource>): this {
@@ -185,15 +191,17 @@ export class PolicyBuilder<
  * ```typescript
  * import { definePolicy } from '@gentleduck/iam'
  *
+ * // Writes only while the maintenance flag is off, written as an allow: a check during maintenance, or one that
+ * // carries no flag, is denied.
  * const maintenanceMode = definePolicy('maintenance-mode')
  *   .name('Maintenance Mode')
- *   .desc('Deny all writes when the maintenance flag is active')
+ *   .desc('Allow writes only when the maintenance flag is off')
  *   .algorithm('deny-overrides')
- *   .rule('deny-writes', r => r
- *     .deny()
+ *   .rule('allow-writes', r => r
+ *     .allow()
  *     .on('create', 'update', 'delete')
- *     .of('*')
- *     .when(w => w.env('maintenanceMode', 'eq', true))
+ *     .of('post', 'comment')
+ *     .when(w => w.env('maintenanceMode', 'eq', false))
  *   )
  *   .build()
  * ```

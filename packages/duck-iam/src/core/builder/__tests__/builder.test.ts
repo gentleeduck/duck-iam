@@ -1,6 +1,9 @@
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { type IamError, metaOf } from '../../errors'
-import type { DotPath } from '../../types'
+import { evaluate } from '../../evaluate/evaluate'
+import type { AccessControl, DotPath, IamPrimitives } from '../../types'
 import { definePolicy, defineRole, defineRule, PolicyBuilder, RoleBuilder, RuleBuilder, When, when } from '..'
 
 interface TypedBuilderContext {
@@ -542,5 +545,58 @@ describe('RoleBuilder (uncovered paths)', () => {
         { field: 'resource.attributes.amount', operator: 'lte', value: 10000 },
       ],
     })
+  })
+})
+
+// The examples ship in the .d.ts, so an editor shows them on hover. Each held deny rules alone, which deny every request
+// they cover, a role's grant included: pasted as written, they locked writes or reads out every day.
+describe("policy.ts's @example policies", () => {
+  function examples(): string[] {
+    const source = readFileSync(fileURLToPath(new URL('../policy.ts', import.meta.url)), 'utf8')
+    return [...source.matchAll(/```typescript\n([\s\S]*?)```/g)].map((match) =>
+      (match[1] ?? '')
+        .split('\n')
+        .map((line) => line.replace(/^\s*\*( |$)/, ''))
+        .filter((line) => !line.startsWith('import '))
+        .join('\n'),
+    )
+  }
+
+  /** Every policy an example defines, built, whether or not it calls `build()` itself. */
+  function policiesOf(code: string): AccessControl.IPolicy[] {
+    const builders: PolicyBuilder[] = []
+    const record = (id: string) => {
+      const builder = definePolicy(id)
+      builders.push(builder)
+      return builder
+    }
+    new Function('definePolicy', 'defineRule', code)(record, defineRule)
+    return builders.map((builder) => builder.build())
+  }
+
+  it('each allows where its deny does not hold', () => {
+    const policies = examples().flatMap(policiesOf)
+    expect(policies.length).toBeGreaterThanOrEqual(4)
+    for (const policy of policies) {
+      if (policy.rules.length === 0) continue
+      expect(
+        policy.rules.some((rule) => rule.effect === 'allow'),
+        policy.id,
+      ).toBe(true)
+    }
+  })
+
+  it('the weekday policy allows a weekday write and denies the weekend and a check with no day', () => {
+    const [weekdays] = examples().flatMap(policiesOf)
+    const write = (environment: IamPrimitives.Attributes) =>
+      evaluate([weekdays!], {
+        action: 'update',
+        environment,
+        resource: { attributes: {}, type: 'post' },
+        subject: { attributes: {}, id: 'u1', roles: [] },
+      }).allowed
+    expect(write({ dayOfWeek: 2 })).toBe(true)
+    expect(write({ dayOfWeek: 6 })).toBe(false)
+    expect(write({})).toBe(false)
   })
 })

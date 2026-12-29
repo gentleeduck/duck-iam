@@ -86,8 +86,11 @@ export class RoleBuilder<
   }
 
   /**
-   * Scopes every permission in the role; under `scopeMode: 'hierarchical'`, `'org-1'` also covers `'org-1.team-a'`.
-   * To scope a single permission, use {@link RoleBuilder.grantScoped}.
+   * Scopes the permissions the role grants itself; under `scopeMode: 'hierarchical'`, `'org-1'` also covers
+   * `'org-1.team-a'`. To scope a single permission, use {@link RoleBuilder.grantScoped}.
+   * WARN: the permissions it inherits keep the scope of the role that grants them, so a role scoped to `'org-1'` that
+   * inherits a global editor, held globally, edits in every tenant and on requests with no scope. Assigning the role at
+   * a scope confines both.
    *
    * @example
    * ```ts
