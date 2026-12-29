@@ -430,7 +430,22 @@ Subject attributes behave differently on purpose.
   `getSubjectAttributes` throws `IAM_ATTRIBUTES_CORRUPT` (`meta: { adapter: 'prisma', subjectId, reason: 'not-object' }`, whatever the stored value actually is - array, `null`, a bare string) rather than falling back to an empty bag. An empty bag would silently strip every ABAC condition and flip decisions with no operator signal. The engine routes the throw through `onError`, fails closed with a deny, and records it on `onMetrics`. Since 2.1.0.
 </Callout>
 
-The returned object is rebuilt key by key into a fresh `Record` rather than handed back as the Prisma-managed value, so the engine cannot hold a reference into Prisma's result. `setSubjectAttributes` is the one path that recovers from corruption: it warns and merges onto `{}`, so an operator can always overwrite a broken row instead of being locked out of fixing it. It refuses a bag that would read back as corrupt or as other values, such as a nested value or `Infinity`, with `IAM_ATTRIBUTES_INVALID`, so the library's own writes no longer make one. A query that fails is not corruption: the call rejects and nothing is written.
+The returned object is rebuilt key by key into a fresh `Record` rather than handed back as the Prisma-managed value, so the engine cannot hold a reference into Prisma's result. `setSubjectAttributes` on a bag the read refuses warns and throws the same `IAM_ATTRIBUTES_CORRUPT`, so a write of other keys cannot drop the deny keys the bag holds. A write that names every key the read refuses repairs the bag: the keys that still read are kept, and the named ones take the values it gives. So `setSubjectAttributes('u1', { profile: null })` repairs a bag whose only bad key is a nested `profile`, and keeps its `suspended`. A bag that is not an object has nothing to keep: fix that row in SQL. Up to 6.0.0 any write merged onto `{}`, so a deny attribute such as `suspended` was gone at the next write of any key. The adapter refuses a bag that would read back as corrupt or as other values, such as a nested value or `Infinity`, with `IAM_ATTRIBUTES_INVALID`, so the library's own writes no longer make one. A query that fails is not corruption: the call rejects and nothing is written.
+
+A store 6.0.0 wrote can hold such bags, a nested value among them. Each still holds its deny keys, but the app's next write to it is refused, so find and repair them when you upgrade. Every read of such a bag throws, so ask the adapter for each one:
+
+```ts
+import { hasIamErrorCode } from '@gentleduck/iam'
+
+for (const { subjectId } of await prisma.accessSubjectAttr.findMany({ select: { subjectId: true } })) {
+  try {
+    await adapter.getSubjectAttributes(subjectId)
+  } catch (err) {
+    if (!hasIamErrorCode(err, 'IAM_ATTRIBUTES_CORRUPT')) throw err
+    console.log(subjectId) // read its data, then write null to each nested key, or fix the row in SQL
+  }
+}
+```
 
 ## Text that is not well-formed
 
