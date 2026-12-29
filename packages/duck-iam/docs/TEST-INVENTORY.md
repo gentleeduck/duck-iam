@@ -154,7 +154,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/conditions/__tests__/regex-detector-corners.test.ts` | 50 | the pattern screen reads every spelling of a quantifier |
 | `core/conditions/__tests__/regex-detector-false-positives.test.ts` | 20 | detectCatastrophicRegex accepts safe lookaround guards |
 | `core/conditions/__tests__/regex-safety-agreement.test.ts` | 43 | regex safety: one predicate, two call sites |
-| `core/conditions/__tests__/regex-steps.test.ts` | 159 | a pattern that can take too many steps is refused |
+| `core/conditions/__tests__/regex-steps.test.ts` | 160 | a pattern that can take too many steps is refused |
 | `core/conditions/__tests__/unrecognised-node.test.ts` | 50 | an unrecognised condition node does not read as "no conditions" |
 | `core/conditions/regex/__tests__/regex.chars.test.ts` | 11 | charReader |
 | `core/conditions/regex/__tests__/regex.parse.test.ts` | 32 | parseRegex |
@@ -268,7 +268,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/evaluate/__tests__/evaluate-priority-nonfinite.test.ts` | 22 | CONTROL: a finite priority still ranks |
 | `core/evaluate/__tests__/evaluate-priority-tie-shuffle.test.ts` | 3 | equal-priority tie-break under shuffled rule order |
 | `core/evaluate/__tests__/evaluate-priority-tie-source-order.test.ts` | 9 | priority ties resolve by source order on both evaluation paths |
-| `core/evaluate/__tests__/evaluate.libs.test.ts` | 33 | ruleTargetsMatch() |
+| `core/evaluate/__tests__/evaluate.libs.test.ts` | 34 | ruleTargetsMatch() |
 | `core/evaluate/__tests__/evaluate.test.ts` | 54 | evaluatePolicy() |
 | `core/evaluate/__tests__/fail-open-optin-parity.test.ts` | 22 | fail-open opt-in is required by every public evaluator entry point |
 | `core/evaluate/__tests__/failopen-signal.test.ts` | 70 | failOpen on an applicable policy whose rules all evaluated false |
@@ -332,13 +332,13 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/validate/__tests__/validate-role-permissions.test.ts` | 13 | validateRole: permission entry shape |
 | `core/validate/__tests__/validate-role-scope.test.ts` | 9 | validateRole: role-level scope |
 | `core/validate/__tests__/validate-roles-untrusted-input.test.ts` | 29 | validateRoles on input it does not trust |
-| `core/validate/__tests__/validate-rows.test.ts` | 38 | parsePolicyRow() |
+| `core/validate/__tests__/validate-rows.test.ts` | 42 | parsePolicyRow() |
 | `core/validate/__tests__/validate-rule-conditions.test.ts` | 7 | validateRuleShape - conditions |
 | `core/validate/__tests__/validate-unknown-keys.test.ts` | 33 | unknown fields |
 | `core/validate/__tests__/validate-unreachable-target.test.ts` | 18 | validatePolicy() - unreachable targets |
 | `core/validate/__tests__/validate-value-length.test.ts` | 8 | validatePolicy condition value length cap |
 | `core/validate/__tests__/validate.test.ts` | 91 | validateRoles() |
-| **Subtotal** | **6097** | |
+| **Subtotal** | **6103** | |
 
 ---
 
@@ -501,7 +501,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Core / compiled engine | 13 | 290 |
 | Adapters | 61 | 3504 |
 | Clients | 12 | 186 |
-| Core | 209 | 6097 |
+| Core | 209 | 6103 |
 | Devtools | 16 | 337 |
 | Invalidators | 16 | 228 |
 | Observability | 3 | 24 |
@@ -509,4 +509,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 12 | 216 |
 | Package surface | 14 | 233 |
 | Other | 1 | 4 |
-| **Total** | **391** | **13521** |
+| **Total** | **391** | **13527** |
