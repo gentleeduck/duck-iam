@@ -560,7 +560,7 @@ export function createIamRedisInvalidator<TRole extends string = string>(
     publish(event) {
       // SECURITY: first, and whatever the bus does. Engines that share this invalidator hear each other only here, so
       // without it a role revoked through one stayed granted in the others until their caches expired. The engine that
-      // published clears again what it just cleared, which an applied event never publishes.
+      // published is handed it too, and passes over the event it is publishing, as it cleared its caches before.
       deliver(event)
       let payload: string
       if (secret !== null) {

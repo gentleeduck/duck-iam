@@ -35,6 +35,7 @@ import {
   type IEngineCacheBag,
   type IEngineInFlightBag,
   type IInvalidateOptions,
+  type IOwnPublish,
   invalidateAll,
   invalidateEverySubject,
   invalidatePolicies,
@@ -1040,12 +1041,16 @@ export class IamEngine<
     return raced
   }
 
+  /** The event this engine is handing its invalidator; see IOwnPublish. */
+  private readonly _publishing: IOwnPublish = { event: undefined }
+
   /** @internal Build the cache-bag the helper modules use to mutate state. */
   private _cacheBag(): IEngineCacheBag<TRole> {
     return {
       ...this._cachesForStats(),
       inFlight: this._inFlight,
       ...(this._invalidator !== undefined && { invalidator: this._invalidator }),
+      publishing: this._publishing,
     }
   }
 

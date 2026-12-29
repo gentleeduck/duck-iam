@@ -181,3 +181,67 @@ describe('engines that share one invalidator hear each other', () => {
     expect(await b.can('mallory', 'delete', post)).toBe(false)
   })
 })
+
+// The invalidator hands what an engine publishes to every engine on it, the one that published included. That engine
+// had cleared its caches already, so it cleared them a second time, and the second clear of a role, with the role list
+// gone, dropped every cached subject rather than the holders of that role.
+describe('the engine that publishes an invalidation', () => {
+  /** A store that counts the subject reads it answers. */
+  function counted() {
+    const adapter = new IamMemoryAdapter({
+      assignments: { u1: ['viewer'], u2: ['editor'] },
+      roles: [
+        { id: 'viewer', name: 'Viewer', permissions: [{ action: 'read', resource: 'post' }] },
+        { id: 'editor', name: 'Editor', permissions: [{ action: 'update', resource: 'post' }] },
+      ],
+    })
+    const reads: string[] = []
+    const getSubjectRoles = adapter.getSubjectRoles.bind(adapter)
+    adapter.getSubjectRoles = (subjectId) => {
+      reads.push(subjectId)
+      return getSubjectRoles(subjectId)
+    }
+    return { adapter, reads }
+  }
+  const post = { attributes: {}, type: 'post' as const }
+
+  it('clears once: a subject that holds no role the write touched stays cached', async () => {
+    const bus = makeBus()
+    const inv = createIamRedisInvalidator({ channel: `t-own-${Math.random()}`, client: bus.client, secret: 'k' })
+    const { adapter, reads } = counted()
+    const writer = new IamEngine({ adapter, cacheTTL: 3600, invalidator: inv })
+    const peer = new IamEngine({ adapter, cacheTTL: 3600, invalidator: inv })
+    expect(await writer.can('u1', 'read', post)).toBe(true)
+    expect(await writer.can('u2', 'update', post)).toBe(true)
+    expect(await peer.can('u2', 'update', post)).toBe(true)
+    reads.length = 0
+
+    writer.cache.invalidateRoles('editor')
+
+    expect(await writer.can('u1', 'read', post)).toBe(true)
+    expect(reads).toEqual([])
+    // The other engine on the invalidator still hears it, and the bus still carries it to the peers.
+    expect(await writer.can('u2', 'update', post)).toBe(true)
+    expect(await peer.can('u2', 'update', post)).toBe(true)
+    expect(reads).toEqual(['u2', 'u2'])
+    expect(bus.published).toHaveLength(1)
+    writer.dispose()
+    peer.dispose()
+  })
+
+  it('still applies an event of the same kind another engine publishes', async () => {
+    const bus = makeBus()
+    const inv = createIamRedisInvalidator({ channel: `t-own-${Math.random()}`, client: bus.client, secret: 'k' })
+    const { adapter } = counted()
+    const writer = new IamEngine({ adapter, cacheTTL: 3600, invalidator: inv })
+    const peer = new IamEngine({ adapter, cacheTTL: 3600, invalidator: inv })
+    expect(await writer.can('u2', 'update', post)).toBe(true)
+    await adapter.revokeRole('u2', 'editor')
+
+    peer.cache.invalidateSubject('u2')
+
+    expect(await writer.can('u2', 'update', post)).toBe(false)
+    writer.dispose()
+    peer.dispose()
+  })
+})

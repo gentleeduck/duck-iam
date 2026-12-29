@@ -23,6 +23,19 @@ export interface IInvalidateOptions {
 export interface IEngineCacheBag<TRole extends string = string> extends IIamCachesForStats {
   inFlight: IEngineInFlightBag
   invalidator?: IamEngineTypes.IInvalidator<TRole>
+  /** The engine's own record of the event it is handing its invalidator; see {@link IOwnPublish}. */
+  publishing?: IOwnPublish
+}
+
+/**
+ * The event an engine is handing its invalidator, while `publish` runs, so the engine can tell it from a peer's when the
+ * invalidator hands it straight back.
+ * NOTE: an invalidator hands what an engine publishes to every engine on it, the publisher included, and the publisher
+ * cleared its caches before it published. Applied again, a role's event, with the role list already gone, dropped every
+ * cached subject rather than the holders of that role.
+ */
+export interface IOwnPublish {
+  event: object | undefined
 }
 
 /**
@@ -42,10 +55,26 @@ function publishQuietly<TRole extends string>(
     return
   }
   try {
-    const result = bag.invalidator?.publish(event)
+    const result = publishMarked(bag, event)
     if (isThenable(result)) result.then(undefined, (err: unknown) => reportPublishFailure(event, err))
   } catch (err) {
     reportPublishFailure(event, err)
+  }
+}
+
+/** Hands `event` to the invalidator with `bag.publishing` naming it while `publish` runs; see {@link IOwnPublish}. */
+function publishMarked<TRole extends string>(
+  bag: IEngineCacheBag<TRole>,
+  event: IamEngineTypes.IInvalidateEvent<TRole>,
+): unknown {
+  const own = bag.publishing
+  if (own === undefined) return bag.invalidator?.publish(event)
+  const outer = own.event
+  own.event = event
+  try {
+    return bag.invalidator?.publish(event)
+  } finally {
+    own.event = outer
   }
 }
 
@@ -65,7 +94,7 @@ async function publishOrReject<TRole extends string>(
   bag: IEngineCacheBag<TRole>,
   event: IamEngineTypes.IInvalidateEvent<TRole>,
 ): Promise<unknown> {
-  return bag.invalidator?.publish(event)
+  return publishMarked(bag, event)
 }
 
 /** Never silent: every peer that missed the event serves the old answer until its own TTL expires. */
@@ -351,7 +380,8 @@ function reportUnapplicableEvent(reason: string): void {
 }
 
 /**
- * Applies an invalidation received from another engine instance, and returns the kind it actually applied.
+ * Applies an invalidation received from another engine instance, and returns the kind it actually applied, or
+ * `undefined` for the event this engine is publishing, which its invalidator handed back; see {@link IOwnPublish}.
  * The value crossed a transport an operator supplies, so it is checked here rather than trusted from its type, and
  * applied as it was read then.
  * NOTE: every branch passes `broadcast: false`; echoing peers' events would grow traffic with the fleet squared.
@@ -359,7 +389,9 @@ function reportUnapplicableEvent(reason: string): void {
 export function applyInvalidateEvent<TRole extends string>(
   bag: IEngineCacheBag<TRole>,
   event: unknown,
-): IamEngineTypes.IInvalidateEvent<TRole>['kind'] {
+): IamEngineTypes.IInvalidateEvent<TRole>['kind'] | undefined {
+  // Cleared already, before it was published.
+  if (event !== undefined && event === bag.publishing?.event) return undefined
   const inbound = classifyInbound<TRole>(event)
   if (!inbound.ok) {
     reportUnapplicableEvent(inbound.reason)
