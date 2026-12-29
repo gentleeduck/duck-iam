@@ -423,7 +423,7 @@ Every rejection path drops the message and reports it through `onMessageDropped`
 | Failure | Behaviour | Drop reason string |
 | --- | --- | --- |
 | `client.publish` throws **or rejects** | Local invalidation already applied; `onPublishError(err, channel)` is called; nothing is thrown to the caller | `publish failed (<message>)` (reaches `onMessageDropped` when only that hook is wired) |
-| `onPublishError` itself throws | Swallowed - the fail-soft contract wins | none |
+| `onPublishError` itself throws, or returns a promise that rejects | Ignored - the fail-soft contract wins; a rejection is logged with `console.error` | none |
 | `client.subscribe` throws or rejects | Node receives nothing until a retry succeeds; `onSubscribeError(err, channel)` is called for every failed attempt | none |
 | Redis unreachable for the subscriber | Messages lost; caches stale until `cacheTTL` | none - the client owns connection errors |
 | Peer signs, receiver has no `secret` | Envelope dropped, never unwrapped | `v:1 envelope received without secret configured` / `v:2 envelope received without secret configured` |
@@ -468,7 +468,7 @@ Three properties of the hook are deliberate:
 
 - **`reason` is one of the module's own fixed strings, never anything from the message.** A drop reason reaches a log or an alert and must not be attacker-composed. The one exception is `publish failed (<message>)`, which interpolates the client's own error text - so if you label a counter with `reason`, normalise that row to a constant first or the label is unbounded.
 - **It fires on the same coalescing schedule as the warning it replaces** - per invalidator, kind and reason, the first drop of a reason at once, and the drops of that reason in the next 60 s in one call when the window closes. Inbound traffic is attacker-driven, and a hook invoked per message would be an amplifier pointed at your own alerting. Each call stands for one drop plus the `suppressed` it held back, so `counter.inc(1 + suppressed)` counts every drop.
-- **A throwing hook is swallowed.** A pub/sub callback that throws takes the client's listener down with it.
+- **A throwing hook is swallowed, and so is one whose promise rejects.** A pub/sub callback that throws takes the client's listener down with it. A rejection is logged with `console.error`.
 
 The hook replaces the console warning rather than doubling it. Since each reason has a window of its own, junk on the channel cannot hide the reason a real revoke was dropped. Read the reason, not the count:
 
@@ -562,6 +562,8 @@ createIamRedisInvalidator({
 
 The hook catches a synchronous throw **and a rejected promise**. Only the first used to be caught, and a real client does not fail that way: ioredis publishes asynchronously and rejects against a dead broker, so the one failure the hook exists for was the one it never reported - and the rejection went unhandled, which under Node's default `--unhandled-rejections=throw` takes the process down over a lost cache message.
 
+A hook of your own is held to the same rule. An arrow such as `(err) => pager.fire(...)` returns the pager client's promise, and a hook declared `async` returns one too. If that promise rejects, as when the pager is down with Redis, the invalidator logs the rejection with `console.error` and goes on. This holds for `onPublishError`, `onSubscribeError` and `onMessageDropped`. Up to 6.0.0 such a rejection went unhandled and ended the process on Node and Deno, and since `onSubscribeError` fires again at each start, a fleet could crash-loop while Redis and the pager were both down.
+
 `onSubscribeError` matters more than `onPublishError`: a failed publish drops one event, a failed subscribe drops every one until a retry succeeds. Page on it.
 
 Behaviour pinned by `redis-invalidator-publish-failure.test.ts`:
@@ -569,7 +571,7 @@ Behaviour pinned by `redis-invalidator-publish-failure.test.ts`:
 - The hook receives the **effective** channel, including the tenant suffix - `onPublishError` on a `tenantId: 'acme'` invalidator reports `...:tenant:acme`, so an alert names the tenant that lost its broadcast.
 - A non-`Error` throw (a string, an object) is wrapped in a real `Error` before the hook sees it, so `err.message` is always safe to read.
 - `publish()` never throws to its caller. A lost broadcast must not fail the local mutation that already succeeded. It returns a promise that rejects instead, already handled, which only `pending.flush()` waits for.
-- If the hook throws, the throw is swallowed.
+- If the hook throws, the throw is swallowed. If it returns a promise that rejects, the rejection is logged with `console.error` and handled.
 - With no hook configured, the failure falls back to the rate-limited `console.warn`, so it is never fully silent. With a hook configured the warn is suppressed - no double reporting.
 
 ## API reference
