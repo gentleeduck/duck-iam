@@ -654,7 +654,7 @@ An `IamError`, such as the one a refused document raises, is recorded as `'IamEr
 | `IamIAdminAuthzOptions` | type | `getMutationActor` and `allowStringActor`, as the router's options set them |
 | `IamAccessCheckUnauthorized`, `IamAccessCheckDenied`, `IamAccessCheckError`, `IamAccessCheckOk`, `IamAccessCheckResult` | types | Phases of `iamRunAccessCheck` |
 | `IamAdminActor`, `IamAdminAuthzAnswer` | types | What names an admin, and what `authorize` may return |
-| `IamResourceAttributesContext` | interface | The `{ action, resource, resourceId, scope }` a guard hands `getResourceAttributes` |
+| `IamResourceAttributesContext` | interface | The `{ action, resource, resourceId, scope }` a guard, or the Express and Hono middleware, hands `getResourceAttributes` |
 
 ## Gotchas
 

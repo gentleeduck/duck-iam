@@ -110,7 +110,8 @@ export function iamAccessMiddleware<
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `getUserId` | `(c) => string \| null` | `c.get('userId') ?? null` | Subject id. Never reads a header. |
-| `getResource` | `(c) => IamRequest.IResource<TResource>` | first two segments of the path below the mount point, or below the base path of its app on a route of its own | `{ type: parts[0] ?? 'root', id: parts[1], attributes: {} }`. See [The path the middleware reads](#the-path-the-middleware-reads). |
+| `getResource` | `(c) => IamRequest.IResource<TResource>` | first two segments of the path below the mount point, or below the base path of its app on a route of its own | `{ type: parts[0] ?? 'root', id: parts[1], attributes: {} }`. See [The path the middleware reads](#the-path-the-middleware-reads). Your own is checked as it answers: to add the row's attributes, pass `getResourceAttributes` instead. |
+| `getResourceAttributes` | `(c, { action, resource, resourceId, scope }) => Attributes \| Promise<Attributes>` | none: attributes stay `{}` | The row's own attributes, loaded by the type and id the default `getResource` read from the path. May be async. Not called for a path the middleware refuses. Beside your own `getResource` it throws `IAM_SERVER_OPTION_INVALID` (`reason: 'ignored-beside-getResource'`) when the middleware is built. |
 | `getAction` | `(c) => TAction` | `iamActionForMethod(c.req.method)` | Method map from the generic helpers; an unmapped method yields the reserved refusal token, **not** `'read'`. |
 | `trustCloudflareHeaders` | `boolean` | `false` | Opt in to reading `cf-connecting-ip` into `environment.ip`. Off, `ip` stays `undefined`. Only the default `getEnvironment` reads it, so `true` beside your own `getEnvironment` throws `IAM_SERVER_OPTION_INVALID` (`reason: 'ignored-beside-getEnvironment'`) when the middleware is built: read `c.req.header('cf-connecting-ip')` there instead. A value that is not a boolean, such as `'true'` from an env file, throws too. Up to 6.0.0 both were ignored without a word. |
 | `getEnvironment` | `(c) => IamRequest.IEnvironment` | the Hono `defaultEnv` below | `{ ip, userAgent, timestamp }`. |
@@ -120,7 +121,7 @@ export function iamAccessMiddleware<
 
 A hook must answer with a `Response`. One that answers nothing, as a hook that only logs does in plain JavaScript or through a cast, gets the default response, and the route does not run. Before 6.0.0 the request went on to the route.
 
-The 401 response is fixed at `c.json({ error: 'Unauthorized' }, 401)` and has no option. The default `getResource` leaves `resource.attributes` at `{}`. Your own may fill it, but it is synchronous: attributes an earlier middleware already put on the context work, loading the row here does not.
+The 401 response is fixed at `c.json({ error: 'Unauthorized' }, 401)` and has no option. The default `getResource` leaves `resource.attributes` at `{}`. To fill it, pass `getResourceAttributes`, which may be async and loads the row by the type and id read from the path. Take owner, status and org from the row, never from the body, the query or a header, which the client writes. A loader that throws or rejects refuses the request through `onError`. Up to 6.0.0 the pages said a `getResource` of your own could not load the row; move attributes such a `getResource` adds to `getResourceAttributes`, which answers the attributes themselves. Nested under `attributes`, or set beside `type` in a `getResource`, they reach no rule, and the middleware says so once on the console.
 
 ```ts
 app.use(
@@ -335,7 +336,7 @@ Neither gate falls back to the `x-user-id` header; that fallback was removed in 
 | subject id | `c.get('userId')` | `getUserId` (both gates) |
 | resource type | first segment of the path below the mount point (middleware) or the `resourceType` argument (guard) | `getResource` / the argument |
 | resource id | second segment of that path (middleware) or `c.req.param('id')` (guard) | `getResource` / `getResourceId` |
-| resource attributes | `{}` | `getResource`, synchronous (middleware) / `getResourceAttributes`, may be async (guard) |
+| resource attributes | `{}` | `getResourceAttributes`, may be async (both gates) |
 | action | `iamActionForMethod(c.req.method)` (middleware) or the `action` argument (guard) | `getAction` / the argument |
 | scope | none: `undefined` | `getScope` (both gates) / a fixed `scope` (guard), which wins |
 | environment | the Hono `defaultEnv` | `getEnvironment` |
@@ -556,7 +557,7 @@ The namespace is type-only and costs nothing at runtime.
 - `c.get('userId')` is typed `unknown`; the default extractor narrows it to `string | undefined`. A non-string value in that slot is treated as absent, giving a 401.
 - `trustCloudflareHeaders` is off by default, so `environment.ip` is `undefined` until you turn it on. Only turn it on when Cloudflare is genuinely the sole ingress.
 - The guard reads `c.req.param('id')` unless told otherwise. On `/orgs/:id/posts/:postId` that is the org's id, not the post's: pass `getResourceId`.
-- Both gates pass `attributes: {}` by default. Ownership and status rules need `getResourceAttributes` on the guard, a `getResource` that fills them on the middleware, or a second check in the handler against the loaded record.
+- Both gates pass `attributes: {}` by default. Ownership and status rules need `getResourceAttributes` on either gate, or a second check in the handler against the loaded record.
 - `iamBindAdminRouter` mutates the router you pass; the return value is the same object, offered only for chaining.
 
 ## See also
