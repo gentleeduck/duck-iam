@@ -188,3 +188,9 @@ the engine forgot every one it had reported, so a subject handed to `authorize()
 id on every call. Past the bound it now says once that it lists no more. The ids a caller hands to `authorize()` are
 counted apart from those of the subjects the engine loads, so a caller cannot use up the bound and silence a role a
 stored grant holds.
+
+**A request the engine cannot read is denied with `failure: 'input'`.** An action, type, id or scope that is not text,
+roles that are no list, or a request `beforeEvaluate` returned that way was denied with `failure: 'evaluation'` and the
+reason "Evaluation error", which reads as a fault of the engine. A development decision now says `'input'` and
+"invalid request", in `check()`, `authorize()` and the decisions a `permissions()` batch hands its hooks. The hooks that
+fire are the same as before.

@@ -698,6 +698,22 @@ function failureOf(err: Error, subjectId: string): 'input' | 'evaluation' | 'res
   }
 }
 
+/** The `reason` of a check denied as {@link evaluationFailureOf} says. */
+const EVALUATION_DENY_REASON = { evaluation: 'Evaluation error', input: 'invalid request' } as const
+
+/**
+ * What a check that threw while it was evaluated failed at: `'input'` for a request the engine cannot read, as the
+ * caller gave it or `beforeEvaluate` returned it, and `'evaluation'` for anything else.
+ */
+function evaluationFailureOf(err: Error): 'input' | 'evaluation' {
+  try {
+    return hasIamErrorCode(err, 'IAM_VALIDATION_FAILED') && err.meta?.kind === 'request' ? 'input' : 'evaluation'
+  } catch {
+    // A field that throws when it is read: nothing says it is the request.
+    return 'evaluation'
+  }
+}
+
 /** What a call that timed out is told when it settles after all: whether it failed, and with what. */
 type LateSettle = (failed: boolean, error: unknown) => void
 
@@ -1508,7 +1524,8 @@ export class IamEngine<
       this._emitMetrics(reported, false, t0, false)
       // NOTE: `afterEvaluate`/`onDeny` do not fire on the error path; `onError` reports it.
       if (this._mode === 'production') return this._asResult(false)
-      return this._asResult(this._syntheticDenyDecision('evaluation', 'Evaluation error'))
+      const failure = evaluationFailureOf(err)
+      return this._asResult(this._syntheticDenyDecision(failure, EVALUATION_DENY_REASON[failure]))
     }
 
     // Outside the evaluation try, each hook wrapped, so a hook throw cannot rewrite the decision or skip the others.
@@ -1682,13 +1699,14 @@ export class IamEngine<
     t0: number,
     telemetry = true,
     budget?: IHookBudget,
+    reason: string = UNEVALUATED_DENY_REASON[failure],
   ): Promise<void> {
     if (this._hooks.afterEvaluate || this._hooks.onDeny) {
       const d: AccessControl.IDecision = {
         allowed: false,
         effect: 'deny',
         failure,
-        reason: UNEVALUATED_DENY_REASON[failure],
+        reason,
         duration: iamSteadyNow() - t0,
         timestamp: Date.now(),
       }
@@ -2206,7 +2224,8 @@ export class IamEngine<
         const environmentRead = batch.refused?.[i] ? batch.reported : environmentCopy
         const errReq = this._reportedCheck(subject, read, environmentRead, this._hooksGetRequests())
         await this._safeHookCall(() => this._hooks.onError?.(err, errReq), 'onError', budget)
-        await this._emitUnevaluatedDeny(errReq, 'evaluation', t0, telemetry, budget)
+        const failure = evaluationFailureOf(err)
+        await this._emitUnevaluatedDeny(errReq, failure, t0, telemetry, budget, EVALUATION_DENY_REASON[failure])
         continue
       }
 

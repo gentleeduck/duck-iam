@@ -854,3 +854,59 @@ describe('a check with no resource', () => {
     for (const m of metrics) expect(m).toMatchObject({ allowed: false, resource: '' })
   })
 })
+
+// A request the engine cannot read is the caller's input, not an engine fault, so a development decision says so.
+describe('a request the engine cannot read is denied as input', () => {
+  const failureOf = (result: boolean | AccessControl.IDecision) =>
+    typeof result === 'boolean' ? result : [result.allowed, result.failure]
+
+  it('says why', async () => {
+    const { engine } = build({ mode: 'development' }, [])
+    const decision = (await engine.check(
+      'u1',
+      'read',
+      REQUEST.resource,
+      undefined,
+      5 as never,
+    )) as AccessControl.IDecision
+    expect([decision.failure, decision.reason]).toEqual(['input', 'invalid request'])
+  })
+
+  it.each(FIELDS)('check() and authorize(), `%s`', async (_field, _denies, request) => {
+    const { engine, errors } = build({ mode: 'development' }, [])
+    const bad = request(5) as IamRequest.IAccessRequest
+    expect(failureOf(await engine.authorize(bad))).toEqual([false, 'input'])
+    if (_field !== 'subject.id') {
+      expect(failureOf(await engine.check('u1', bad.action, bad.resource, undefined, bad.scope))).toEqual([
+        false,
+        'input',
+      ])
+    }
+    expect(errors.length).toBeGreaterThan(0)
+  })
+
+  it('authorize(), roles that are no list', async () => {
+    const { engine } = build({ mode: 'development' }, [])
+    const bad = { ...REQUEST, subject: { ...REQUEST.subject, roles: 'staff' } } as unknown as IamRequest.IAccessRequest
+    expect(failureOf(await engine.authorize(bad))).toEqual([false, 'input'])
+  })
+
+  it('permissions(), a check `beforeEvaluate` makes unreadable', async () => {
+    const decisions: (string | undefined)[] = []
+    const { engine } = build({ mode: 'development' }, [], {
+      afterEvaluate: (_req, decision) => void decisions.push(decision.failure),
+      beforeEvaluate: (req) => ({ ...req, action: 5 as unknown as string }),
+    })
+    expect(await engine.permissions('u1', [{ action: 'read', resource: 'post' }])).toEqual({ 'read:post': false })
+    expect(decisions).toEqual(['input'])
+  })
+
+  it('CONTROL: a hook that throws is still an evaluation failure', async () => {
+    const { engine } = build({ mode: 'development' }, [], {
+      beforeEvaluate: () => {
+        throw new Error('down')
+      },
+    })
+    expect(failureOf(await engine.check('u1', 'read', REQUEST.resource))).toEqual([false, 'evaluation'])
+  })
+})
