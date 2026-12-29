@@ -58,3 +58,9 @@ weakness that 6.0.0 does not have. A role inherits the permissions of the roles 
 the engine held a role further down wherever a role above it was held, and that role then granted there by its own
 rules. Such a grant is now refused with `IAM_INHERITANCE_TOO_DEEP`, so its checks are denied, as for a grant of a role
 whose own chain is too deep. An app with such a catalog must shorten the chain.
+
+**Loading a subject with many scoped grants walks each role's place in the catalog once.** This is a weakness that
+6.0.0 does not have. The engine walked the roles below each role, and the scopes their permissions are gated at, once
+for every grant it loaded, so a subject with many grants of a large layered catalog took most of a second to load, or
+seconds, on each cold load and on each `authorize()` of a subject the caller built. That walk is now kept per role list.
+No app needs to change.

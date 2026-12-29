@@ -470,11 +470,12 @@ function inheritedPlaces(
  * Under `scopeCombine: 'override'` it is held at `at` instead, since a narrower grant would take the roles held at `at`
  * from every request below it, and the roles held at `at` take the ones held above it. In a cycle of `inherits` the
  * assigned role is one of the roles below too: its own permissions come back to it through the roles between, so they
- * and it are held where those answer. Holding a role there grants nothing more, since each permission of the role below
- * is one of the role above already, gated alike.
+ * and it are held where those answer.
+ * Holding a role there grants nothing more: every role a role above reaches is within {@link MAX_INHERITANCE_DEPTH} of
+ * it, see {@link belowsOf}, so each permission of the role below is one of the role above already, gated alike.
  * NOTE: the assigned role keeps the scope it was assigned at, as in 6.0.0, and is held elsewhere only where its own
- * permissions come back to it. Every role a role above reaches is within {@link MAX_INHERITANCE_DEPTH} of it, or the
- * grant is refused with `IAM_INHERITANCE_TOO_DEEP`, so each permission it passes on is one of the role above.
+ * permissions come back to it. A role that declares its own scope is held there, but the roles above it, the assigned
+ * one among them, are not, so a deny that should hold there must target that role.
  */
 function placesOf(
   deps: IClosingDeps,
@@ -511,25 +512,15 @@ function placesOf(
     places.push([role, at])
   }
   for (const role of closure) if (role !== assigned) hold(role, tags.get(role))
-  const inClosure = new Set(closure)
-  const gates = new Map<string, ReadonlySet<string | undefined>>()
   for (const above of closure) {
     const at = tags.get(above)
-    // A grant at `''` or at none is held nowhere, so nothing reaches anything through it.
+    // A role held at `''` or at none is held nowhere, so nothing reaches anything through it.
     if (typeof at !== 'string' || at === '') continue
-    // SECURITY: `rolesToPolicy` gives a role the permissions of the roles at most MAX_INHERITANCE_DEPTH levels below it
-    // alone. One met further down was held where a permission it does not pass on reached, and granted there by its
-    // own rules. So it is refused, as `resolveEffectiveRoles` refuses one too deep below the assigned role.
-    const tooFar = roleOutOfReach([above], byId)
-    if (tooFar !== undefined) throwIamError('IAM_INHERITANCE_TOO_DEEP', { ...tooFar, limit: MAX_INHERITANCE_DEPTH })
-    const visited = new Set([above])
-    const next = [...inheritsOf(byId, above)]
-    for (let below = next.pop(); below !== undefined; below = next.pop()) {
-      if (visited.has(below) || !inClosure.has(below)) continue
-      visited.add(below)
-      next.push(...inheritsOf(byId, below))
+    const belows = belowsOf(allRoles, byId, above)
+    for (let i = 0; i < belows.length; i++) {
+      const [below, passed] = belows[i] as IReached
       const own = tags.get(below)
-      for (const gate of gatesBelow(byId, inClosure, gates, below)) {
+      for (const gate of passed) {
         if (gate === undefined || grantReaches(gate, at, mode)) hold(below, at)
         else if (mode === 'hierarchical' && grantReaches(at, gate, mode)) {
           // Held at `own` already when it covers `gate`, unless override lets the roles held at `at` shadow it.
@@ -541,6 +532,59 @@ function placesOf(
     }
   }
   return places
+}
+
+/** A role below another, and the scopes the permissions it passes on are gated at; see {@link belowsOf}. */
+type IReached = readonly [below: string, gates: ReadonlySet<string | undefined>]
+
+/**
+ * {@link belowsOf} and {@link gatesBelow}, per role list and role.
+ * PERF: neither depends on the grant, its role or its scope, so a role met in the closures of many grants is walked
+ * once for all of them.
+ */
+const reaches = new WeakMap<
+  readonly AccessControl.IRole[],
+  {
+    readonly belows: Map<string, readonly IReached[]>
+    readonly gates: Map<string, ReadonlySet<string | undefined>>
+  }
+>()
+
+/**
+ * The roles below `above`, in the order a walk down from it meets them, each with the scopes the permissions it
+ * passes on are gated at, as {@link gatesBelow} reads them.
+ * SECURITY: `rolesToPolicy` gives a role the permissions of the roles at most {@link MAX_INHERITANCE_DEPTH} levels
+ * below it alone. A role the walk met further down than that was held where a permission it does not pass on reached,
+ * and granted there by its own rules. So a role that reaches another only past the limit is refused with
+ * `IAM_INHERITANCE_TOO_DEEP`, as `resolveEffectiveRoles` refuses one too deep below the assigned role. Every role
+ * `above` reaches is then within the limit, and its permissions are among those of `above`.
+ */
+function belowsOf(
+  allRoles: readonly AccessControl.IRole[],
+  byId: ReadonlyMap<string, AccessControl.IRole>,
+  above: string,
+): readonly IReached[] {
+  let memo = reaches.get(allRoles)
+  if (memo === undefined) {
+    memo = { belows: new Map(), gates: new Map() }
+    reaches.set(allRoles, memo)
+  }
+  const known = memo.belows.get(above)
+  if (known !== undefined) return known
+  const tooFar = roleOutOfReach([above], byId)
+  if (tooFar !== undefined) throwIamError('IAM_INHERITANCE_TOO_DEEP', { ...tooFar, limit: MAX_INHERITANCE_DEPTH })
+  const belows: IReached[] = []
+  const visited = new Set([above])
+  const next = [...inheritsOf(byId, above)]
+  for (let below = next.pop(); below !== undefined; below = next.pop()) {
+    if (visited.has(below) || !byId.has(below)) continue
+    visited.add(below)
+    next.push(...inheritsOf(byId, below))
+    belows.push([below, gatesBelow(byId, memo.gates, below)])
+  }
+  // Checked here, as for closureOfOne, so no id a caller makes up gets an entry.
+  if (byId.has(above)) memo.belows.set(above, belows)
+  return belows
 }
 
 /**
@@ -565,13 +609,12 @@ function namesAScope(byId: ReadonlyMap<string, AccessControl.IRole>, closure: re
 
 /**
  * The scope each permission `id`'s role passes on is gated at, as `rolesToPolicy` gates it: its own and those of every
- * role below it in `inClosure`. `undefined` for one gated nowhere. Kept in `gates` for the one {@link placesOf} call.
- * NOTE: in a cycle these are the permissions of the assigned role too. They come back to it through the roles between,
- * which carry them by their own rules.
+ * role below it. `undefined` for one gated nowhere. Kept in `gates`, per role list.
+ * NOTE: in a cycle these are the permissions of the role a walk started from too. They come back to it through the
+ * roles between, which carry them by their own rules.
  */
 function gatesBelow(
   byId: ReadonlyMap<string, AccessControl.IRole>,
-  inClosure: ReadonlySet<string>,
   gates: Map<string, ReadonlySet<string | undefined>>,
   id: string,
 ): ReadonlySet<string | undefined> {
@@ -588,7 +631,7 @@ function gatesBelow(
       }
     }
     for (const below of inheritsOf(byId, owner)) {
-      if (visited.has(below) || !inClosure.has(below)) continue
+      if (visited.has(below) || !byId.has(below)) continue
       visited.add(below)
       next.push(below)
     }

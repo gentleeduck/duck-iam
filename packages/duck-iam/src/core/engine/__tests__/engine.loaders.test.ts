@@ -503,3 +503,50 @@ describe('resolveSubject: maxConcurrentSubjectLoads cap', () => {
     await expect(Promise.all(loads)).resolves.toHaveLength(3)
   })
 })
+
+// PERF: the roles below each role, and the scopes their permissions are gated at, depend on the role list alone. Walked
+// per grant, a subject with many grants of a large layered catalog took seconds to load.
+describe('the place walk of scoped grants', () => {
+  it('reads each role once per role list, however many grants hold it', async () => {
+    const { IamMemoryAdapter } = await import('../../../adapters/memory')
+    const { IamEngine } = await import('../engine')
+    const LAYERS = 4
+    const WIDTH = 4
+    const id = (layer: number, at: number) => `r${layer}-${at}`
+    let reads = 0
+    const roles: AccessControl.IRole[] = []
+    for (let layer = 0; layer < LAYERS; layer++) {
+      for (let at = 0; at < WIDTH; at++) {
+        const permissions = layer === LAYERS - 1 ? [{ action: 'read', resource: 'doc', scope: `p-${at}` }] : []
+        const role = {
+          id: id(layer, at),
+          name: id(layer, at),
+          scope: `org-${layer}-${at}`,
+          ...(layer < LAYERS - 1 && { inherits: Array.from({ length: WIDTH }, (_, k) => id(layer + 1, k)) }),
+        } as AccessControl.IRole
+        Object.defineProperty(role, 'permissions', {
+          enumerable: true,
+          get: () => {
+            reads++
+            return permissions
+          },
+        })
+        roles.push(role)
+      }
+    }
+    const readsFor = async (grants: number): Promise<number> => {
+      const list = [...roles]
+      const adapter = new IamMemoryAdapter({})
+      vi.spyOn(adapter, 'listRoles').mockImplementation(async () => list)
+      vi.spyOn(adapter, 'getSubjectScopedRoles').mockImplementation(async () =>
+        Array.from({ length: grants }, (_, i) => ({ role: id(0, i % WIDTH), scope: `t-${i}` })),
+      )
+      const engine = new IamEngine({ adapter })
+      reads = 0
+      await engine.getEffectiveRoles('alice', 't-1')
+      return reads
+    }
+    const few = await readsFor(WIDTH)
+    expect(await readsFor(40 * WIDTH)).toBe(few)
+  })
+})
