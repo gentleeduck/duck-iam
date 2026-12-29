@@ -354,7 +354,9 @@ Otherwise every call is independent:
 </Callout>
 
 <Callout tone="warning" title="`setSubjectAttributes` can lose a concurrent write">
-  The merge is `{ ...existing, ...attrs }` computed in the adapter between a read and an upsert. Two concurrent patches to the same subject can leave only one. Wrap the call in an interactive transaction with `SELECT … FOR UPDATE` semantics, or write the patch with a raw `jsonb ||`, if that matters for your workload.
+  The merge is `{ ...existing, ...attrs }` computed in the adapter between a read and an upsert. Two concurrent patches to the same subject can leave only one. Where that matters, use the Serializable transaction with a retry on `P2034` that [Subject attributes](/duck-iam/advanced/engine/admin#subject-attributes) shows. A row lock such as `SELECT … FOR UPDATE` is not enough: a subject's first bag has no row to lock yet, so a write made at the same moment as the first one is lost.
+
+  A write of your own goes around the engine, so end it with a cache clear, as that recipe does. `engine.admin.invalidateSubjects([subjectId])` reaches every engine through the invalidator. Without it, every engine that already checked that subject, the writing one included, keeps the old bag for up to `cacheTTL`. On a subject column that ignores case, such as `citext`, call `engine.cache.invalidateRoles()` instead, which drops every cached subject.
 </Callout>
 
 ### `deleteRole` and a write made meanwhile
