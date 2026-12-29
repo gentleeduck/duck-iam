@@ -145,7 +145,12 @@ A missing key means **denied**. Every `can()` in every client below grants only 
     export function TeamShell({ team, docs, children }: { team: string; docs: readonly Doc[]; children: React.ReactNode }) {
       const ids = docs.map((doc) => doc.id).join(',')
       const { permissions, loading, error } = usePermissions(
-        () => fetch(`/api/permissions?${new URLSearchParams({ team, docs: ids })}`).then((r) => r.json()),
+        async () => {
+          const res = await fetch(`/api/permissions?${new URLSearchParams({ team, docs: ids })}`)
+          // A 401, 403 or 500 answers JSON too. Throw, so `error` is set, rather than read it as a map that grants nothing.
+          if (!res.ok) throw new Error(`permissions: ${res.status}`)
+          return res.json()
+        },
         [team, ids],
       )
 
@@ -175,8 +180,10 @@ export const { createAccessPlugin, provideAccess, useAccess, Can, Cannot } = cre
 ```
 
 ```ts title="src/main.ts"
-const permissions = await fetch('/api/permissions?team=acme.design&docs=doc-1,doc-2').then((r) => r.json())
-app.use(createAccessPlugin(permissions))
+const res = await fetch('/api/permissions?team=acme.design&docs=doc-1,doc-2')
+// A 401, 403 or 500 answers JSON too: never read it as the map.
+if (!res.ok) throw new Error(`permissions: ${res.status}`)
+app.use(createAccessPlugin(await res.json()))
 ```
 
 The plugin provides the state app-wide and registers `$can` and `$cannot` as global properties, so templates can call them without importing anything:
@@ -197,7 +204,10 @@ const { can, update } = useAccess()
 
 watch(team, async (next) => {
   const query = new URLSearchParams({ team: next, docs: ids.value.join(',') })
-  update(await fetch(`/api/permissions?${query}`).then((r) => r.json()))
+  const res = await fetch(`/api/permissions?${query}`)
+  // A 401, 403 or 500 answers JSON too: never read it as the map.
+  if (!res.ok) throw new Error(`permissions: ${res.status}`)
+  update(await res.json())
 })
 ```
 
