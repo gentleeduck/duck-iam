@@ -4,13 +4,13 @@ import { toError, toErrorMessage } from '../../core/errors/normalize'
 import type { AccessControl, IamClient, IamPrimitives, IamRequest } from '../../core/types'
 import { refuseScopeInEnvironment } from '../../shared/environment-scope'
 import { isThenable } from '../../shared/hook-answer'
+import { iamNormalizeIp } from '../../shared/ip'
 import { normalizePathname, pathIsAmbiguous, resourceOfPath } from '../../shared/request-path'
 import { IAM_RESERVED_REFUSAL } from '../../shared/reserved'
 import { resourceIdOf } from '../../shared/resource-id'
-import { iamNormalizeIp } from './ip'
 import { type IamKnownOptions, iamAssertBooleanOption, iamAssertKnownOptions } from './known-options'
 
-export { iamNormalizeIp } from './ip'
+export { iamNormalizeIp } from '../../shared/ip'
 
 /**
  * Audit types for the admin routers: `onAdminMutation` fires once per mutation (never on GET), on success or failure.

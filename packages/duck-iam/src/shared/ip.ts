@@ -7,6 +7,8 @@
  * a port and brackets are taken off, an IPv4 address mapped into IPv6 becomes the IPv4 address, and IPv6 is written in
  * lower case with its longest run of zero groups as `::` (RFC 5952). Text that names no address, or names one in a way
  * some reader takes otherwise, such as `01.2.3.4`, which some read as octal, gives `undefined`.
+ * SECURITY: a condition on `environment.ip` written in another spelling, such as a deny on `'::ffff:10.0.0.5'`, never
+ * matches the address the request now carries, so `validatePolicy` warns for one and names the spelling to write.
  * NOTE: written here rather than with `node:net`, since the integrations run on edge runtimes too.
  *
  * @param text - The address as a header or the framework reports it, trimmed, with no list around it.

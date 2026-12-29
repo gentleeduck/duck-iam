@@ -199,7 +199,7 @@ describe('iamExtractEnvironment gives one spelling of each address', () => {
     expect(iamExtractEnvironment({ ip: raw }, { trustProxy: true }).ip).toBeUndefined()
   })
 
-  it('a deny on 1.2.3.4 holds for the client a dual-stack listener reports as ::ffff:1.2.3.4', async () => {
+  it('a deny written in the one spelling holds for the client however the address arrives', async () => {
     const adapter = new IamMemoryAdapter({
       assignments: { u: ['reader'] },
       policies: [
@@ -210,7 +210,7 @@ describe('iamExtractEnvironment gives one spelling of each address', () => {
           rules: [
             {
               actions: ['*'],
-              conditions: { all: [{ field: 'environment.ip', operator: 'in', value: ['1.2.3.4'] }] },
+              conditions: { all: [{ field: 'environment.ip', operator: 'in', value: ['1.2.3.4', '2001:db8::1'] }] },
               effect: 'deny',
               id: 'blocked',
               priority: 10,
@@ -233,8 +233,11 @@ describe('iamExtractEnvironment gives one spelling of each address', () => {
     const env = (ip: string) => iamExtractEnvironment({ ip }, { trustProxy: true })
     expect(await engine.can('u', 'read', { attributes: {}, type: 'post' }, env('::ffff:1.2.3.4'))).toBe(false)
     expect(await engine.can('u', 'read', { attributes: {}, type: 'post' }, env('1.2.3.4:5678'))).toBe(false)
+    expect(await engine.can('u', 'read', { attributes: {}, type: 'post' }, env('[2001:db8::1]:443'))).toBe(false)
+    expect(await engine.can('u', 'read', { attributes: {}, type: 'post' }, env('2001:DB8:0:0:0:0:0:1'))).toBe(false)
     // Control: another address is allowed.
     expect(await engine.can('u', 'read', { attributes: {}, type: 'post' }, env('::ffff:1.2.3.5'))).toBe(true)
+    expect(await engine.can('u', 'read', { attributes: {}, type: 'post' }, env('[2001:db8::2]:443'))).toBe(true)
   })
 })
 

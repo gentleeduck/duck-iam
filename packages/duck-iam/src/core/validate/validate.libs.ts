@@ -1,3 +1,4 @@
+import { iamNormalizeIp } from '../../shared/ip'
 import {
   detectCatastrophicRegex,
   MAX_CONDITION_DEPTH,
@@ -253,6 +254,106 @@ function warnDollarListEntry(
       'isOwner()',
     path: `${path}[${i}]`,
   })
+}
+
+/** What the request's `environment.ip` holds, for the warnings below. */
+const IP_SPELLING =
+  'environment.ip holds an address with no port and no brackets, an IPv4-mapped one as IPv4, and IPv6 in lower case ' +
+  'with its zeros compressed'
+
+/**
+ * Warns for an operand of a condition on `environment.ip` that the request never carries in that spelling, naming the
+ * spelling to write.
+ * SECURITY: the server integrations give `environment.ip` in one spelling, see {@link iamNormalizeIp}. A deny an app
+ * wrote as `'::ffff:10.0.0.5'`, to match what a dual-stack listener reported, matches nothing once the request carries
+ * `'10.0.0.5'`, and lets the client in. A warning, not an error, so a stored row still loads.
+ */
+function warnIpSpelling(operator: unknown, value: unknown, path: string, issues: IamValidate.IIssue[]): void {
+  const warn = (at: string, message: string): void => {
+    issues.push({ type: 'warning', code: 'UNRESOLVABLE_VALUE', message: `${message}. ${IP_SPELLING}`, path: at })
+  }
+  switch (operator) {
+    case 'eq':
+    case 'neq':
+      // A `$` value is read from the request; it is no spelling of an address.
+      if (typeof value === 'string' && !value.startsWith('$')) {
+        const problem = wholeIpProblem(value)
+        if (problem !== undefined) warn(path, `Condition value ${problem}`)
+      }
+      return
+    case 'in':
+    case 'nin':
+      if (!Array.isArray(value)) return
+      for (const [i, entry] of value.entries()) {
+        const problem = typeof entry === 'string' ? wholeIpProblem(entry) : undefined
+        if (problem !== undefined) warn(`${path}[${i}]`, `Condition value[${i}] ${problem}`)
+      }
+      return
+    case 'starts_with':
+    case 'ends_with':
+    case 'contains':
+      if (typeof value === 'string' && !value.startsWith('$')) {
+        const problem = partIpProblem(value)
+        if (problem !== undefined) warn(path, `Condition value ${problem}`)
+      }
+      return
+    case 'matches':
+      if (typeof value === 'string' && !value.startsWith('$')) {
+        const problem = patternIpProblem(value)
+        if (problem !== undefined) warn(path, `Condition pattern ${JSON.stringify(value)} ${problem}`)
+      }
+      return
+  }
+}
+
+/** Why a whole address is never what `environment.ip` holds, naming the spelling it does hold, or `undefined`. */
+function wholeIpProblem(text: string): string | undefined {
+  const canonical = iamNormalizeIp(text)
+  if (canonical === text) return undefined
+  if (canonical === undefined) return `${JSON.stringify(text)} names no address, so environment.ip never equals it`
+  return `${JSON.stringify(text)} never equals environment.ip: write ${JSON.stringify(canonical)}`
+}
+
+/** `::ffff:` where an IPv4-mapped address starts it, not inside an address such as `1::ffff:2`. */
+const MAPPED_PREFIX = /(?<![0-9A-Fa-f])::ffff:/i
+
+/** Why part of an address is never part of what `environment.ip` holds, or `undefined`. */
+function partIpProblem(text: string): string | undefined {
+  const canonical = iamNormalizeIp(text)
+  if (canonical !== undefined && canonical !== text) {
+    return `${JSON.stringify(text)} is no part of environment.ip: write ${JSON.stringify(canonical)}`
+  }
+  const why = MAPPED_PREFIX.test(text)
+    ? 'holds "::ffff:", and an IPv4-mapped address arrives as IPv4'
+    : /[[\]]/.test(text)
+      ? 'holds a bracket'
+      : text.includes(':') && text.includes('.')
+        ? 'holds a port or an IPv4 address inside IPv6'
+        : /[A-Z]/.test(text)
+          ? `is in capitals: write ${JSON.stringify(text.toLowerCase())}`
+          : text.includes(':') && /(?:^|:)0[0-9a-f]/.test(text)
+            ? 'writes an IPv6 group with a leading zero'
+            : undefined
+  return why === undefined ? undefined : `${JSON.stringify(text)} ${why}, so environment.ip never holds it`
+}
+
+/**
+ * Why a pattern matches only spellings `environment.ip` never holds, or `undefined`.
+ * NOTE: a character class such as `[0-9]` is no bracket of the address, so only an escaped `\[` or `\]` is one, and a
+ * pattern that asks for an escaped dot and a colon both asks for a port or an IPv4 address inside IPv6.
+ */
+function patternIpProblem(pattern: string): string | undefined {
+  // The colon of a group such as `(?:` or `(?<name>` is no colon of the address.
+  const bare = pattern.replace(/\(\?(?:[:=!]|<[=!]|<[^>]*>)/g, '(')
+  if (MAPPED_PREFIX.test(bare)) return 'asks for "::ffff:", and an IPv4-mapped address arrives as IPv4'
+  if (/\\[[\]]/.test(bare)) return 'asks for a bracket, and environment.ip holds none'
+  if (bare.includes('\\.') && bare.includes(':')) {
+    return 'asks for a dot and a colon, so a port or an IPv4 address inside IPv6, and environment.ip holds neither'
+  }
+  if (/(?<![\\0-9A-Fa-f])[0-9A-Fa-f]*[A-F][0-9A-Fa-f]*:|:[0-9A-Fa-f]*[A-F]/.test(bare)) {
+    return 'asks for IPv6 in capitals, and environment.ip holds it in lower case'
+  }
+  return undefined
 }
 
 /** Whether `path` starts with a root a condition reads: `subject`, `resource`, `environment`, `action` or `scope`. */
@@ -573,6 +674,7 @@ export function validateConditionItem(input: unknown, path: string, issues: IamV
     if ((obj.operator === 'in' || obj.operator === 'nin') && Array.isArray(obj.value)) {
       warnDollarListEntry(obj.operator, obj.value, `${path}.value`, issues)
     }
+    if (obj.field === 'environment.ip') warnIpSpelling(obj.operator, obj.value, `${path}.value`, issues)
   } else {
     validateConditionGroup(input, path, issues, depth)
   }
