@@ -455,10 +455,10 @@ export function PostActions() {
 
 ## Debugging with explain
 
-When a decision surprises you, `engine.explain()` returns the whole trace. It works in development mode only and throws the coded `IAM_ENGINE_EXPLAIN_UNAVAILABLE` otherwise. The engine from step 4 runs in production mode, so make a second one over the same adapter:
+When a decision surprises you, `engine.explain()` returns the whole trace. It works in development mode only and throws the coded `IAM_ENGINE_EXPLAIN_UNAVAILABLE` otherwise. The engine from step 4 runs in production mode, so make a second one over the same adapter, with only `mode` changed. Pass every other option your real engine has, such as `policyCombine`, `defaultEffect` or the scope modes, or its trace can disagree with it. Give it `cacheTTL: 0` as well: it keeps a cache of its own, which no write through `engine` clears, so its trace would show what the store held when it last read it.
 
 ```ts
-const debugEngine = access.createEngine({ adapter, mode: 'development' })
+const debugEngine = access.createEngine({ adapter, mode: 'development', cacheTTL: 0 })
 
 const trace = await debugEngine.explain('user-dana', 'delete', {
   type: 'post',
