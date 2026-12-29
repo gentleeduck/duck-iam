@@ -103,9 +103,31 @@ export function plainWith<T extends object>(value: T, fields: Partial<T>): T {
   const keys = Object.getOwnPropertyNames(value)
   for (let i = 0; i < keys.length; i++) {
     const key = keys[i] as string
-    if (!Object.hasOwn(fields, key)) copiedField(value, copy, key, (item) => item)
+    if (!Object.hasOwn(fields, key)) copiedField(value, copy, key, sameItem)
   }
   return Object.assign(copy, fields) as T
+}
+
+/**
+ * {@link plainWith} of `value` with no other fields: a copy of a plain object, or of one without a prototype, one level
+ * deep.
+ * PERF: on the path of every check with no hook wired, for the environment and each bag of attributes, so the usual
+ * key is set as it is read.
+ */
+export function ownCopy<T extends object>(value: T): T {
+  const copy: Record<string, unknown> = Object.getPrototypeOf(value) === null ? Object.create(null) : {}
+  const keys = Object.getOwnPropertyNames(value)
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i] as string
+    if (key === 'then' || key === '__proto__') copiedField(value, copy, key, sameItem)
+    else copy[key] = (value as Record<string, unknown>)[key]
+  }
+  return copy as T
+}
+
+/** The item as it is, for a copy one level deep. */
+function sameItem(item: unknown): unknown {
+  return item
 }
 
 /**
@@ -164,12 +186,42 @@ export function withHeldRoles(
 
 /**
  * A copy of a cached subject that a hook or a caller may write to: every list and plain object in it is new, at any
- * depth, since a condition can read at any depth. An object of a class is kept, as the engine reads it through.
+ * depth, since a condition can read at any depth. An object of a class is kept, as the engine reads it through, but for
+ * a subject, or a grant among its scoped roles, of a class: its copy reads it through, with the fields that decide a
+ * check copied, read once; see pinnedCopy.
  * SECURITY: the cached subject serves every check of that person until `cacheTTL` ends. A role a hook pushed onto it
  * would be held on all of them, and one it spliced out would stay out.
  */
 export function detachedSubject(subject: IamRequest.ISubject): IamRequest.ISubject {
-  return copyRoot(subject) as IamRequest.ISubject
+  const copy = pinnedCopy(subject, SUBJECT_FIELDS, 'subject.')
+  const grants: unknown = typeof copy === 'object' && copy !== null ? copy.scopedRoles : undefined
+  // The list is a copy, so its grants may be set on it.
+  if (Array.isArray(grants)) {
+    for (let i = 0; i < grants.length; i++) {
+      grants[i] = pinnedCopy(grants[i], GRANT_FIELDS, `subject.scopedRoles.${i}.`)
+    }
+  }
+  return copy
+}
+
+/** The fields of a subject, a resource and a grant that decide a check; see {@link pinnedCopy}. */
+const SUBJECT_FIELDS = ['attributes', 'id', 'roles', 'scopedRoles'] as const
+const RESOURCE_FIELDS = ['attributes', 'id', 'type'] as const
+const GRANT_FIELDS = ['attributes', 'role', 'scope'] as const
+
+/**
+ * {@link copyRoot} of `value`, a subject, a resource or a grant. One of a class is read through, as {@link copyWith}
+ * reads it, but for `fields`, which are read once, as {@link readField} reads them, and copied.
+ * SECURITY: a check reads the request after its first await. Read through, a subject of a class whose roles the caller
+ * set again for its next check while this one ran was checked with that one's roles.
+ */
+function pinnedCopy<T>(value: T, fields: readonly string[], path: string): T {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return copyRoot(value) as T
+  const proto = Object.getPrototypeOf(value)
+  if (proto === Object.prototype || proto === null) return copyRoot(value) as T
+  const pinned: Record<string, unknown> = {}
+  for (const key of fields) pinned[key] = copyRoot(readField(value, key, `${path}${key}`))
+  return copyWith(value, pinned as Partial<T & object>, path) as T
 }
 
 /**
@@ -231,7 +283,7 @@ export function plainParts<TAction extends string, TResource extends string, TSc
   return {
     action,
     environment: copyRoot(environment) as IamRequest.IEnvironment | undefined,
-    resource: copyRoot(resource) as IamRequest.IResource<TResource>,
+    resource: pinnedCopy(resource, RESOURCE_FIELDS, 'resource.'),
     scope,
     subject,
   }

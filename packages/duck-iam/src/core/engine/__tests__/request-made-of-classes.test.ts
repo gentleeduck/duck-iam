@@ -137,7 +137,10 @@ describe.each(ENGINES)('%s: a request that is made of classes', (_mode, config) 
     }
   })
 
-  it('a hook is given the very objects of the request, unless the engine has to add to one', async () => {
+  // SECURITY: a subject or a resource of a class is read through, but for the fields that decide the check, which are
+  // read once at the call. Read through, a subject whose roles the caller set again while the check ran was checked
+  // with those.
+  it('a hook is given the objects of the request read through, with what decides the check read once', async () => {
     const seen: IamRequest.IAccessRequest[] = []
     const { engine } = build(config, 'subject.id', 'u1', { onDeny: (req) => void seen.push(req) })
     const resource = asRow(REQUEST.resource)
@@ -147,8 +150,13 @@ describe.each(ENGINES)('%s: a request that is made of classes', (_mode, config) 
     await engine.authorize(request)
     expect(seen).toHaveLength(1)
     expect(seen[0]?.environment).toBe(environment)
-    expect(seen[0]?.resource).toBe(resource)
-    expect(seen[0]?.subject).toBe(subject)
+    const handed = seen[0] as IamRequest.IAccessRequest & { subject: { plan?: unknown } }
+    // Compared by identity alone: a getter of the row throws, as a relation that was not loaded does.
+    expect([handed.resource === resource, handed.subject === subject]).toEqual([false, false])
+    const { attributes, id, type } = handed.resource
+    expect({ attributes: { status: attributes.status }, id, type }).toEqual(REQUEST.resource)
+    expect([handed.subject.id, handed.subject.roles, handed.subject.plan]).toEqual(['u1', ['staff'], 'free'])
+    expect(handed.subject.roles === subject.roles).toBe(false)
   })
 
   it('in can() and permissions(), with a row of the adapter as the attributes', async () => {

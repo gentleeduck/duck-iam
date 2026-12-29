@@ -52,6 +52,7 @@ import {
   enrichSubjectWithScopedRoles,
   environmentWithNow,
   joinInFlight,
+  ownCopy,
   plainCopy,
   plainParts,
   plainRequest,
@@ -288,7 +289,8 @@ function handedRequest<TAction extends string, TResource extends string, TScope 
 
 /**
  * `request`, the caller's, read into a request of the engine's own, each field once, as {@link readField} reads it
- * once assertOwnRequest has passed it. Its objects are the caller's.
+ * once assertOwnRequest has passed it, and what decides the check copied one level deep; see {@link resourceRead},
+ * {@link subjectRead} and {@link bagRead}.
  * SECURITY: read again after an await, a scope the caller set again while the check ran, or a getter that answered
  * another each time, was read once for the merge of the scoped roles and again for the evaluation.
  */
@@ -296,53 +298,165 @@ function requestRead<TAction extends string, TResource extends string, TScope ex
   request: IamRequest.IAccessRequest<TAction, TResource, TScope>,
 ): IamRequest.IAccessRequest<TAction, TResource, TScope> {
   const { action, environment, resource, scope, subject } = request
-  return { action, environment, resource: resourceRead(resource), scope, subject: subjectRead(subject) }
+  return {
+    action,
+    environment: bagRead(environment),
+    resource: resourceRead(resource),
+    scope,
+    subject: subjectRead(subject),
+  }
 }
 
 /**
- * `resource`, the caller's, with its fields read once into one of the engine's own, one level deep, when it is plain:
- * the type and the id the check is looked up by, and the attributes the conditions read, the caller's object.
- * SECURITY: read again after an await, a resource the caller reused for its next check while this one ran, its id and
- * its attributes set again, was checked as that one. Every own key is kept, also one that is not enumerable, as the
- * evaluation reads them; see plainWith. One of a class, or with no prototype, is read through, as 6.0.0 read it.
- * PERF: a resource that holds no key besides these three, the usual one, is read into an object of one shape.
+ * `value`, an environment or the attributes of the caller's, copied one level deep when it is plain or has no
+ * prototype: every own key read once, one that is not enumerable too, and no prototype where it had none. What it holds
+ * is the caller's. One of a class is kept, as a condition reads its getters, which a copy lacks.
+ * SECURITY: a check reads the caller's request after its first await. An app that reuses one request object for its
+ * checks, as a session's cached subject, and changes it for the next while one runs, changed the one under way. A value
+ * nested below this level is read when the conditions run, as 6.0.0 read it, so it must not change until the check
+ * answers.
+ */
+function bagRead<T>(value: T): T {
+  if (typeof value !== 'object' || value === null) return value
+  const proto = Object.getPrototypeOf(value)
+  return proto === Object.prototype || proto === null ? ownCopy(value) : value
+}
+
+/**
+ * `list`, a list of the caller's, as {@link bagRead} copies a value: a new list of its items. One that holds a field
+ * other than its items, or a hole, or is of a class or of another realm, is copied as the hooks are handed one.
+ * PERF: to find every field of a list costs more than the copy of its items on Node, so a list is copied as it is read.
+ */
+function listRead(list: unknown): unknown {
+  if (!Array.isArray(list)) return list
+  if (Object.getPrototypeOf(list) === Array.prototype) {
+    const keys = Object.getOwnPropertyNames(list)
+    const length = list.length
+    if (keys.length === length + 1 && keys[length] === 'length') {
+      const items: unknown[] = []
+      for (let i = 0; i < length; i++) items.push(list[i])
+      return items
+    }
+  }
+  return plainCopy(list)
+}
+
+/** `grants`, the scoped roles of a subject of the caller's: the list, and each grant in it, as {@link bagRead} copies. */
+function grantsRead(grants: unknown): unknown {
+  const list = listRead(grants)
+  if (!Array.isArray(list)) return list
+  for (let i = 0; i < list.length; i++) {
+    const grant: unknown = list[i]
+    if (typeof grant !== 'object' || grant === null || Array.isArray(grant)) continue
+    const proto = Object.getPrototypeOf(grant)
+    list[i] =
+      proto === Object.prototype || proto === null
+        ? ownCopy(grant)
+        : withFields(
+            grant as IamRequest.IScopedRole,
+            {
+              attributes: readField(grant, 'attributes', `subject.scopedRoles.${i}.attributes`),
+              role: readField(grant, 'role', `subject.scopedRoles.${i}.role`),
+              scope: readField(grant, 'scope', `subject.scopedRoles.${i}.scope`),
+            } as Partial<IamRequest.IScopedRole>,
+            `subject.scopedRoles.${i}.`,
+          )
+  }
+  return list
+}
+
+/**
+ * `resource`, the caller's, read once into one of the engine's own: its type and its id, which the check is looked up
+ * by, and its attributes, which the conditions read, copied as {@link bagRead} copies them. Every own key is kept, also
+ * one that is not enumerable, and a resource without a prototype gets a copy without one. One of a class is read
+ * through, as 6.0.0 read it, but for these three, which are read once, as {@link readField} reads them.
+ * SECURITY: see bagRead. A resource the caller reused for its next check while this one ran, its id and its attributes
+ * set again, was checked as that one.
+ * PERF: a plain resource that holds no key besides these three, the usual one, is read into an object of one shape.
  */
 function resourceRead<TResource extends string>(
   resource: IamRequest.IResource<TResource>,
 ): IamRequest.IResource<TResource> {
-  if (typeof resource !== 'object' || resource === null || !isPlain(resource)) return resource
+  if (typeof resource !== 'object' || resource === null) return resource
+  if (!isPlain(resource)) {
+    if (Object.getPrototypeOf(resource) !== null) {
+      return withFields(
+        resource,
+        {
+          attributes: bagRead(readField(resource, 'attributes', 'resource.attributes')),
+          id: readField(resource, 'id', 'resource.id'),
+          type: readField(resource, 'type', 'resource.type'),
+        } as Partial<IamRequest.IResource<TResource>>,
+        'resource.',
+      )
+    }
+    return withBag(ownCopy(resource))
+  }
   // Read only where it is the resource's own, as readField reads it: a key it lacks is not read off Object.prototype.
   const keys = Object.getOwnPropertyNames(resource)
   let held = 0
   for (let i = 0; i < keys.length; i++) {
     const key = keys[i]
     if (key === 'type' || key === 'attributes') held++
-    else if (key !== 'id') return plainWith(resource, {})
+    else if (key !== 'id') return withBag(ownCopy(resource))
   }
-  if (held !== 2) return plainWith(resource, {})
-  const { attributes, type } = resource
+  if (held !== 2) return withBag(ownCopy(resource))
+  const { type } = resource
+  const attributes = bagRead(resource.attributes)
   return keys.length === 3 ? { attributes, id: resource.id, type } : { attributes, type }
 }
 
+/** `copy`, a copy the engine made of a resource or a subject, with its own `attributes` copied as bagRead copies. */
+function withBag<T extends { attributes?: unknown }>(copy: T): T {
+  if (Object.hasOwn(copy, 'attributes')) (copy as Own<T>).attributes = bagRead(copy.attributes) as T['attributes']
+  return copy
+}
+
 /**
- * `subject`, one `authorize()` was handed, read as {@link resourceRead} reads a resource: its id, its roles and its
- * scoped roles, which decide what it holds, and its attributes, read once. The lists and the attributes are the
- * caller's own.
- * SECURITY: read again after an await, a subject the caller filled in again for its next check while this one ran was
- * checked with that one's id and roles.
+ * `subject`, one `authorize()` was handed, read as {@link resourceRead} reads a resource: its id, and its roles, its
+ * scoped roles and its attributes, which decide what it holds and what the conditions read, copied one level deep;
+ * see {@link listRead} and {@link grantsRead}.
+ * SECURITY: see bagRead. A subject the caller filled in again for its next check while this one ran, or whose role
+ * list it changed, was checked with that one's id and roles.
  */
 function subjectRead(subject: IamRequest.ISubject): IamRequest.ISubject {
-  if (typeof subject !== 'object' || subject === null || !isPlain(subject)) return subject
+  if (typeof subject !== 'object' || subject === null) return subject
+  if (!isPlain(subject)) {
+    if (Object.getPrototypeOf(subject) !== null) {
+      return withFields(
+        subject,
+        {
+          attributes: bagRead(readField(subject, 'attributes', 'subject.attributes')),
+          id: readField(subject, 'id', 'subject.id'),
+          roles: listRead(readField(subject, 'roles', 'subject.roles')),
+          scopedRoles: grantsRead(readField(subject, 'scopedRoles', 'subject.scopedRoles')),
+        } as Partial<IamRequest.ISubject>,
+        'subject.',
+      )
+    }
+    return subjectLists(ownCopy(subject))
+  }
   const keys = Object.getOwnPropertyNames(subject)
   let held = 0
   for (let i = 0; i < keys.length; i++) {
     const key = keys[i]
     if (key === 'id' || key === 'roles' || key === 'attributes') held++
-    else if (key !== 'scopedRoles') return plainWith(subject, {})
+    else if (key !== 'scopedRoles') return subjectLists(ownCopy(subject))
   }
-  if (held !== 3) return plainWith(subject, {})
-  const { attributes, id, roles } = subject
-  return keys.length === 4 ? { attributes, id, roles, scopedRoles: subject.scopedRoles } : { attributes, id, roles }
+  if (held !== 3) return subjectLists(ownCopy(subject))
+  const { id } = subject
+  const roles = listRead(subject.roles) as string[]
+  if (keys.length === 3) return { attributes: bagRead(subject.attributes), id, roles }
+  const scopedRoles = grantsRead(subject.scopedRoles) as IamRequest.IScopedRole[]
+  return { attributes: bagRead(subject.attributes), id, roles, scopedRoles }
+}
+
+/** `copy`, a copy the engine made of a subject, with its own lists and attributes copied as {@link subjectRead} does. */
+function subjectLists(copy: IamRequest.ISubject): IamRequest.ISubject {
+  const own = copy as Own<IamRequest.ISubject>
+  if (Object.hasOwn(copy, 'roles')) own.roles = listRead(copy.roles) as string[]
+  if (Object.hasOwn(copy, 'scopedRoles')) own.scopedRoles = grantsRead(copy.scopedRoles) as IamRequest.IScopedRole[]
+  return withBag(own)
 }
 
 /**
@@ -350,15 +464,13 @@ function subjectRead(subject: IamRequest.ISubject): IamRequest.ISubject {
  * {@link ensureEnvNow} sets it, on `req` itself.
  * NOTE: every request this is handed is the engine's own: its copy at the call, the one it read the fields of the
  * caller's into, one `pinnedRequest` made, or one check of `permissions()`. So is every environment of one that is
- * plain or has no prototype, when `owned`, as each of those copied it, and the clock goes on it in place. Not `owned`,
- * the environment is the caller's, as no hook was handed the request, and it is copied as `ensureEnvNow` copies it. One
- * of a class is kept and read through, and one a hook froze or gave a `now` key of its own cannot be added to, so those
- * are copied too.
- * PERF: so a check allocates nothing here but the environment it had none of, or the caller's copy.
+ * plain or has no prototype, as each of those copied it, and the clock goes on it in place. One of a class is kept and
+ * read through, and one a hook froze or gave a `now` key of its own cannot be added to, so those are copied as
+ * `ensureEnvNow` copies one.
+ * PERF: so a check allocates nothing here but the environment it had none of.
  */
 function withNow<TAction extends string, TResource extends string, TScope extends string>(
   req: IamRequest.IAccessRequest<TAction, TResource, TScope>,
-  owned: boolean,
 ): IamRequest.IAccessRequest<TAction, TResource, TScope> {
   const given = req.environment
   if (given == null) {
@@ -366,7 +478,7 @@ function withNow<TAction extends string, TResource extends string, TScope extend
     return req
   }
   if (given.now != null) return req
-  if (!owned || !ownedEnvironment(given)) {
+  if (!ownedEnvironment(given)) {
     ;(req as Own<typeof req>).environment = environmentWithNow(given)
     return req
   }
@@ -378,10 +490,7 @@ function withNow<TAction extends string, TResource extends string, TScope extend
 interface IBatch<TAction extends string, TResource extends string, TScope extends string> {
   /** Each check read once, with a copy of its attributes, or the attributes it was given where `refused` says why. */
   readonly reads: IamClient.IPermissionCheck<TAction, TResource, TScope>[]
-  /**
-   * The environment the checks read: a copy, or the caller's own where {@link batchRead} read the batch. Undefined for
-   * none or one that could not be copied.
-   */
+  /** The environment the checks read, a copy, undefined for none or one that could not be copied. */
   readonly environment: IamRequest.IEnvironment | undefined
   /** The environment a report of the batch is handed: the one above, or an empty one in place of one not copied. */
   readonly reported: IamRequest.IEnvironment | undefined
@@ -390,19 +499,20 @@ interface IBatch<TAction extends string, TResource extends string, TScope extend
 }
 
 /**
- * The batch `permissions()` reads: each check read once, and a copy of its attributes and of the environment, made as
- * {@link plainCopy} makes it. What cannot be copied, such as a value nested too deep or a getter that throws, is
- * refused for the checks that read it, so it denies them and no other.
+ * The batch `permissions()` reads: each check read once, and a copy of its attributes and of the environment, made by
+ * `copy`: {@link plainCopy} when a hook is handed the requests, else {@link bagRead}. What cannot be copied, such as a
+ * value nested too deep or a getter that throws, is refused for the checks that read it, so it denies them and no other.
  */
 function batchOf<TAction extends string, TResource extends string, TScope extends string>(
   checks: readonly IamClient.IPermissionCheck<TAction, TResource, TScope>[],
   environment: IamRequest.IEnvironment | undefined,
+  copy: <T>(value: T) => T,
 ): IBatch<TAction, TResource, TScope> {
   let refused: ({ error: unknown } | undefined)[] | undefined
   let copied: IamRequest.IEnvironment | undefined
   let reported: IamRequest.IEnvironment | undefined
   try {
-    copied = plainCopy(environment)
+    copied = copy(environment)
     reported = copied
   } catch (error) {
     refused = new Array(checks.length).fill({ error })
@@ -415,36 +525,16 @@ function batchOf<TAction extends string, TResource extends string, TScope extend
       TResource,
       TScope
     >
-    let copy = attributes
+    let read = attributes
     try {
-      copy = plainCopy(attributes)
+      read = copy(attributes)
     } catch (error) {
       refused ??= new Array(checks.length).fill(undefined)
       refused[i] ??= { error }
     }
-    reads.push({ action, attributes: copy, resource, resourceId, scope })
+    reads.push({ action, attributes: read, resource, resourceId, scope })
   }
   return { environment: copied, refused, reads, reported }
-}
-
-/**
- * {@link batchOf} with nothing copied, as no hook is handed the requests: each check read once, with the attributes and
- * the environment it was given.
- */
-function batchRead<TAction extends string, TResource extends string, TScope extends string>(
-  checks: readonly IamClient.IPermissionCheck<TAction, TResource, TScope>[],
-  environment: IamRequest.IEnvironment | undefined,
-): IBatch<TAction, TResource, TScope> {
-  const reads: IamClient.IPermissionCheck<TAction, TResource, TScope>[] = []
-  for (let i = 0; i < checks.length; i++) {
-    const { action, attributes, resource, resourceId, scope } = checks[i] as IamClient.IPermissionCheck<
-      TAction,
-      TResource,
-      TScope
-    >
-    reads.push({ action, attributes, resource, resourceId, scope })
-  }
-  return { environment, refused: undefined, reads, reported: environment }
 }
 
 /**
@@ -1325,10 +1415,12 @@ export class IamEngine<
     // before the first await: `can()` and `check()` made theirs before they loaded the subject, and `authorize()` makes
     // it below. Every field is read once, every own key is kept, and every list and plain object of the subject, the
     // resource and the environment is new, so what a hook writes to them reaches neither the caller nor the cache, and
-    // what the caller changes in them while the check runs does not reach the check. With none, the check reads the
-    // caller's objects, as 6.0.0 read them, each field of the request once: `authorize()` reads them into a request of
-    // its own here, and `can()` and `check()` were handed them one by one. Nothing writes to the caller's: the clock
-    // goes on a copy of its environment. A hook wired since the call is handed a copy made when it runs; see Detach.
+    // what the caller changes in them while the check runs does not reach the check. With none, what decides the check
+    // is copied one level deep at the call, so the caller's changes to it do not reach the check either: `authorize()`
+    // reads the request into one of its own here, and `can()` and `check()` read their parts before they load the
+    // subject; see bagRead. A value nested deeper is read when the conditions run, as 6.0.0 read it, so an app must not
+    // change it until the check answers. Nothing writes to the caller's: the clock goes on the engine's copy of the
+    // environment. A hook wired since the call is handed a copy made when it runs; see Detach.
     // PERF: a subject this engine loaded, the cached one, is copied only for a hook that is handed it: here for
     // `beforeEvaluate`, and for another when it runs, so a check that runs none, such as an allow with only `onError`
     // wired, copies nothing of it.
@@ -1366,7 +1458,7 @@ export class IamEngine<
         const enriched = enrichSubjectWithScopedRoles(req.subject, req.scope, this._scopeMode, this._scopeCombine)
         if (enriched !== req.subject) req = withSubject(req, enriched)
       }
-      req = await this._prepare(req, caller !== 'authorize', hooked, copied || hooked)
+      req = await this._prepare(req, caller !== 'authorize', hooked)
       verdict = await this._evaluateOnce(req, this._onPolicyErrorAdapter(), signals)
       // SECURITY: see detachedDecision. A development decision names the rule the cached policies hold. Copied in this
       // try, so a rule that cannot be copied, such as one with a getter that throws, is an evaluation error like any
@@ -1665,14 +1757,13 @@ export class IamEngine<
    * comes first: it may repair the request, and a `now` it pins wins. Shared by `authorize()`, `explain()` and
    * `permissions()`'s per-check loop. `loaded` when this engine loaded the subject, as its roles are known to be text
    * then; a hook may have changed them since. `hooked` as the caller read the hooks when it made its copy, so a hook
-   * wired while the check runs is not handed what was not copied for it. `copied` when the caller copied the request,
-   * so its environment is the engine's own; see withNow.
+   * wired while the check runs is not handed what was not copied for it. The environment of `req` is the engine's own,
+   * a copy, or one of a class it reads through; see withNow.
    */
   private async _prepare(
     req: IamRequest.IAccessRequest<TAction, TResource, TScope>,
     loaded: boolean,
     hooked: boolean,
-    copied: boolean,
   ): Promise<IamRequest.IAccessRequest<TAction, TResource, TScope>> {
     if (hooked) {
       req = pinnedRequest(
@@ -1689,8 +1780,8 @@ export class IamEngine<
     }
     assertReadableRequest(req, loaded && !hooked)
     // What `beforeEvaluate` returned is the engine's own too: pinnedRequest copies an environment other than the one the
-    // hook was handed, and the one it was handed is a copy, as a hook is wired.
-    return withNow(req, copied || hooked)
+    // hook was handed, and the one it was handed is a copy.
+    return withNow(req)
   }
 
   /** The last `onPolicyError` seen and its wrapper. */
@@ -1803,14 +1894,14 @@ export class IamEngine<
       return false
     }
     // SECURITY: see _authorize. The copy it reads, made before the subject is loaded, the first await, when a hook is
-    // wired that is handed the request. Else the request it reads, of the parts as they were handed, the resource's
-    // fields read once.
+    // wired that is handed the request. Else one level deep: the resource read once, with its attributes, and the
+    // environment.
     const copied = this._hooksGetRequests()
     let req: IamRequest.IAccessRequest<TAction, TResource, TScope> | undefined
     try {
       req = copied
         ? plainParts(action, resource, environment, scope, NO_SUBJECT)
-        : { action, environment, resource: resourceRead(resource), scope, subject: NO_SUBJECT }
+        : { action, environment: bagRead(environment), resource: resourceRead(resource), scope, subject: NO_SUBJECT }
       ;(req as Own<typeof req>).subject = await this._resolveSubject(subjectId)
       const result = await this._authorize(req, 'can', copied)
       return typeof result === 'boolean' ? result : result.allowed
@@ -1863,7 +1954,7 @@ export class IamEngine<
     try {
       req = copied
         ? plainParts(action, resource, environment, scope, NO_SUBJECT)
-        : { action, environment, resource: resourceRead(resource), scope, subject: NO_SUBJECT }
+        : { action, environment: bagRead(environment), resource: resourceRead(resource), scope, subject: NO_SUBJECT }
       ;(req as Own<typeof req>).subject = await this._resolveSubject(subjectId)
       return await this._authorize(req, 'check', copied)
     } catch (error) {
@@ -1905,7 +1996,7 @@ export class IamEngine<
     if (early) req = await this._handOver(req, signals)
     else if (scope != null)
       req = withSubject(req, enrichSubjectWithScopedRoles(req.subject, scope, this._scopeMode, this._scopeCombine))
-    req = await this._prepare(req, true, early, true)
+    req = await this._prepare(req, true, early)
 
     const allPolicies = await this._loadAllPolicies()
     // SECURITY: the roles the decision used, closed over the rows it reads and after `beforeEvaluate`, as a check
@@ -1972,10 +2063,9 @@ export class IamEngine<
     // await, as authorize() reads one of its request: each check read once, with a copy of its attributes, and a copy of
     // the environment. A caller that changes them while the batch runs changes no check of it. A check whose attributes
     // cannot be copied, or every check when the environment cannot be, is denied and reported on its own, as an
-    // evaluation error. With none, each check is read once here too, and the caller's attributes and environment are
-    // read as 6.0.0 read them; the clock goes on a copy of the environment, made once for the batch, and a hook wired
-    // while the batch runs is handed a copy of its check when it runs.
-    const batch = detach ? batchOf(checks, environment) : batchRead(checks, environment)
+    // evaluation error. With none, the copy is one level deep, as authorize() makes it with none; see bagRead. A hook
+    // wired while the batch runs is handed a copy of its check when it runs.
+    const batch = batchOf(checks, environment, detach ? plainCopy : bagRead)
     const reads = batch.reads
     // The checks as read, so what is keyed is what was checked.
     assertReadableChecks(reads)
@@ -2010,8 +2100,8 @@ export class IamEngine<
       return this._asPermissionMap(failClosed)
     }
     // NOTE: after the load, as each check's clock was read after it. Every check of the batch reads this one: the copy
-    // with its clock set, or a copy of the caller's with one; see withNow.
-    const environmentCopy = detach ? clocked(batch.environment) : environmentWithNow(batch.environment)
+    // with its clock set. One of a class gets a copy with a clock of its own for each check; see withNow.
+    const environmentCopy = clocked(batch.environment)
 
     const map: Record<string, boolean> = {}
     // Memo per scope: N checks sharing a scope must not rebuild the merged role list N times.
@@ -2056,7 +2146,7 @@ export class IamEngine<
           const list = req.subject.roles
           signals.handed = { ...this._givenOf(subject), handed: [...list], id: subject.id, list, scope }
         }
-        req = await this._prepare(req, true, early, detach)
+        req = await this._prepare(req, true, early)
         verdict = await this._evaluateOnce(req, onPolicyError, signals)
       } catch (error) {
         // First, so nothing the report does can leave this check allowed.

@@ -25,15 +25,17 @@ answer may hold, which would read it once more after the code that awaited the a
 such a `then` is refused with `IAM_VALIDATION_FAILED`, so the check is denied. A batch reads one clock. An app that
 relied on a hook writing to its own request objects must return the changed request from `beforeEvaluate` instead.
 
-**With no such hook, a check reads the fields that decide it once, at the call.** This is a security weakness that
-6.0.0 has. The engine copies nothing then, as 6.0.0 copied nothing, but it read the subject that `authorize()` was
-handed, and the resource that `can()` and `check()` were handed, after its first await. An app that fills in one
-subject or one resource object for each request, and checks two requests at once, had the first checked with the
-second's roles, id or attributes, so it could be allowed what only the second may do. The action, the scope, the
-resource's type, id and attributes object, and the subject's id, roles list, scoped roles and attributes object are now
-read once at the call, every own key kept. The engine still reads what those objects hold, and the items of the roles
-list, when the conditions run, so an app must not change them in place until the check has answered. The engine never
-writes to them: the clock goes on a copy of the environment, with every key kept. No app needs to change.
+**A check reads what decides it as it was at the call.** This is a security weakness that 6.0.0 has. With no hook
+wired, the engine copied nothing, and read the subject that `authorize()` was handed, the resource that `can()` and
+`check()` were handed, and the environment and attributes of every check, after its first await. An app that reuses one
+request object for its checks, as a session's cached subject, and changes it for the next check while one runs, had the
+one under way checked with the other's roles, grants, id or attributes, so it could be allowed what only the other may
+do. Now each check copies them one level deep at the call, also with no hook wired: the subject's id, its list of roles,
+its scoped roles and each grant in them, and its attributes, the resource's type, id and attributes, and the
+environment, each with every own key it holds. A subject or a resource of a class is read through, as before, but for
+these fields, which are read once. The engine sets its clock on its own copy of the environment, never on the caller's.
+A value nested deeper than that, as an object inside the attributes, is read when the conditions run, as 6.0.0 read it,
+so an app must not change it until the check has answered. No app needs to change.
 
 **What `beforeEvaluate` leaves out of the request it returns takes nothing away.** This is a security weakness that
 6.0.0 has for the subject's fields, and a weakness 6.0.0 does not have for the scope. A request returned without a

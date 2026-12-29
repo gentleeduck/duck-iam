@@ -329,36 +329,147 @@ describe.each(MODES)('%s: a hook that writes to the request', (mode) => {
   })
 })
 
+/** The engines a test of a request the caller changes runs on: with no hook, and with one that is handed the request. */
+const WIRINGS = [
+  ['no hook', false],
+  ['`onError` wired', true],
+] as const
+
+/** An engine of {@link build}, with `onError` wired when `hooked`, else with no hook at all. */
+function wired(mode: AccessControl.Mode, hooked: boolean, field: string, value: unknown) {
+  const built = build(mode, field, value)
+  if (hooked) return built.engine
+  return new IamEngine<string, string, string, string, AccessControl.Mode>({ adapter: built.adapter, mode })
+}
+
+/** `fields` in an object without a prototype, as `node:sqlite` rows and `Object.create(null)` make one. */
+function bare<T extends object>(fields: T): T {
+  return Object.assign(Object.create(null), fields)
+}
+
+// SECURITY: what decides the check is read at the call, one level deep, also with no hook wired: the subject's id, its
+// role list, its grants and its attributes, the resource's type, id and attributes, and the environment. An app that
+// reuses one request object, as a session's cached subject, and changes it for the next check while one runs, changed
+// the one under way. A value nested deeper is read when the conditions run.
 describe.each(MODES)('%s: a request the caller changes while the check runs', (mode) => {
-  it('is checked as it was at the call: authorize()', async () => {
-    const { engine } = build(mode, 'action', 'none')
-    const subject = { attributes: {}, id: 'u1', roles: ['viewer'] }
-    const pending = engine.authorize({ action: 'delete', resource: { attributes: {}, type: 'post' }, subject })
-    subject.roles.push('admin')
-    expect(allowedOf(await pending)).toBe(false)
-  })
+  describe.each(WIRINGS)('with %s', (_wiring, hooked) => {
+    it('is checked as it was at the call: authorize()', async () => {
+      const engine = wired(mode, hooked, 'action', 'none')
+      const subject = { attributes: {}, id: 'u1', roles: ['viewer'] }
+      const pending = engine.authorize({ action: 'delete', resource: { attributes: {}, type: 'post' }, subject })
+      subject.roles.push('admin')
+      expect(allowedOf(await pending)).toBe(false)
+    })
 
-  it('is checked as it was at the call: can() and check()', async () => {
-    const { engine } = build(mode, 'resource.attributes.status', 'locked')
-    for (const call of [
-      (resource: IamRequest.IResource) => engine.can('u1', 'read', resource),
-      async (resource: IamRequest.IResource) => allowedOf(await engine.check('u1', 'read', resource)),
-    ]) {
-      const resource = { attributes: { status: 'locked' } as Record<string, string>, type: 'post' }
-      const pending = call(resource)
-      resource.attributes.status = 'open'
+    it('is checked as it was at the call: can() and check()', async () => {
+      const engine = wired(mode, hooked, 'resource.attributes.status', 'locked')
+      for (const call of [
+        (resource: IamRequest.IResource) => engine.can('u1', 'read', resource),
+        async (resource: IamRequest.IResource) => allowedOf(await engine.check('u1', 'read', resource)),
+      ]) {
+        const resource = { attributes: { status: 'locked' } as Record<string, string>, type: 'post' }
+        const pending = call(resource)
+        resource.attributes.status = 'open'
+        expect(await pending).toBe(false)
+      }
+    })
+
+    it('is checked as it was at the call: permissions()', async () => {
+      const engine = wired(mode, hooked, 'environment.ip', '10.0.0.1')
+      const environment = { ip: '10.0.0.1' }
+      const attributes = { status: 'open' }
+      const pending = engine.permissions('u1', [{ action: 'read', attributes, resource: 'post' }], environment)
+      environment.ip = '10.0.0.2'
+      attributes.status = 'locked'
+      expect(await pending).toEqual({ 'read:post': false })
+    })
+
+    it('is checked as it was at the call: a subject and a resource without a prototype', async () => {
+      const engine = wired(mode, hooked, 'resource.attributes.status', 'locked')
+      const subject = bare({ attributes: bare({}), id: 'u1', roles: ['viewer'] })
+      const resource = bare({ attributes: bare({ status: 'locked' }), type: 'post' })
+      const pending = engine.authorize({ action: 'read', resource, subject })
+      subject.roles.push('admin')
+      ;(resource.attributes as Record<string, unknown>).status = 'open'
+      expect(allowedOf(await pending)).toBe(false)
+      const deleting = engine.authorize({ action: 'delete', resource: bare({ attributes: {}, type: 'post' }), subject })
+      ;(subject.roles as string[]).length = 1
+      expect(allowedOf(await deleting)).toBe(true)
+    })
+
+    it('is checked as it was at the call: a resource without a prototype in can()', async () => {
+      const engine = wired(mode, hooked, 'resource.attributes.status', 'locked')
+      const resource = bare({ attributes: bare({ status: 'locked' }), type: 'post' })
+      const pending = engine.can('u1', 'read', resource)
+      ;(resource.attributes as Record<string, unknown>).status = 'open'
       expect(await pending).toBe(false)
-    }
-  })
+    })
 
-  it('is checked as it was at the call: permissions()', async () => {
-    const { engine } = build(mode, 'environment.ip', '10.0.0.1')
-    const environment = { ip: '10.0.0.1' }
-    const attributes = { status: 'open' }
-    const pending = engine.permissions('u1', [{ action: 'read', attributes, resource: 'post' }], environment)
-    environment.ip = '10.0.0.2'
-    attributes.status = 'locked'
-    expect(await pending).toEqual({ 'read:post': false })
+    it.each([
+      ['without', {}],
+      ['with', { now: 5 }],
+    ] as const)('is checked as it was at the call: an environment %s a clock', async (_clock, clock) => {
+      const engine = wired(mode, hooked, 'environment.ip', '10.0.0.1')
+      const environment = { ip: '10.0.0.1', ...clock }
+      const resource = { attributes: {}, type: 'post' }
+      const subject = { attributes: {}, id: 'u1', roles: ['viewer'] }
+      const pending = [
+        engine.can('u1', 'read', resource, environment),
+        engine.check('u1', 'read', resource, environment).then(allowedOf),
+        engine.authorize({ action: 'read', environment, resource, subject }).then(allowedOf),
+        engine
+          .permissions('u1', [{ action: 'read', resource: 'post' }], environment)
+          .then((map) => (map as Record<string, boolean>)['read:post']),
+      ]
+      environment.ip = '10.0.0.2'
+      expect(await Promise.all(pending)).toEqual([false, false, false, false])
+      // The engine set its clock on its own copy.
+      expect(environment).toEqual({ ip: '10.0.0.2', ...clock })
+    })
+
+    it('is checked as it was at the call: a grant the caller changes', async () => {
+      const engine = wired(mode, hooked, 'action', 'none')
+      const grant = { role: 'viewer', scope: 'org-1' }
+      const scopedRoles = [grant]
+      const subject = { attributes: {}, id: 'u1', roles: [] as string[], scopedRoles }
+      const resource = { attributes: {}, type: 'post' }
+      const changed = engine.authorize({ action: 'delete', resource, scope: 'org-1', subject })
+      grant.role = 'admin'
+      const added = engine.authorize({ action: 'delete', resource, scope: 'org-2', subject })
+      scopedRoles.push({ role: 'admin', scope: 'org-2' })
+      expect([allowedOf(await changed), allowedOf(await added)]).toEqual([false, false])
+    })
+
+    it('is checked as it was at the call: a subject and a resource of a class', async () => {
+      const engine = wired(mode, hooked, 'resource.attributes.status', 'locked')
+      class Subject {
+        attributes = {}
+        id = 'u1'
+        held = ['viewer']
+        get roles(): string[] {
+          return this.held
+        }
+      }
+      class Post {
+        type = 'post'
+        bag: Record<string, unknown> = { status: 'locked' }
+        get attributes(): Record<string, unknown> {
+          return this.bag
+        }
+      }
+      const subject = new Subject()
+      const resource = new Post()
+      const pending = engine.authorize({ action: 'read', resource, subject } as IamRequest.IAccessRequest)
+      resource.bag = { status: 'open' }
+      expect(allowedOf(await pending)).toBe(false)
+      const deleting = engine.authorize({
+        action: 'delete',
+        resource: { attributes: {}, type: 'post' },
+        subject,
+      } as IamRequest.IAccessRequest)
+      subject.held = ['admin']
+      expect(allowedOf(await deleting)).toBe(false)
+    })
   })
 })
 
