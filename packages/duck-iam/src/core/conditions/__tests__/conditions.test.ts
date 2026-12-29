@@ -350,6 +350,55 @@ describe('condition operators', () => {
       expect(holds(['x', 'y'], 'superset_of', list)).toBe(false)
     },
   )
+
+  // SECURITY: V8 hashes no more than 16,383 characters of a text, so a `Set` of longer texts of one length puts them all
+  // in one place. On Node a `superset_of` over 2,048 labels of 16,384 characters, from a 32 MiB body, took 1.7 seconds a
+  // check, against 5 ms for labels one character shorter.
+  describe('a list a set operator compares may not hold text over 16,383 characters', () => {
+    const long = (n: number, i: number) => `${String(i).padStart(5, '0')}${'x'.repeat(n - 5)}`
+    const holds = (field: unknown, operator: AccessControl.Operator, value: unknown, attributes = {}) =>
+      evalConditionGroup(makeReq({ resource: { attributes: { field, ...attributes }, type: 'post' } }), {
+        all: [{ field: 'resource.attributes.field', operator, value } as AccessControl.ICondition],
+      })
+
+    const detailOf = (ask: () => unknown): string => {
+      try {
+        ask()
+      } catch (err) {
+        return metaOf(err as IamError<'IAM_CONDITION_OPERAND_TYPE'>, 'IAM_CONDITION_OPERAND_TYPE').detail
+      }
+      throw new Error('expected a refusal')
+    }
+
+    it.each(['in', 'nin', 'subset_of', 'superset_of'] as const)('in a list field, under %s', (operator) => {
+      const field = [long(16_384, 0), 'b']
+      expect(detailOf(() => holds(field, operator, ['a', 'b']))).toMatch(/text of 16384 characters at index 0/)
+    })
+
+    it.each(['in', 'nin', 'subset_of', 'superset_of'] as const)(
+      'in a list the request hands the operand, under %s',
+      (operator) => {
+        const value = '$resource.attributes.labels'
+        expect(detailOf(() => holds(['a'], operator, value, { labels: ['a', long(16_384, 1)] }))).toMatch(
+          /operand reference .* holds text of 16384 characters at index 1/,
+        )
+      },
+    )
+
+    it("CONTROL: a list a rule is written with is the author's, and is compared", () => {
+      expect(holds('a', 'in', ['a', long(16_384, 0)])).toBe(true)
+    })
+
+    it('CONTROL: a list of texts of 16,383 characters is compared, through a Set when long', () => {
+      const labels = Array.from({ length: 100 }, (_, i) => long(16_383, i))
+      expect(holds(labels, 'superset_of', labels.slice(0, 80))).toBe(true)
+      expect(holds(labels.slice(0, 80), 'subset_of', labels)).toBe(true)
+      expect(holds(labels.slice(0, 80), 'superset_of', labels)).toBe(false)
+      expect(holds(labels[3], 'in', labels)).toBe(true)
+      expect(holds(long(16_384, 0), 'eq', long(16_384, 0))).toBe(true)
+      expect(holds([long(16_384, 0)], 'contains', long(16_384, 0))).toBe(true)
+    })
+  })
 })
 
 describe('condition groups', () => {

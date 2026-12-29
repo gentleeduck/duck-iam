@@ -61,6 +61,19 @@ function isKeptScalar(value: unknown): boolean {
 }
 
 /**
+ * Longest text a list that the request hands `in`, `nin`, `subset_of` or `superset_of` may hold, in UTF-16 code units:
+ * the field, or the operand a `$`-reference reads. A list a rule is written with is the author's, and may hold more.
+ * SECURITY: V8 hashes no more of a text than this, so a `Set` of longer texts of one length puts them all in one place.
+ * On Node a `superset_of` over 2,048 labels of 16,384 characters, from a 32 MiB body, took 1.7 seconds a check.
+ */
+export const MAX_LIST_TEXT_LENGTH = 16_383
+
+/** Whether `item` is text longer than {@link MAX_LIST_TEXT_LENGTH}. */
+function isLongText(item: unknown): boolean {
+  return typeof item === 'string' && item.length > MAX_LIST_TEXT_LENGTH
+}
+
+/**
  * Whether `value` is a list of {@link isKeptScalar} items.
  * SECURITY: read by index, so a hole is read as `undefined` and refused. JSON writes a hole as `null`, and `every`
  * passes over one.
@@ -120,6 +133,11 @@ export function operandProblem(
   }
   if (kind === 'temporal' && typeof value === 'string') return dateTextProblem(value)
   return `is ${valueKind(value)}`
+}
+
+/** What a refusal says of the text at `i` in `list`, which is longer than {@link MAX_LIST_TEXT_LENGTH}. */
+function longTextProblem(list: readonly unknown[], i: number): string {
+  return `holds text of ${String(list[i]).length} characters at index ${i}, over the ${MAX_LIST_TEXT_LENGTH} a list may hold`
 }
 
 /** How a refusal names what `v` is: `NaN`, `Infinity` and `null` by name, anything else by its kind. */
@@ -731,7 +749,8 @@ function kindOf(v: unknown): string {
  * `neq` need a scalar of the operand's type, except against a literal `null`, which tests whether the field is there.
  * `in` and `nin` need a list, or a scalar of a type the list holds.
  * SECURITY: a number that is `NaN` is refused by every operator that compares it, in a list too. It equals nothing, so
- * a deny on `dayOfWeek in [0, 6]` was skipped for the `NaN` an Invalid Date gives.
+ * a deny on `dayOfWeek in [0, 6]` was skipped for the `NaN` an Invalid Date gives. A list field that `in`, `nin`,
+ * `subset_of` or `superset_of` compares may not hold text longer than {@link MAX_LIST_TEXT_LENGTH}.
  */
 function fieldProblem(
   operator: AccessControl.Operator,
@@ -766,7 +785,7 @@ function fieldProblem(
       if (!Array.isArray(f)) return `is ${kindOf(f)}, not a list`
       const bits = typeBits(f)
       return (
-        listProblem(bits) ??
+        listProblem(f, bits) ??
         (Array.isArray(v) && disjoint(bits, typeBits(v)) ? 'is a list of other types than the operand' : undefined)
       )
     }
@@ -776,7 +795,8 @@ function fieldProblem(
       if (Array.isArray(f)) {
         const bits = typeBits(f)
         return (
-          listProblem(bits) ?? (disjoint(bits, typeBits(v)) ? 'is a list of other types than the operand' : undefined)
+          listProblem(f, bits) ??
+          (disjoint(bits, typeBits(v)) ? 'is a list of other types than the operand' : undefined)
         )
       }
       if (!iamIsScalar(f)) return `is ${kindOf(f)}, not a scalar or a list`
@@ -816,8 +836,8 @@ function unreadable(operator: AccessControl.Operator, v: IamPrimitives.Attribute
 }
 
 /**
- * Why a value a `$`-reference brought cannot be compared, or `undefined`: what {@link unreadable} refuses, and `''` as
- * the operand of `starts_with` or `ends_with`.
+ * Why a value a `$`-reference brought cannot be compared, or `undefined`: what {@link unreadable} refuses, `''` as
+ * the operand of `starts_with` or `ends_with`, and a list that holds text longer than {@link MAX_LIST_TEXT_LENGTH}.
  * SECURITY: every text starts and ends with `''`, so a prefix read from the request that came back empty, as a
  * `homePrefix` column with a `''` default gives, matched every path. A literal `''` is the author's and still does, and
  * `eq` and `in` compare a `''` a reference brings as the value it is.
@@ -826,15 +846,21 @@ function referenceProblem(operator: AccessControl.Operator, v: IamPrimitives.Att
   if (v === '' && (operator === 'starts_with' || operator === 'ends_with')) {
     return 'is empty text, which every text starts and ends with'
   }
+  // Only a list operand gets here as a list: each operator that takes one is a set operator.
+  if (Array.isArray(v)) {
+    const long = v.findIndex(isLongText)
+    if (long !== -1) return longTextProblem(v, long)
+  }
   return unreadable(operator, v)
 }
 
 /**
  * One bit for each scalar type, so that the types two sides hold compare without allocating. `null` has none. A number
- * that is `NaN` adds {@link NAN_BIT}, which no type shares, so that {@link disjoint} reads past it.
+ * that is `NaN` adds {@link NAN_BIT}, and text longer than {@link MAX_LIST_TEXT_LENGTH} adds {@link LONG_TEXT_BIT}, which
+ * no type shares, so that {@link disjoint} reads past them.
  */
 function typeBit(v: unknown): number {
-  if (typeof v === 'string') return 1
+  if (typeof v === 'string') return v.length > MAX_LIST_TEXT_LENGTH ? 1 | LONG_TEXT_BIT : 1
   if (typeof v === 'number') return Number.isNaN(v) ? 2 | NAN_BIT : 2
   return typeof v === 'boolean' ? 4 : 0
 }
@@ -842,9 +868,13 @@ function typeBit(v: unknown): number {
 /** What {@link typeBit} adds for a number that is `NaN`. */
 const NAN_BIT = 8
 
+/** What {@link typeBit} adds for text longer than {@link MAX_LIST_TEXT_LENGTH}. */
+const LONG_TEXT_BIT = 16
+
 /** Why a list field a set operator compares cannot be compared, or `undefined`. `bits` are its {@link typeBits}. */
-function listProblem(bits: number): string | undefined {
-  return (bits & NAN_BIT) === 0 ? undefined : 'is a list that holds NaN'
+function listProblem(list: readonly unknown[], bits: number): string | undefined {
+  if ((bits & NAN_BIT) !== 0) return 'is a list that holds NaN'
+  return (bits & LONG_TEXT_BIT) === 0 ? undefined : longTextProblem(list, list.findIndex(isLongText))
 }
 
 /** The {@link typeBit}s of every element of a list. */
