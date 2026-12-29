@@ -104,7 +104,7 @@ export async function setDocumentStatus(id: string, status: Document['status']):
 ```ts title="src/access.ts"
 export const engine = new IamEngine({
   adapter,
-  mode: process.env.NODE_ENV === 'production' ? 'production' : 'development',
+  mode: process.env.NODE_ENV === 'development' ? 'development' : 'production',
   scopeMode: 'hierarchical',
   cacheTTL: 60,
   maxCacheSize: 5_000,
@@ -116,7 +116,7 @@ export const engine = new IamEngine({
 
 | Option | Default | What it does |
 | --- | --- | --- |
-| `mode` | `'production'` | `'production'` evaluates against a compiled table and returns plain booleans; set `'development'` explicitly to get decisions and `explain()` back |
+| `mode` | `'production'` | `'production'` evaluates against a compiled table and returns plain booleans; set `'development'` explicitly to get decisions and `explain()` back. The sample runs development only where `NODE_ENV` is `development`, since Bun leaves `NODE_ENV` unset and a typo such as `prod` would otherwise open `explain()` |
 | `cacheTTL` | `60` | cache lifetime in **seconds**; `0` disables caching entirely |
 | `maxCacheSize` | `1000` | subject cache entry ceiling |
 | `adapterTimeoutMs` | `5000` | per-adapter-call timeout; `0` disables |
@@ -186,7 +186,7 @@ export const metrics = iamCreateMetricsAggregator({ sampleSize: 2_000 })
 
 export const engine = new IamEngine({
   adapter,
-  mode: process.env.NODE_ENV === 'production' ? 'production' : 'development',
+  mode: process.env.NODE_ENV === 'development' ? 'development' : 'production',
   scopeMode: 'hierarchical',
   // ...the rest of the step 2 config
   hooks: {

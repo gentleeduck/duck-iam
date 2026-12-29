@@ -82,7 +82,8 @@ const adapter = new IamMemoryAdapter({
 
 export const engine = access.createEngine({
   adapter,
-  mode: process.env.NODE_ENV === 'production' ? 'production' : 'development',
+  // Development only where NODE_ENV says so: Bun leaves it unset, and `prod` is not `production`.
+  mode: process.env.NODE_ENV === 'development' ? 'development' : 'production',
 })
 ```
 
