@@ -856,7 +856,9 @@ function heldThenClosed(
   if (!holdsAnHeir(byId, assigned)) return closed
   const held = new Set(assigned).size === assigned.length ? assigned : [...new Set(assigned)]
   const roles = heldThenInherited(deps, allRoles, byId, held)
-  return roles === assigned ? closed : [...roles]
+  // Not `closed` when nothing was added: it holds a role assigned after one that inherits it at its inherited place, so
+  // a condition on `subject.roles.1` answered otherwise than in `authorize()`.
+  return [...roles]
 }
 
 /** What a subject held before the engine closed it over `inherits`, and the role list it was closed over. */

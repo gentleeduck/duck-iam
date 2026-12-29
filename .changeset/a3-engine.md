@@ -206,3 +206,8 @@ the store said a grant changes, so a grant that had ended kept granting, and a b
 long as the load took: up to twice `adapterTimeoutMs`, or without end at `0`. Such a check now loads the subject again,
 and is denied if that answer is no newer. A load is also joined only while both the steady clock and the wall clock say
 it is on time, so one begun before the host slept is not joined after it.
+
+**`can()` lays out a subject's roles as `authorize()` does when one role held is also inherited.** A subject granted
+`member`, `suspended` and `viewer`, with `member` inheriting `viewer`, was evaluated by `can()` as `member`, `viewer`,
+`suspended`, and by `authorize()` in the order given, so a deny on `subject.roles.1` fired in one and not the other.
+Both now keep each role granted in its place.

@@ -1257,6 +1257,44 @@ describe('can() and authorize() lay out the roles they close alike', () => {
     expect(await engine.authorize({ action: 'read', resource: post, subject })).toBe(true)
   })
 
+  // An assigned role that an earlier one also inherits kept its own place in authorize(), and took its inherited place
+  // in can(), so a deny on `subject.roles.1` fired in one and not the other.
+  it('so does one where a role is assigned that an earlier one inherits', async () => {
+    const roles: AccessControl.IRole[] = [
+      { id: 'member', inherits: ['viewer'], name: 'Member', permissions: [{ action: 'read', resource: 'post' }] },
+      { id: 'suspended', name: 'Suspended', permissions: [] },
+      { id: 'viewer', name: 'Viewer', permissions: [] },
+    ]
+    const suspended: AccessControl.IPolicy = {
+      algorithm: 'deny-overrides',
+      id: 'second-role',
+      name: 'Second role',
+      rules: [
+        {
+          actions: ['read'],
+          conditions: { all: [{ field: 'subject.roles.1', operator: 'eq', value: 'suspended' }] },
+          effect: 'deny',
+          id: 'd',
+          priority: 0,
+          resources: ['post'],
+        },
+        { actions: ['*'], conditions: { all: [] }, effect: 'allow', id: 'a', priority: 0, resources: ['*'] },
+      ],
+    }
+    const held = ['member', 'suspended', 'viewer']
+    const seen: string[][] = []
+    const engine = new IamEngine({
+      adapter: new IamMemoryAdapter({ assignments: { alice: held }, policies: [suspended], roles }),
+      hooks: { beforeEvaluate: (req) => (seen.push([...req.subject.roles]), req) },
+    })
+    const post = { attributes: {}, id: 'p1', type: 'post' }
+    expect(await engine.can('alice', 'read', post)).toBe(false)
+    expect(
+      await engine.authorize({ action: 'read', resource: post, subject: { attributes: {}, id: 'alice', roles: held } }),
+    ).toBe(false)
+    expect(seen).toEqual([held, held])
+  })
+
   // PERF: a role set that names no scope is not walked for the places a permission reaches. It must hold what the walk
   // holds: here, a set whose permissions name the grant's own scope, which is walked and reaches no other.
   it('for a role set that names no scope, as the walk for one that names the grant scope', async () => {
