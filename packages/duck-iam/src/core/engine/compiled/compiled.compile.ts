@@ -8,7 +8,6 @@ import {
   indexEntriesOf,
   isAlgorithm,
   isRuleEffect,
-  policyPatternSteps,
   ranksByPriority,
   storedPolicyProblem,
   targetsProblem,
@@ -16,6 +15,7 @@ import {
 import { MAX_INHERITANCE_DEPTH } from '../../rbac'
 import { conditionsOf, effectiveScopeOf, roleProblem } from '../../rbac/rbac.libs'
 import type { AccessControl } from '../../types'
+import { rulesPatternSteps } from '../../validate/validate.libs'
 import { PatternMap } from './compiled.patterns'
 import {
   CellKind,
@@ -59,8 +59,9 @@ function isResidualPolicy(policy: AccessControl.IPolicy): boolean {
   if (ranksByPriority(policy.algorithm) && policy.rules.some((rule) => !Number.isFinite(rule.priority))) return true
   // SECURITY: the literal `matches` patterns of the policies one check reads share one budget, which the interpreter
   // charges in the order of the policies; see `chargePatternSteps`. A cell answers with no order, and ran a stored
-  // policy the budget refuses. The residual policies keep their order, and the fast path hands such a one over.
-  if (policyPatternSteps(policy) > 0) return true
+  // policy the budget refuses. The residual policies keep their order, and the fast path hands such a one over. Counted
+  // afresh, as a caller may have changed the rules in place since the last build.
+  if (rulesPatternSteps(policy.rules) > 0) return true
   if (policy.targets?.actions?.some(isWildcard) || policy.targets?.resources?.some(isWildcard)) return true
   for (const rule of policy.rules) {
     for (const a of rule.actions) if (isWildcard(a)) return true

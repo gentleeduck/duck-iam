@@ -461,6 +461,7 @@ export function assertPolicyAsTheEngine(policy: AccessControl.IPolicy, index = 0
   }
   assertWellFormedPolicyText(policy)
   indexCache.delete(rules)
+  patternStepsCache.delete(rules)
   checkedRules.set(rules, rules.slice())
 }
 

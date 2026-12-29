@@ -3,6 +3,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { IamFileAdapter } from '../../../adapters/file'
 import { IamMemoryAdapter } from '../../../adapters/memory'
+import { compileTable } from '../../engine/compiled/compiled.compile'
 import { IamEngine } from '../../engine/engine'
 import { hasIamErrorCode } from '../../errors'
 import { explainEvaluation } from '../../explain/explain'
@@ -232,5 +233,26 @@ describe('explain() and a policy past the budget that casts no vote', () => {
     const overBudget = policyWith('bots', NEAR_THE_LIMIT.slice(0, 2))
     explainEvaluation([overBudget], requestOn('post'), 'deny', subjectInfo, 'and', false, { regex })
     expect([...regex.keys()]).toEqual([])
+  })
+})
+
+// The steps are kept for each rules list. A caller who edits the list in place, keeping its length, must not leave a
+// policy now past the budget read by its old count.
+describe('a rules list changed in place', () => {
+  const plain = (): AccessControl.IPolicy => policyWith('bots', [])
+  const withPatterns = policyWith('bots', NEAR_THE_LIMIT.slice(0, 2)).rules[1]!
+
+  it('is read afresh by the next table build', () => {
+    const policy = plain()
+    expect(compileTable([], [policy], 'and').residualPolicies).toEqual([])
+    ;(policy.rules as AccessControl.IRule[]).splice(1, 1, withPatterns)
+    expect(compileTable([], [policy], 'and').residualPolicies.map((p) => p.id)).toEqual(['bots'])
+  })
+
+  it('is read afresh by the public evaluators', () => {
+    const policy = plain()
+    expect(iamEvaluatePolicyFast(policy, requestOn('post'))).toBe(true)
+    ;(policy.rules as AccessControl.IRule[]).splice(1, 1, withPatterns)
+    expect(() => iamEvaluatePolicyFast(policy, requestOn('post'))).toThrow('IAM_POLICY_COMPILE_FAILED')
   })
 })
