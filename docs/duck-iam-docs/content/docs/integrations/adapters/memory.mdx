@@ -134,7 +134,7 @@ class IamMemoryAdapter<
 }
 ```
 
-The constructor is fully synchronous, and it **can throw**. The seed checks two things. As `assignRole` does, an assignment must name a role the store holds. As a save does, a policy or role must keep every key in its copy, so one written with getters, inherited keys or keys that are not enumerable throws `IAM_VALIDATION_FAILED`, and so does one no copy can be made of, such as a `Proxy`. That check walks a row 64 steps deep, about 30 condition groups, so a row nested deeper throws `IAM_VALIDATION_FAILED` with `LIMIT_EXCEEDED` where the walk stopped. No check reads a group that deep, so such a row grants nothing. A row whose `metadata` is nested too deep to copy, about 2,200 levels on Node, is refused with `LIMIT_EXCEEDED` too. Policies go through `iamNormalizePolicy`, like a saved one, but neither they nor roles are validated - see [Gotchas](#gotchas). Roles are seeded before assignments, so an init naming its own roles is fine - an init naming a role it does not also define throws.
+The constructor is fully synchronous, and it **can throw**. A seed key it does not know, such as a misspelt `role`, throws `IAM_ENGINE_INVALID_CONFIG` with the `nearest` key, and so does a `null` seed. `assignments` and `attributes` must be plain objects keyed by subject id: a `Map` or an array throws `IAM_ENGINE_INVALID_CONFIG` naming the field, and each attribute bag must hold what `setSubjectAttributes` takes, or it throws `IAM_ATTRIBUTES_INVALID`. The seed also checks two things. As `assignRole` does, an assignment must name a role the store holds. As a save does, a policy or role must keep every key in its copy, so one written with getters, inherited keys or keys that are not enumerable throws `IAM_VALIDATION_FAILED`, and so does one no copy can be made of, such as a `Proxy`. That check walks a row 64 steps deep, about 30 condition groups, so a row nested deeper throws `IAM_VALIDATION_FAILED` with `LIMIT_EXCEEDED` where the walk stopped. No check reads a group that deep, so such a row grants nothing. A row whose `metadata` is nested too deep to copy, about 2,200 levels on Node, is refused with `LIMIT_EXCEEDED` too. Policies go through `iamNormalizePolicy`, like a saved one, but neither they nor roles are validated - see [Gotchas](#gotchas). Roles are seeded before assignments, so an init naming its own roles is fine - an init naming a role it does not also define throws.
 
 ### `IamMemory.IInit`
 
@@ -145,7 +145,7 @@ Every field is optional; `new IamMemoryAdapter()` gives an empty store.
 | `policies` | `AccessControl.IPolicy<TAction, TResource, TRole>[]` | `[]` | Seed policies, keyed into the map on `policy.id`. A later id wins over an earlier duplicate. |
 | `roles` | `AccessControl.IRole<TAction, TResource, TRole, TScope>[]` | `[]` | Seed roles, keyed on `role.id`. |
 | `assignments` | `Record<string, TRole[]>` | `{}` | Subject id to role ids. **Every seeded assignment is unscoped.** |
-| `attributes` | `Record<string, IamPrimitives.Attributes>` | `{}` | Subject id to its attribute bag. Each bag is copied on the way in, arrays and flat records included, matching `setSubjectAttributes`. |
+| `attributes` | `Record<string, IamPrimitives.Attributes>` | `{}` | Subject id to its attribute bag. Each bag is checked and copied on the way in, arrays and flat records included, matching `setSubjectAttributes`, so the store never holds a bag it could not read back. |
 
 ```ts
 import type { IamMemory } from '@gentleduck/iam/adapters/memory'
