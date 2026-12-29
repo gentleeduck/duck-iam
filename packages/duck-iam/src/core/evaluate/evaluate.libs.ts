@@ -23,7 +23,7 @@ import { throwIamError } from '../errors'
 import { toError } from '../errors/normalize'
 import { IAM_RBAC_POLICY_ID, refuseRole, roleProblem } from '../rbac/rbac.libs'
 import { matchesAction, matchesResource } from '../resolve'
-import { isPlain, readField } from '../resolve/resolve'
+import { isPlain, keptInside, readField } from '../resolve/resolve'
 import type { AccessControl, IamRequest } from '../types'
 import { rulesPatternSteps } from '../validate/validate.libs'
 import type { Evaluate } from './evaluate.types'
@@ -79,20 +79,22 @@ export function assertOwnRequest(request: IamRequest.IAccessRequest): void {
  * no such key, so a deny on one was skipped while an allow on the type still applied. A bag is told by its brand, not
  * by its realm: a `Map` from a worker or `node:vm`, a `Date`, a boxed `Boolean`, `URLSearchParams` and a typed array
  * hold no such key either, and `instanceof` knows none of them.
+ * NOTE: a built-in that keeps what it holds inside is named by `keptInside`, as a path that reads below one is, so
+ * the two refusals say the same of a value and how to pass it instead.
  */
 export function bagProblem(name: string, bag: unknown): string | undefined {
   if (bag == null) return undefined
   if (typeof bag !== 'object') return `\`${name}\` is not an object`
   if (Array.isArray(bag)) return `\`${name}\` is a list, not an object`
-  if (bag instanceof Map || bag instanceof Set)
-    return `\`${name}\` is a ${bag instanceof Map ? 'Map' : 'Set'}, not an object`
   // PERF: `in` first, which runs no getter either. It runs for each bag of every check, and on Node it costs about 2 ns
   // where a prototype read costs 7.
   if ('then' in bag && isPromiseLike(bag)) return `\`${name}\` is a promise: await it first`
   // PERF: a bag of this realm's `Object.prototype` is plain, so only another one has its brand read.
   if (isPlain(bag)) return undefined
   const brand = brandOf(bag)
-  return brand === undefined ? undefined : `\`${name}\` is a ${brand}, not an object`
+  // An instance of a class is answered here, so only a bag that is refused is looked up by its tag.
+  if (brand === undefined) return undefined
+  return `\`${name}\` is ${keptInside(bag) ?? `a ${brand}, not an object`}`
 }
 
 /**

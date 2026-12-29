@@ -1,5 +1,6 @@
 import vm from 'node:vm'
 import { describe, expect, it } from 'vitest'
+import { keptInside } from '../../resolve/resolve'
 import type { AccessControl, IamRequest } from '../../types'
 import {
   bagProblem,
@@ -177,7 +178,28 @@ describe('bagProblem()', () => {
       ['a Number object', new Number(1)],
       ['a String object', new String('lockdown')],
     ]
-    for (const [name, bag] of bags) expect(bagProblem('environment', bag), name).toMatch(/^`environment` is a/)
+    for (const [name, bag] of bags) expect(bagProblem('environment', bag), name).toMatch(/^`environment` is /)
+  })
+
+  // A bag is refused as a path below one is, so the two say the same of a value and how to pass it instead.
+  it('names a built-in that keeps what it holds inside as the path check does', () => {
+    const bags: [string, object][] = [
+      ['a Map', new Map([['lockdown', true]])],
+      ['a Map of another realm', foreign.map],
+      ['a WeakMap', new WeakMap()],
+      ['a Set', new Set(['lockdown'])],
+      ['a WeakSet', new WeakSet()],
+      ['a promise', Promise.resolve({ lockdown: true })],
+      ['URLSearchParams', new URLSearchParams('lockdown=true')],
+      ['Headers', new Headers({ lockdown: 'true' })],
+      ['FormData', new FormData()],
+      ['a Date', new Date(0)],
+    ]
+    for (const [name, bag] of bags) {
+      const kept = keptInside(bag)
+      expect(kept, name).toBeDefined()
+      expect(bagProblem('environment', bag), name).toBe(`\`environment\` is ${kept}`)
+    }
   })
 
   it('reads a plain object of any realm, one with no prototype, and an instance of a class', () => {
