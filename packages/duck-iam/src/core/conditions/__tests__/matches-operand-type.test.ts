@@ -91,3 +91,88 @@ describe('a seeded deny rule with a non-string pattern still denies', () => {
     expect(onPolicyError).toHaveBeenCalled()
   })
 })
+
+// SECURITY: the pattern guards ran only once the field was text, so a field that was missing or held another type
+// answered `false` first. A stored deny with a pattern the guard refuses was skipped for a subject without the field,
+// and a `none` that held it let that subject in, and the broken row was never reported for them.
+describe('a refused pattern is Indeterminate whatever the field holds', () => {
+  const FIELD_EMAIL = 'subject.attributes.email'
+  const refusedPatterns = [
+    ['refused by the guard', '^(a+)+@spam\\.test$'],
+    ['that does not compile', '^[@spam\\.test$'],
+    ['too long', `^${'a'.repeat(1025)}$`],
+  ] as const
+  const requestWith = (attributes: Record<string, unknown>): IamRequest.IAccessRequest => ({
+    action: 'post',
+    environment: {},
+    resource: { attributes: {}, type: 'comment' },
+    subject: { attributes, id: 'anon', roles: [] } as IamRequest.IAccessRequest['subject'],
+  })
+
+  it.each(refusedPatterns)('a pattern %s, on a field that is missing or null', (_label, value) => {
+    for (const attributes of [{}, { email: null }]) {
+      expect(() => evalCondition(requestWith(attributes), { field: FIELD_EMAIL, operator: 'matches', value })).toThrow(
+        'IAM_CONDITION_PATTERN_REFUSED',
+      )
+    }
+  })
+
+  it.each(refusedPatterns)('a stored deny with a pattern %s denies a subject without the field', (_label, value) => {
+    const policy: AccessControl.IPolicy = {
+      algorithm: 'deny-overrides',
+      id: 'spam',
+      name: 'spam',
+      rules: [
+        {
+          actions: ['post'],
+          conditions: { all: [{ field: FIELD_EMAIL, operator: 'matches', value }] },
+          effect: 'deny',
+          id: 'deny-spam',
+          priority: 0,
+          resources: ['comment'],
+        },
+        {
+          actions: ['post'],
+          conditions: { all: [] },
+          effect: 'allow',
+          id: 'post',
+          priority: 0,
+          resources: ['comment'],
+        },
+      ],
+    }
+    const onPolicyError = vi.fn()
+    expect(evaluate([policy], requestWith({}), 'deny', 'and', onPolicyError).allowed).toBe(false)
+    expect(onPolicyError).toHaveBeenCalled()
+    // An allow that holds the pattern under `none` lets no one in either.
+    const guard: AccessControl.IPolicy = {
+      ...policy,
+      rules: [
+        {
+          actions: ['post'],
+          conditions: { none: [{ field: FIELD_EMAIL, operator: 'matches', value }] },
+          effect: 'allow',
+          id: 'not-spam',
+          priority: 0,
+          resources: ['comment'],
+        },
+      ],
+    }
+    expect(evaluate([guard], requestWith({}), 'deny').allowed).toBe(false)
+  })
+
+  it('CONTROL: a pattern the guard accepts still answers false for a missing field', () => {
+    for (const attributes of [{}, { email: null }]) {
+      expect(
+        evalCondition(requestWith(attributes), { field: FIELD_EMAIL, operator: 'matches', value: '@spam\\.test$' }),
+      ).toBe(false)
+    }
+    expect(
+      evalCondition(requestWith({ email: 'bob@spam.test' }), {
+        field: FIELD_EMAIL,
+        operator: 'matches',
+        value: '@spam\\.test$',
+      }),
+    ).toBe(true)
+  })
+})

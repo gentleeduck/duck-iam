@@ -901,7 +901,8 @@ describe('matches operator ReDoS hardening (P1)', () => {
     }
     const elapsed = performance.now() - start
     expect(caught).toBeInstanceOf(IamError)
-    expect((caught as IamError<'IAM_CONDITION_REGEX_INPUT_TOO_LARGE'>).code).toBe('IAM_CONDITION_REGEX_INPUT_TOO_LARGE')
+    // The pattern is judged before the value is read, so the refusal names the pattern.
+    expect((caught as IamError<'IAM_CONDITION_PATTERN_REFUSED'>).code).toBe('IAM_CONDITION_PATTERN_REFUSED')
     expect(elapsed).toBeLessThan(1_000)
   })
 
@@ -917,10 +918,13 @@ describe('matches operator ReDoS hardening (P1)', () => {
       all: [{ field: 'subject.id', operator: 'matches', value: pattern }],
     }
     let caught: unknown
+    const test = vi.spyOn(RegExp.prototype, 'test')
     try {
       evalConditionGroup(req, group)
     } catch (e) {
       caught = e
+    } finally {
+      test.mockRestore()
     }
     expect(caught).toBeInstanceOf(IamError)
     const meta = metaOf(
@@ -929,8 +933,8 @@ describe('matches operator ReDoS hardening (P1)', () => {
     )
     expect(meta.field).toBe('subject.id')
     expect(meta.length).toBe(10_000)
-    // The operator throws before compiling the regex.
-    expect(regexCache.has(pattern)).toBe(false)
+    // The operator throws before the pattern runs on the value.
+    expect(test.mock.calls.filter(([value]) => value === big)).toEqual([])
   })
 
   it('deny-when-matches over-length input drops policy (decision = deny, not allow)', async () => {
@@ -1058,17 +1062,20 @@ describe('per-instance regex cache isolation', () => {
     expect(regexCache.has(pattern)).toBe(false)
   })
 
-  it('evalMatchesOp rejects over-long patterns and non-string operands without compiling', async () => {
+  it('evalMatchesOp rejects over-long patterns without compiling, and non-string operands', async () => {
     const { evalMatchesOp, MAX_REGEX_LENGTH } = await import('../conditions.libs')
     const cache = new Map<string, RegExp>()
     const longPattern = `^${'a'.repeat(MAX_REGEX_LENGTH)}`
     // An over-long PATTERN is a refusal to evaluate, like an over-long input.
     expect(() => evalMatchesOp('aaa', longPattern, cache)).toThrow('IAM_CONDITION_PATTERN_REFUSED')
     expect(cache.size).toBe(0)
-    // A non-string field is a miss; a non-string operand is stopped earlier by `evalCondition`'s OPERAND_TYPES screen.
-    expect(evalMatchesOp(42, '^4', cache)).toBe(false)
+    // A non-string operand is stopped earlier by `evalCondition`'s OPERAND_TYPES screen, and is never compiled.
     expect(evalMatchesOp('42', 42, cache)).toBe(false)
     expect(cache.size).toBe(0)
+    // A non-string field is a miss once the pattern is judged, so a refused pattern is refused on it too.
+    expect(evalMatchesOp(42, '^4', cache)).toBe(false)
+    expect(() => evalMatchesOp(42, '(a+)+', cache)).toThrow('IAM_CONDITION_PATTERN_REFUSED')
+    expect([...cache.keys()]).toEqual(['^4'])
   })
 
   it('evalMatchesOp throws on over-length input instead of returning false', async () => {

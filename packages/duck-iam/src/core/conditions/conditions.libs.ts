@@ -1197,6 +1197,9 @@ function othersThan(
 
 /**
  * The `matches` operator with an optional per-Engine regex cache; `ops.matches` uses the process-wide one.
+ * SECURITY: the pattern is judged before the field is read, so a pattern the guard refuses, or one that does not
+ * compile, is Indeterminate on every request. Judged after, it answered `false` for a field that was missing, so a
+ * `none` that held it let a subject without the field in, and the broken row was not reported.
  * @param leaf - The condition it answers for, which keeps its compiled pattern; see {@link leafPatterns}.
  */
 export function evalMatchesOp(
@@ -1206,16 +1209,13 @@ export function evalMatchesOp(
   field = '<unknown>',
   leaf?: object,
 ): boolean {
-  if (typeof f !== 'string' || typeof v !== 'string') return false
+  if (typeof v !== 'string') return false
   if (v.length > MAX_REGEX_LENGTH) {
     throwIamError('IAM_CONDITION_PATTERN_REFUSED', {
       field,
       reason: 'too-long',
       detail: `is ${v.length} characters (> ${MAX_REGEX_LENGTH})`,
     })
-  }
-  if (f.length > MAX_REGEX_INPUT_LENGTH) {
-    throwIamError('IAM_CONDITION_REGEX_INPUT_TOO_LARGE', { field, length: f.length })
   }
   const re = leaf === undefined ? getCachedRegex(v, cache ?? regexCache) : regexOfLeaf(leaf, v, cache ?? regexCache)
   // SECURITY: a refused pattern is Indeterminate, like an oversized input; `false` would retire deny rules.
@@ -1225,6 +1225,10 @@ export function evalMatchesOp(
       reason: 'uncompilable',
       detail: 'was refused by the catastrophic-backtracking detector or is not a valid regular expression',
     })
+  }
+  if (typeof f !== 'string') return false
+  if (f.length > MAX_REGEX_INPUT_LENGTH) {
+    throwIamError('IAM_CONDITION_REGEX_INPUT_TOO_LARGE', { field, length: f.length })
   }
   return re.test(f)
 }
