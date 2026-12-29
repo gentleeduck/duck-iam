@@ -112,9 +112,15 @@ export const IAM_ERRORS = {
    * happen. `'time-boxed'`: refused, nothing written, as the subject holds a grant with a time window the engine cannot
    * read and would drop. `'window-unknown'`: refused, as the adapter has no `getSubjectGrantBoundary` and does not
    * declare `storesGrantWindows: false`. `'unscoped'`: refused, as the grant is unscoped, and a revoke with no scope
-   * would take the role at every scope too. `'restored'`: the store refused the grant,
-   * and the old grant was put back. `'lost'`: putting it back failed too. `'unsettled'`: the grant failed in a way that
-   * may still land, so the old one was not put back. The subject may hold neither until it does.
+   * would take the role at every scope too. `'not-atomic'`: refused, nothing written, outside `withTransaction`, as
+   * between the two writes the subject would hold access neither end allows: the role both grants and is denied, what
+   * it does cannot be read, the two scopes may be one row to the store (they differ only in case, accents or trailing
+   * spaces), or a batch moves a ban and a grant of one subject over an adapter that moves each row itself.
+   * A role that only takes access away, as a ban, is granted at the new scope first and revoked at the old one second;
+   * any other is revoked first. `'restored'`: the store refused the grant,
+   * and the old grant was put back. `'lost'`: putting it back failed too, or a ban granted again after the store took
+   * both scopes for one row. `'unsettled'`: a write failed in a way that may still land, so nothing was put back. The
+   * subject may hold neither grant until it does, or, for a ban, both.
    * The Redis adapter moves a grant itself, in one Lua script. `'no-eval'`: refused, nothing written, as the client has
    * no `eval` or the server refuses it. Give the client `eval` and its Redis user `+eval`. Failing that, revoke the grant
    * with its scope named, never with none, which takes the role at every scope, then grant it at the new one; the moved
@@ -123,7 +129,16 @@ export const IAM_ERRORS = {
    * `moved`.
    */
   IAM_ENGINE_SCOPE_MOVE_FAILED: detail<{
-    reason: 'time-boxed' | 'window-unknown' | 'unscoped' | 'restored' | 'lost' | 'unsettled' | 'no-eval' | 'unread'
+    reason:
+      | 'time-boxed'
+      | 'window-unknown'
+      | 'unscoped'
+      | 'not-atomic'
+      | 'restored'
+      | 'lost'
+      | 'unsettled'
+      | 'no-eval'
+      | 'unread'
   }>(500),
   IAM_CACHE_CONFIG_INVALID: detail<{ field: 'maxSize' | 'ttlMs'; got: number; constraint: string }>(500),
   IAM_DT_FLOW_BUFFER_SIZE_INVALID: detail<{ got: number }>(500),

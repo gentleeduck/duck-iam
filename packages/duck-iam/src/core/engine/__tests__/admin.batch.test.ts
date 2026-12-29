@@ -538,12 +538,12 @@ describe('IAdmin batch rows written one by one', () => {
     expect(written).toEqual(['banned@b', 'banned@d', 'admin@a', 'admin@c'])
   })
 
-  it('revokes in the order given when a role cannot be read, rather than refuse the revoke', async () => {
+  it('revokes in the order given when the policies cannot be read, rather than refuse the revoke', async () => {
     const { adapter, engine, seen } = watched()
     await IamMemoryAdapter.prototype.assignRole.call(adapter, 'bob', 'admin')
     await IamMemoryAdapter.prototype.assignRole.call(adapter, 'bob', 'banned')
-    adapter.getRole = async () => {
-      throw new Error('roles table down')
+    adapter.listPolicies = async () => {
+      throw new Error('policies table down')
     }
     await engine.admin.revokeRoles([
       { roleId: 'banned', subjectId: 'bob' },
