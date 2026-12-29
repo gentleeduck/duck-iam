@@ -166,6 +166,11 @@ wipe tenant B's cache. The slug is validated against
 attacker-controlled tenant identifier. Always pair with `secret` -
 unsigned mode lets any party with PUBLISH rights wipe caches across the
 fleet, and it warns once at construction rather than refusing.
+
+A channel per tenant fits engines that each read a store of their own. Engines
+over one store hear only their own channel, the writing node included, so see
+[one engine per tenant](#one-engine-per-tenant) for the writes the other
+tenants miss.
 </Callout>
 
 Rotating `IAM_INVALIDATE_SECRET` is HMAC-key rotation: engines with mismatched secrets drop each other's messages in both directions, reported as `signature mismatch`. A half-finished *first* rollout is worse - the signing nodes report `unsigned message with secret configured` and the rest report `v:2 envelope received without secret configured`, and no cache converges for the length of the window. The consequence in both cases is a revoked grant that keeps working on every node until its own TTL retires it, with nothing thrown and no request errored. Coordinate the window, watch `onMessageDropped` while it is open, and finish rather than pause.
@@ -392,6 +397,12 @@ Pass `{ validator: true }` to also validate every stored policy and role. It thr
 
 Every engine keeps its own cache of compiled `matches` patterns (256) and of split dot-paths (10,000). Tenants that share one engine share those, so one that floods it with patterns slows the others down. Give tenants that write their own policies an engine each.
 
+An engine of its own does not keep a tenant's rows to that tenant. Engines over one store read the same rows, so a policy one tenant saves applies in every tenant's engine: a deny on everything denies the other tenants too, and a save under the id of a platform policy, such as a ban, lifts it for all of them. Give such tenants a store each as well, such as a database or a Redis key prefix of their own.
+
+A store of its own does not stop a tenant from replacing the platform's rows in it. A save replaces whatever row has that id, and neither the schema nor the validators look at ids or tenants. So the endpoint a tenant writes through must put the tenant's rows under an id prefix it sets itself and refuse every other id, and the platform's rows need ids no tenant can write.
+
+Tenant engines that do share one store hear only their own channel, in one process too. After a write that changes what another tenant's engine answers, such as an unscoped grant or ban, an edit of a role two tenants share, or any policy, run the matching `cache.invalidateSubject()`, `cache.invalidateRoles()` or `cache.invalidatePolicies()` on every other tenant's engine. Each call also publishes on that tenant's channel, so every node hears it. Otherwise the other tenants keep the old answer, a new ban or a revoked admin included, for up to `cacheTTL`. See [per-tenant channels](/duck-iam/integrations/invalidators/redis#per-tenant-channels).
+
 There is nothing to flush on a schedule. `iamFlushSharedCaches()` clears two process-wide caches that no check uses, only direct `iamEvaluate()` and `iamEvaluateOperator()` calls and `explain()`. See [utilities](/duck-iam/advanced/utilities).
 
 ## Snapshot policies and roles (environment promotion)
@@ -447,7 +458,7 @@ Each item links to the section or page that explains it.
 - [ ] [`defaultEffect` left at `'deny'`](#fail-closed-defaults), or `allowFailOpen: true` justified in the PR
 - [ ] [`cacheTTL` tuned to the revocation SLA](#cache-ttl-trade-off)
 - [ ] [`IConfig.invalidator` wired](/duck-iam/integrations/invalidators/redis) if more than one instance
-- [ ] [Redis invalidator `secret` set, `tenantId` if multi-tenant, `onSubscribeError` and `onMessageDropped` wired](/duck-iam/integrations/invalidators/redis)
+- [ ] [Redis invalidator `secret` set, `onSubscribeError` and `onMessageDropped` wired](/duck-iam/integrations/invalidators/redis), and `tenantId` set as [one engine per tenant](#one-engine-per-tenant) says
 - [ ] [Identity derived from a verified source](#identity-sourcing-never-trust-client-headers) - never an `x-user-id` header
 - [ ] [Admin routers mounted with a real `authorize` callback](/duck-iam/advanced/engine/admin), not a stub
 - [ ] [Admin CSRF default kept on](#admin-router-hardening); `csrfCheck: false` only for bearer or mTLS APIs
@@ -462,7 +473,7 @@ Each item links to the section or page that explains it.
 - [ ] [`/healthz` returns `engine.healthCheck()`](#health-check-probe), and `PUBSUB NUMSUB <channel>` is monitored separately - the probe stays green on a node that receives no invalidations
 - [ ] [`/metrics` returns the aggregator snapshot](#metrics-aggregation)
 - [ ] [`engine.preload()` at startup](#cold-start-warmup) and `engine.dispose()` on shutdown
-- [ ] [One engine per tenant](#one-engine-per-tenant) if tenants write their own policies
+- [ ] [One engine and one store per tenant](#one-engine-per-tenant) if tenants write their own policies, and a write endpoint that holds each tenant to its own id prefix
 - [ ] [Policies and roles bounded under `maxPolicies` / `maxRoles`](#engine-configuration-reference)
 - [ ] [The stored catalog validated at boot](#cold-start-warmup), with `preload({ validator: true })`
 - [ ] [Promotion path uses `admin.export()` / `import()`](#snapshot-policies-and-roles-environment-promotion), not hand-edited rows
