@@ -154,53 +154,102 @@ const MAX_SCRUB_DEPTH = 8
 /** What stands for a value {@link scrubbed} did not reach, so it is never handed on as it was. */
 const TOO_DEEP = '[redacted: too deep]'
 
+/** What stands for an object {@link scrubbed} cannot walk, under a {@link IScrubWalk}. */
+const NOT_WALKED = '[redacted: not walked]'
+
+/**
+ * What a {@link scrubbed} copy found, for a caller that must know the copy holds every text of the original.
+ * `incomplete` is set when the walk stopped at {@link MAX_SCRUB_DEPTH}, met an object whose contents are not its own
+ * fields (a `Map`, a `Set`, a `Headers`, a `Request`, any object of a class that is no error), or a getter or a proxy
+ * that threw. With `namesToo`, `code` and `name` are redacted as well.
+ */
+interface IScrubWalk {
+  incomplete: boolean
+  readonly namesToo: boolean
+}
+
 /**
  * `value` with `redact` run over every text it carries, own fields, symbol-keyed ones, causes and arrays included, as a
  * copy with the same prototype. A `name`, `message` and `stack` read off a prototype, as a `DOMException` keeps them,
- * become own fields of the copy. A `code` and a `name` stay as they are, since callers and the engine tell errors apart
- * by them.
- * SECURITY: fails closed. An object past {@link MAX_SCRUB_DEPTH} becomes {@link TOO_DEEP}, and one met again, as in a
- * cycle, is its copy, so no part of the original is handed on.
+ * become own fields of the copy. A `code` and a `name` stay as they are, unless `walk.namesToo`, since callers and the
+ * engine tell errors apart by them.
+ * SECURITY: fails closed. An object past {@link MAX_SCRUB_DEPTH} becomes {@link TOO_DEEP}, one met again, as in a
+ * cycle, is its copy, and one a proxy keeps from being walked becomes {@link NOT_WALKED}, so no part of the original is
+ * handed on. Under `walk`, an object whose contents are not its own fields becomes {@link NOT_WALKED} too, and `walk`
+ * says when any of these happened.
  */
 function scrubbed(
   value: unknown,
   redact: (text: string) => string,
   depth: number,
   seen: WeakMap<object, unknown> = new WeakMap(),
+  walk?: IScrubWalk,
 ): unknown {
   if (typeof value === 'string') return redact(value)
   if (typeof value !== 'object' || value === null) return value
   const met = seen.get(value)
   if (met !== undefined) return met
-  if (depth >= MAX_SCRUB_DEPTH) return TOO_DEEP
-  if (Array.isArray(value)) {
-    const items: unknown[] = []
-    seen.set(value, items)
-    for (const item of value) items.push(scrubbed(item, redact, depth + 1, seen))
-    return items
+  if (depth >= MAX_SCRUB_DEPTH) {
+    if (walk !== undefined) walk.incomplete = true
+    return TOO_DEEP
   }
-  const copy: object = Object.create(Object.getPrototypeOf(value))
-  seen.set(value, copy)
-  const keys: PropertyKey[] = Reflect.ownKeys(value)
-  for (const key of ['name', 'message', 'stack']) if (!keys.includes(key)) keys.push(key)
-  for (const key of keys) {
-    const own = Object.getOwnPropertyDescriptor(value, key)
-    let given: unknown
-    try {
-      given = own !== undefined && 'value' in own ? own.value : Reflect.get(value, key)
-    } catch {
-      given = undefined
+  try {
+    if (Array.isArray(value)) {
+      const items: unknown[] = []
+      seen.set(value, items)
+      for (const item of value) items.push(scrubbed(item, redact, depth + 1, seen, walk))
+      return items
     }
-    if (own === undefined && typeof given !== 'string') continue
-    const kept = key === 'code' || key === 'name' ? given : scrubbed(given, redact, depth + 1, seen)
-    Object.defineProperty(copy, key, {
-      configurable: true,
-      enumerable: own?.enumerable ?? false,
-      value: kept,
-      writable: true,
-    })
+    if (walk !== undefined && !holdsItsContents(value)) {
+      walk.incomplete = true
+      return NOT_WALKED
+    }
+    const copy: object = Object.create(Object.getPrototypeOf(value))
+    seen.set(value, copy)
+    const keys: PropertyKey[] = Reflect.ownKeys(value)
+    for (const key of ['name', 'message', 'stack']) if (!keys.includes(key)) keys.push(key)
+    for (const key of keys) {
+      const own = Object.getOwnPropertyDescriptor(value, key)
+      let given: unknown
+      try {
+        given = own !== undefined && 'value' in own ? own.value : Reflect.get(value, key)
+      } catch {
+        if (walk !== undefined) walk.incomplete = true
+        given = undefined
+      }
+      if (own === undefined && typeof given !== 'string') continue
+      const named = key === 'code' || key === 'name'
+      const kept =
+        named && walk?.namesToo !== true
+          ? given
+          : named && typeof given === 'string'
+            ? redact(given)
+            : scrubbed(given, redact, depth + 1, seen, walk)
+      Object.defineProperty(copy, key, {
+        configurable: true,
+        enumerable: own?.enumerable ?? false,
+        value: kept,
+        writable: true,
+      })
+    }
+    return copy
+  } catch {
+    // A proxy whose trap threw: nothing more of it can be read, so none of it is handed on.
+    if (walk !== undefined) walk.incomplete = true
+    return NOT_WALKED
   }
-  return copy
+}
+
+/**
+ * Whether `value` holds what it carries in its own fields: a plain object, or an error of any realm, a `DOMException`
+ * included. A `Map`, a `Set`, a `Headers`, a `Request` or an object of another class may keep text where a walk of its
+ * fields does not reach.
+ */
+function holdsItsContents(value: object): boolean {
+  const proto: unknown = Object.getPrototypeOf(value)
+  if (proto === Object.prototype || proto === null || value instanceof Error) return true
+  const tag = Object.prototype.toString.call(value)
+  return tag === '[object Error]' || tag === '[object DOMException]'
 }
 
 /**
@@ -319,32 +368,39 @@ function sendableValue(value: string): boolean {
 }
 
 /**
- * `err`, a failure of the caller's `fetch`, as it may leave the adapter: itself, or, when a text it carries holds one of
- * the header values sent, the adapter's own `IAM_HTTP_OPTION_INVALID` for the headers, whose `cause` is a copy of `err`
- * with each such value as `***`.
+ * The header values each failed `fetch` was sent with, by the error it threw. Read by {@link IamHttpAdapter._safe} when
+ * the error leaves the adapter, after the retry rules read the error as it was thrown.
+ */
+const SENT_HEADERS = new WeakMap<object, Record<string, string>>()
+
+/**
+ * `err`, a failure of the caller's `fetch` sent with `headers`, as it may leave the adapter: itself, when a walk of
+ * every text it carries, `code` and `name` included, is complete and finds none of the header values sent. When a
+ * value is found, the adapter's own `IAM_HTTP_OPTION_INVALID` for the headers, whose `cause` is a copy of `err` with
+ * each such value as `***`. When the walk cannot be complete, that copy, in which each part it could not walk is
+ * {@link NOT_WALKED}.
  * SECURITY: the check of {@link sendableHeaders} covers what the fetches known today refuse. A fetch that refuses a
  * value for another reason and quotes it would still hand a token to `onError` and `healthCheck().lastError`; this
- * fails closed on that, and is not tried again.
+ * fails closed on that. An error it cannot read whole is never handed on as it was.
  * PERF: runs only on a failed request. A value under 8 characters is not looked for, as it would match ordinary words.
  */
 function withoutHeaderValues(err: unknown, headers: Record<string, string>): unknown {
   const secrets = headerSecrets(headers)
   if (secrets.length === 0) return err
   let held = false
-  const copy = scrubbed(
-    err,
-    (text) => {
-      let out = text
-      for (const secret of secrets) {
-        if (!out.includes(secret)) continue
-        held = true
-        out = out.split(secret).join('***')
-      }
-      return out
-    },
-    0,
-  )
-  if (!held) return err
+  const redact = (text: string): string => {
+    let out = text
+    for (const secret of secrets) {
+      if (!out.includes(secret)) continue
+      held = true
+      out = out.split(secret).join('***')
+    }
+    return out
+  }
+  const walk: IScrubWalk = { incomplete: false, namesToo: true }
+  const copy = scrubbed(err, redact, 0, new WeakMap(), walk)
+  if (!held && !walk.incomplete) return err
+  if (!held) return copy
   const refused = fail('IAM_HTTP_OPTION_INVALID', {
     constraint: 'header values the fetch takes',
     field: 'headers',
@@ -1005,10 +1061,13 @@ export class IamHttpAdapter<
 
   /**
    * `err` as it leaves the adapter: itself, or, when a text it carries holds the user or password of `baseUrl`, a copy
-   * with them taken out of every text, its causes included. The retry rules read the error before this.
+   * with them taken out of every text, its causes included. A failure of `fetch` also loses the header values it was
+   * sent with; see {@link withoutHeaderValues}. The retry rules read the error before this.
    */
   private _safe(err: unknown): unknown {
-    return this._redact === null ? err : scrubbed(err, this._redact, 0)
+    const sent = typeof err === 'object' && err !== null ? SENT_HEADERS.get(err) : undefined
+    const out = sent === undefined ? err : withoutHeaderValues(err, sent)
+    return this._redact === null ? out : scrubbed(out, this._redact, 0)
   }
 
   /** Waits before retry `attempt + 1`, counting from zero. */
@@ -1067,7 +1126,10 @@ export class IamHttpAdapter<
         })
         res = await untilAborted(sent, signal, discardResponse)
       } catch (err) {
-        throw withoutHeaderValues(err, own)
+        // The retry rules read the error as it was thrown; `_safe` takes the header values out as it leaves.
+        if (typeof err === 'object' && err !== null) SENT_HEADERS.set(err, own)
+        else if (typeof err === 'string') throw withoutHeaderValues(err, own)
+        throw err
       }
       if (isRedirect(res)) {
         // An answer from the server: it is not sent again, and the breaker counts it as one.

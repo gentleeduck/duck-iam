@@ -841,8 +841,76 @@ describe('IamHttpAdapter I/O failure handling', () => {
       for (const text of [JSON.stringify(err), String((err as Error).message), String((err as Error).stack)]) {
         expect(text).not.toContain(SECRET.slice(0, 12))
       }
-      // Not tried again: the same headers would be refused the same way.
-      expect(quoting).toHaveBeenCalledTimes(1)
+      // The retry rules read the error as fetch threw it, so a read is tried again as before.
+      expect(quoting).toHaveBeenCalledTimes(3)
+    })
+
+    /** Whether `secret` is anywhere in `value`: its fields of any kind, a getter's answer, a Map, a Set, a Headers. */
+    const holds = (value: unknown, secret: string, seen = new Set<unknown>()): boolean => {
+      if (typeof value === 'string') return value.includes(secret)
+      if ((typeof value !== 'object' && typeof value !== 'function') || value === null || seen.has(value)) return false
+      seen.add(value)
+      if (value instanceof Map || value instanceof Headers) {
+        for (const [k, v] of value as Iterable<[unknown, unknown]>)
+          if (holds(k, secret, seen) || holds(v, secret, seen)) return true
+      }
+      if (value instanceof Set) for (const v of value) if (holds(v, secret, seen)) return true
+      for (const key of [...Reflect.ownKeys(value), 'name', 'message', 'stack', 'code', 'cause']) {
+        let got: unknown
+        try {
+          got = Reflect.get(value, key)
+        } catch {
+          continue
+        }
+        if (holds(got, secret, seen)) return true
+      }
+      return false
+    }
+
+    const nested = (depth: number, inner: unknown): unknown => {
+      let at: unknown = inner
+      for (let i = 0; i < depth; i++) at = { cause: at }
+      return at
+    }
+    it.each<[string, (token: string) => unknown]>([
+      ['nested past the depth the copy walks', (token) => new Error('fetch failed', { cause: nested(12, token) })],
+      ['inside a Map', (token) => new Error('fetch failed', { cause: new Map([['authorization', token]]) })],
+      [
+        'inside a Headers object',
+        (token) => new Error('fetch failed', { cause: { headers: new Headers({ authorization: token }) } }),
+      ],
+      ['in its code', (token) => Object.assign(new Error('fetch failed'), { code: token })],
+      ['in its name', (token) => Object.assign(new Error('fetch failed'), { name: token })],
+      [
+        'behind a getter that throws',
+        (token) =>
+          Object.defineProperty(new Error(`fetch failed for ${token}`), 'detail', {
+            enumerable: true,
+            get() {
+              throw new Error('no')
+            },
+          }),
+      ],
+    ])('keeps a header value out of a fetch error that holds it %s', async (_l, make) => {
+      const token = `Bearer ${SECRET}`
+      const thrown = make(token)
+      expect(holds(thrown, SECRET)).toBe(true)
+      const adapter = new IamHttpAdapter<A, R, Ro, S>({
+        ...BASE,
+        fetch: (async () => {
+          throw thrown
+        }) as unknown as typeof globalThis.fetch,
+        headers: { Authorization: token },
+        retries: 0,
+      })
+      const err: unknown = await adapter.listRoles().then(
+        () => undefined,
+        (e: unknown) => e,
+      )
+      expect(err).not.toBe(thrown)
+      expect(holds(err, SECRET)).toBe(false)
+      const engine = new IamEngine({ adapter, mode: 'production' })
+      expect(holds(await engine.healthCheck(), SECRET)).toBe(false)
     })
 
     it('CONTROL: hands on a fetch error that quotes no header value as it was', async () => {
