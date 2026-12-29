@@ -885,6 +885,16 @@ export function runAdapterCompliance(
         expect((await a.getSubjectAttributes('user-1')).team).toBe('B')
       })
 
+      // SECURITY: the merge is shallow, so a list or a record is one value, replaced whole. A deep merge, as lodash
+      // `merge` or a dotted MongoDB `$set` path makes, kept `admin` in the list after the write that took it out.
+      it('setSubjectAttributes replaces a list or a record whole, never merging into it', async () => {
+        const a = await factory()
+        await a.setSubjectAttributes('user-1', { groups: ['staff', 'admin'], limits: { exports: 5, seats: 2 } })
+        await a.setSubjectAttributes('user-1', { groups: ['staff'] })
+        await a.setSubjectAttributes('user-1', { limits: { seats: 1 } })
+        expect(await a.getSubjectAttributes('user-1')).toEqual({ groups: ['staff'], limits: { seats: 1 } })
+      })
+
       // SECURITY: `user-10` begins with `user-1`. A read that matched the subject by prefix handed one the other's grants.
       it('assignments are isolated per subject', async () => {
         const a = await seeded(factory)
