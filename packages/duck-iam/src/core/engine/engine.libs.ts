@@ -887,7 +887,7 @@ function lastOfEachId<TRow extends { readonly id: string }>(rows: readonly TRow[
 }
 
 /**
- * The ids of the stored policies a replace import keeps that are out of the snapshot's order. A save over a stored row
+ * The ids of the stored policies an import keeps that are out of the snapshot's order. A save over a stored row
  * keeps its place, on every shipped adapter, and a new row goes last. So the longest start of the snapshot whose rows
  * are all stored, in the stored order, stays where it is, and every other stored row the snapshot keeps is deleted just
  * before it is saved again, which puts it after the rows saved before it. Only in a transaction; see `assertOrderKept`.
@@ -1082,6 +1082,7 @@ const MOVE_ROW_FIELDS: IamKnownOptions<IamEngineTypes.IMoveRow> = {
 const FIELDS_HELD = {
   grantOptions: 'a grant takes startsAt, expiresAt, attributes and actor',
   grantRow: 'a grant row holds subjectId, roleId, scope and opts; a window, attributes and an actor go under opts',
+  importOptions: 'an import takes mode and keepOrder',
   moveRow: 'a move row holds subjectId, roleId, fromScope, toScope and actor',
   revokeOptions: 'a revoke takes actor',
   revokeRow: 'a revoke row holds subjectId, roleId, scope and opts; an actor goes under opts',
@@ -1115,6 +1116,38 @@ function assertKnownFields(place: string, value: unknown, known: object, held: k
 /** Refuses grant options at `place` with a field no grant takes; see {@link assertKnownFields}. */
 function assertGrantOptions(place: string, opts: unknown): void {
   if (opts !== undefined) assertKnownFields(place, opts, GRANT_OPTION_FIELDS, 'grantOptions')
+}
+
+const IMPORT_OPTION_FIELDS: IamKnownOptions<IamEngineTypes.IImportOptions> = { keepOrder: true, mode: true }
+
+/**
+ * Refuses an import's options, before anything is read, when they hold a field an import does not take, a `mode` other
+ * than `'merge'` or `'replace'`, or a `keepOrder` that is not a boolean, as {@link assertKnownFields} does.
+ * SECURITY: a mode the engine did not know ran as a merge, so a replace typed `'Replace'` kept every row the snapshot
+ * dropped, and a `keepOrder` misspelt or given as text left the order unkept.
+ */
+function assertImportOptions(options: unknown): void {
+  assertKnownFields('options', options, IMPORT_OPTION_FIELDS, 'importOptions')
+  const { keepOrder, mode } = options as { keepOrder?: unknown; mode?: unknown }
+  const issues: IamValidate.IIssue[] = []
+  if (mode !== undefined && mode !== 'merge' && mode !== 'replace') {
+    issues.push({ code: 'INVALID_TYPE', message: "mode is 'merge' or 'replace'", path: 'options.mode', type: 'error' })
+  }
+  if (keepOrder !== undefined && typeof keepOrder !== 'boolean') {
+    issues.push({ code: 'INVALID_TYPE', message: 'keepOrder is a boolean', path: 'options.keepOrder', type: 'error' })
+  }
+  if (issues.length > 0) throwIamValidationFailed('request', issues)
+}
+
+/**
+ * The rows a store answered for `name`, refused with `IAM_VALIDATION_FAILED` unless they are a list.
+ * SECURITY: a list answered as `null` read as an empty store, so a replace import deleted none of the rows the snapshot
+ * dropped, and one answered as an object threw a `TypeError` with no code.
+ */
+function listAnswered<TRow>(name: 'listPolicies' | 'listRoles', rows: unknown): TRow[] {
+  if (!Array.isArray(rows))
+    throwIamError('IAM_VALIDATION_FAILED', { kind: 'request', issues: [`${name}: not an array`] })
+  return rows as TRow[]
 }
 
 /** Refuses revoke options at `place` with a field no revoke takes; see {@link assertKnownFields}. */
@@ -2222,7 +2255,19 @@ export function createAdmin<
   const storedRowsToMerge = async () => {
     const [policies, roles] = await Promise.allSettled(listStored())
     if (policies.status === 'rejected') throw policies.reason
-    return [policies.value, readableOrUnknown(roles)] as const
+    const rolesRead = readableOrUnknown(roles)
+    return [
+      listAnswered<AccessControl.IPolicy<TAction, TResource, TRole>>('listPolicies', policies.value),
+      Array.isArray(rolesRead) ? rolesRead : undefined,
+    ] as const
+  }
+  /** Every stored row, which a replace import must read whole; a list it cannot read stops it. */
+  const storedRowsToReplace = async () => {
+    const [policies, roles] = await storedRows()
+    return [
+      listAnswered<AccessControl.IPolicy<TAction, TResource, TRole>>('listPolicies', policies),
+      listAnswered<AccessControl.IRole<TAction, TResource, TRole, TScope>>('listRoles', roles),
+    ] as const
   }
   /**
    * Refuses a write after which the engine would not load the store: more policies than `maxPolicies`, more roles than
@@ -2382,6 +2427,30 @@ export function createAdmin<
     const error = fail('IAM_ENGINE_SCOPE_MOVE_FAILED', { reason })
     if (cause !== undefined) error.cause = cause
     throw error
+  }
+  /**
+   * Moves a stored policy to the end of the list, for an import that keeps the snapshot's order: deletes it, then saves
+   * `policy` in its place. When the save fails, `stored`, the row as it was read, is saved back before the error goes
+   * on; a rollback that holds drops that save with the rest.
+   * SECURITY: where the driver's transaction does not hold, as on Prisma's D1 adapter or a sqlite-proxy with no
+   * connection per transaction, the policy stayed deleted, and a deny with it. The engine cannot tell the two apart.
+   */
+  const movePolicy = async (
+    policy: AccessControl.IPolicy<TAction, TResource, TRole>,
+    stored: AccessControl.IPolicy<TAction, TResource, TRole> | undefined,
+    opts: IamEngineTypes.IActorOptions | undefined,
+  ): Promise<void> => {
+    await run(() => adapter.deletePolicy(policy.id), 'admin.deletePolicy')
+    try {
+      await run(() => adapter.savePolicy(policy, opts), 'admin.savePolicy')
+    } catch (err) {
+      if (stored !== undefined) {
+        await run(() => adapter.savePolicy(stored, opts), 'admin.savePolicy').catch(() => {
+          // The import's own error says it failed; the policy may be missing until it runs again.
+        })
+      }
+      throw err
+    }
   }
   /** One mutation event for a grant of `roleId` to `subjectId` at `scope`, by `actor`. */
   const grantEvent = (
@@ -2883,6 +2952,7 @@ export function createAdmin<
       opts?: IamEngineTypes.IActorOptions,
     ): Promise<IamEngineTypes.IImportResult> {
       assertOptionalNonEmptyStringParam('actor', opts?.actor)
+      assertImportOptions(options)
       if (snapshot?.schemaVersion !== 1) {
         const incoming =
           snapshot !== null && typeof snapshot === 'object' ? Reflect.get(snapshot, 'schemaVersion') : snapshot
@@ -2919,7 +2989,7 @@ export function createAdmin<
       const mode = options.mode ?? 'merge'
       // `replace` deletes the stored rows it does not bring, so it must read every one, and one it cannot read stops it.
       // `merge` must read the policies too, to order its writes; 6.0.0 merged on over a policy it could not read.
-      const [existingPolicies, rolesRead] = mode === 'replace' ? await storedRows() : await storedRowsToMerge()
+      const [existingPolicies, rolesRead] = mode === 'replace' ? await storedRowsToReplace() : await storedRowsToMerge()
       const existingRoles = rolesRead ?? []
       // Before any write, so a refused import leaves the store as it was. In merge mode the stored rows stay.
       await assertStoreFits(
@@ -2936,7 +3006,6 @@ export function createAdmin<
       let rolesDeleted = 0
       // Emitted only after every write lands, so a failed import records no partial history.
       const imported: IamEngineTypes.IMutationEvent<TRole, TScope>[] = []
-      const at = Date.now()
       // SECURITY: a store can fail partway, on a lost connection or a timeout, and what landed before stays. So the
       // writes go in the order of `IMPORT_STEP`: what can only take access away first, what can only add it last.
       // Planned before the first write, so a plan that throws leaves the store as it was.
@@ -2945,8 +3014,10 @@ export function createAdmin<
       // Under `first-applicable`, or when asked, the policies go in the snapshot's order; see `assertOrderKept`.
       const firstApplicable = engine.orderedPolicies === true
       const keepOrder = options.keepOrder === true
+      // SECURITY: keepOrder in merge mode too. Found only in replace mode, a stored policy out of place was neither moved
+      // nor refused, and a first-applicable reader decided in an order the snapshot did not give.
       const moved =
-        (firstApplicable || keepOrder) && mode === 'replace'
+        keepOrder || (firstApplicable && mode === 'replace')
           ? outOfPlace(existingPolicies, policies)
           : new Set<string>()
       const safeStep = (p: AccessControl.IPolicy): number => {
@@ -2968,7 +3039,7 @@ export function createAdmin<
           write: async () => {
             await run(() => adapter.deletePolicy(p.id), 'admin.deletePolicy')
             policiesDeleted++
-            if (emit) imported.push({ type: 'policy.deleted', at, policyId: p.id, ...actorOf(opts) })
+            if (emit) imported.push({ type: 'policy.deleted', at: Date.now(), policyId: p.id, ...actorOf(opts) })
           },
         })
       }
@@ -2977,9 +3048,9 @@ export function createAdmin<
           step: ordered ? IMPORT_STEP.both : safeStep(p),
           write: async () => {
             // SECURITY: only in a transaction, since until the save lands the policy is missing; see `assertOrderKept`.
-            if (moved.has(p.id)) await run(() => adapter.deletePolicy(p.id), 'admin.deletePolicy')
-            await run(() => adapter.savePolicy(p, opts), 'admin.savePolicy')
-            if (emit) imported.push({ type: 'policy.saved', at, policyId: p.id, ...actorOf(opts) })
+            if (moved.has(p.id)) await movePolicy(p, storedPolicies.get(p.id), opts)
+            else await run(() => adapter.savePolicy(p, opts), 'admin.savePolicy')
+            if (emit) imported.push({ type: 'policy.saved', at: Date.now(), policyId: p.id, ...actorOf(opts) })
           },
         })
       }
@@ -2989,7 +3060,7 @@ export function createAdmin<
           step: stored !== undefined && grantsAlike(stored, r) ? IMPORT_STEP.narrows : IMPORT_STEP.roleSave,
           write: async () => {
             await run(() => adapter.saveRole(r, opts), 'admin.saveRole')
-            if (emit) imported.push({ type: 'role.saved', at, roleId: r.id, ...actorOf(opts) })
+            if (emit) imported.push({ type: 'role.saved', at: Date.now(), roleId: r.id, ...actorOf(opts) })
           },
         })
       }
@@ -2999,7 +3070,7 @@ export function createAdmin<
           write: async () => {
             await run(() => adapter.deleteRole(r.id), 'admin.deleteRole')
             rolesDeleted++
-            if (emit) imported.push({ type: 'role.deleted', at, roleId: r.id, ...actorOf(opts) })
+            if (emit) imported.push({ type: 'role.deleted', at: Date.now(), roleId: r.id, ...actorOf(opts) })
           },
         })
       }

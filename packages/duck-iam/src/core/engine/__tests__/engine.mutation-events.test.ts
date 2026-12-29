@@ -260,3 +260,28 @@ describe('mutation events under a transaction', () => {
     expect(events).toHaveLength(2)
   })
 })
+
+// Every event of an import carried the time the import started, not the time its write completed.
+describe('engine.admin.import stamps each event when its write completes', () => {
+  it('gives each event the time after its own write', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(1_000_000)
+      const adapter = new IamMemoryAdapter({ policies: [], roles: [] })
+      const save = adapter.savePolicy.bind(adapter)
+      adapter.savePolicy = async (p: Parameters<typeof save>[0]) => {
+        await save(p)
+        vi.setSystemTime(Date.now() + 1000)
+      }
+      const { events, onMutation } = recorder()
+      const engine = new IamEngine({ adapter, hooks: { onMutation } })
+      const policy = (id: string) => ({ algorithm: 'deny-overrides' as const, id, name: id, rules: [] })
+
+      await engine.admin.import({ exportedAt: '', policies: [policy('a'), policy('b')], roles: [], schemaVersion: 1 })
+
+      expect(events.map((e) => e.at)).toEqual([1_001_000, 1_002_000])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})

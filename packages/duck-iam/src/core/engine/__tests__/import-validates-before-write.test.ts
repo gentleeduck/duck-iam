@@ -1096,6 +1096,62 @@ describe('admin.import that fails partway leaves no wider allow', () => {
       await engine.admin.import(staging([denyDrafts, staff]), { mode: 'merge' })
       expect(await ids()).toEqual(['staff', 'deny-drafts'])
     })
+
+    // keepOrder in merge mode neither wrote the snapshot's order nor refused, as stored policies out of place were found
+    // only in replace mode. A first-applicable reader then decided in an order the snapshot did not give.
+    it('keepOrder in merge mode refuses a move outside a transaction, before any write, and moves inside one', async () => {
+      const { adapter, ids } = prod([staff, denyDrafts])
+      const writes = [vi.spyOn(adapter, 'deletePolicy'), vi.spyOn(adapter, 'savePolicy'), vi.spyOn(adapter, 'saveRole')]
+      const err = await new IamEngine({ adapter, cacheTTL: 0 }).admin
+        .import(staging([denyDrafts, staff]), { keepOrder: true, mode: 'merge' })
+        .then(
+          () => undefined,
+          (e: unknown) => e,
+        )
+      expect(hasIamErrorCode(err, 'IAM_ENGINE_IMPORT_ORDER_NEEDS_TRANSACTION') && err.meta).toEqual({
+        place: 'policies[1]',
+        policyId: 'staff',
+      })
+      for (const write of writes) expect(write).not.toHaveBeenCalled()
+      expect(await ids()).toEqual(['staff', 'deny-drafts'])
+
+      const tx = prod([staff, denyDrafts, policy('kept', [rule('deny', ['delete'], ['*'])])])
+      await transactional(adapter)
+        .withTransaction(tx.adapter)
+        .admin.import(staging([denyDrafts, staff]), { keepOrder: true, mode: 'merge' })
+      expect([await tx.ids(), await readsDraft(tx.adapter)]).toEqual([['deny-drafts', 'kept', 'staff'], false])
+    })
+
+    // Where the driver's transaction does not hold, a moved policy deleted and then not saved stayed deleted, and a
+    // deny with it. The engine cannot tell such a transaction from one that holds.
+    it('saves a moved policy back as it was stored when its save fails after the delete, then passes the error on', async () => {
+      const { adapter, ids } = prod([denyDrafts, staff])
+      const engine = transactional(adapter)
+      const save = adapter.savePolicy.bind(adapter)
+      vi.spyOn(adapter, 'savePolicy').mockImplementation(async (p: Row) => {
+        if (p.id === 'deny-drafts' && !failed) {
+          failed = true
+          throw new Error('connection lost')
+        }
+        return save(p)
+      })
+      let failed = false
+      // The transaction writes straight to the store, as one that does not hold.
+      const err = await engine
+        .withTransaction(adapter)
+        .admin.import(staging([staff, denyDrafts]), { keepOrder: true, mode: 'replace' })
+        .then(
+          () => undefined,
+          (e: unknown) => e,
+        )
+      // The deny is there, so a reader on the default combine, where any deny wins, still refuses the draft.
+      const deniesWin = new IamEngine({ adapter, cacheTTL: 0 })
+      expect([
+        err instanceof Error && err.message,
+        await ids(),
+        await deniesWin.can('bob', 'read', { attributes: {}, type: 'draft' }),
+      ]).toEqual(['connection lost', ['staff', 'deny-drafts'], false])
+    })
   })
 
   /** An HTTP adapter over a fake server holding `policies` and `roles`, which records every call. */
@@ -1345,5 +1401,64 @@ describe('admin.import asks the adapter about every row before its first write',
     expect(hasIamErrorCode(err, 'IAM_VALIDATION_FAILED') && err.meta.issues).toEqual([
       expect.stringMatching(/^INVALID_TYPE at "description": /),
     ])
+  })
+})
+
+describe('admin.import refuses options and store answers it cannot read', () => {
+  // A mode the engine does not know ran as merge, so a replace typed 'Replace' kept every row the snapshot dropped.
+  it.each([
+    ['a mode in other case', { mode: 'Replace' }, /INVALID_TYPE at "options\.mode"/],
+    ['a mode with a space', { mode: 'replace ' }, /INVALID_TYPE at "options\.mode"/],
+    ['a misspelt keepOrder', { keeporder: true }, /UNKNOWN_FIELD at "options\.keeporder".*nearest: keepOrder/],
+    ['a keepOrder that is not a boolean', { keepOrder: 'true' }, /INVALID_TYPE at "options\.keepOrder"/],
+    ['options that are not an object', 'replace', /INVALID_TYPE at "options"/],
+  ])('refuses %s before it reads or writes anything', async (_label, options, issue) => {
+    const { adapter, engine } = engineWith([goodPolicy('stale')])
+    const calls = [
+      vi.spyOn(adapter, 'listPolicies'),
+      vi.spyOn(adapter, 'savePolicy'),
+      vi.spyOn(adapter, 'deletePolicy'),
+    ]
+    const err = await engine.admin.import(snapshot([goodPolicy('fresh')]), options as never).then(
+      () => undefined,
+      (e: unknown) => e,
+    )
+    expect(hasIamErrorCode(err, 'IAM_VALIDATION_FAILED') && err.meta.issues.join('\n')).toMatch(issue)
+    for (const call of calls) expect(call).not.toHaveBeenCalled()
+    expect((await adapter.listPolicies()).map((p) => p.id)).toEqual(['stale'])
+  })
+
+  // A list answered as null read as an empty store, so a replace deleted none of the stored rows the snapshot dropped.
+  it.each(['listPolicies', 'listRoles'] as const)(
+    'refuses a replace whose %s does not answer a list, before any write',
+    async (list) => {
+      const { adapter, engine } = engineWith([goodPolicy('stale')], [goodRole('stale-role')])
+      vi.spyOn(adapter, list).mockResolvedValue(null as never)
+      const writes = [
+        vi.spyOn(adapter, 'savePolicy'),
+        vi.spyOn(adapter, 'deletePolicy'),
+        vi.spyOn(adapter, 'saveRole'),
+        vi.spyOn(adapter, 'deleteRole'),
+      ]
+      const err = await engine.admin
+        .import(snapshot([goodPolicy('fresh')], [goodRole('fresh-role')]), { mode: 'replace' })
+        .then(
+          () => undefined,
+          (e: unknown) => e,
+        )
+      expect(hasIamErrorCode(err, 'IAM_VALIDATION_FAILED') && err.meta.issues).toEqual([`${list}: not an array`])
+      for (const write of writes) expect(write).not.toHaveBeenCalled()
+    },
+  )
+
+  it('refuses a merge whose listPolicies does not answer a list, before any write', async () => {
+    const { adapter, engine } = engineWith([goodPolicy('stored')])
+    vi.spyOn(adapter, 'listPolicies').mockResolvedValue({} as never)
+    const save = vi.spyOn(adapter, 'savePolicy')
+    await expect(engine.admin.import(snapshot([goodPolicy('fresh')]))).rejects.toMatchObject({
+      code: 'IAM_VALIDATION_FAILED',
+      meta: { issues: ['listPolicies: not an array'] },
+    })
+    expect(save).not.toHaveBeenCalled()
   })
 })
