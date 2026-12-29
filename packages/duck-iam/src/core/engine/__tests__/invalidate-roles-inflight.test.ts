@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
 import { IamLRUCache } from '../../../shared/cache'
 import type { AccessControl, IamAdapter, IamRequest } from '../../types'
@@ -182,5 +182,77 @@ describe('invalidateRoles outdates what is still being built', () => {
       await adapter.assignRole('u1', 'late')
     }
     expect(await changeMidBuild(adapter, grow)).toEqual({ after: true, before: false })
+  })
+})
+
+// An invalidation drops the subject loads in flight, so none of them is joined or cached once it lands. It must not drop
+// them from the count `maxConcurrentSubjectLoads` keeps: while the store has not answered, each still holds a socket or
+// a place in its queue, and a store that hangs would otherwise get a new set of reads after every clear.
+describe('subject loads an invalidation drops still count against maxConcurrentSubjectLoads', () => {
+  /** An engine over a store whose subject reads hang until the test answers them, with room for one load. */
+  function hanging() {
+    let deliver: (event: unknown) => void = () => {}
+    const held: ((roles: string[]) => void)[] = []
+    const inner = new IamMemoryAdapter({
+      assignments: { u1: ['viewer'], u2: ['viewer'] },
+      roles: [{ id: 'viewer', name: 'V', permissions: [{ action: 'read', resource: 'post' }] }],
+    })
+    const adapter = new Proxy(inner, {
+      get(target, prop, receiver) {
+        const value = Reflect.get(target, prop, receiver)
+        if (prop !== 'getSubjectRoles' || typeof value !== 'function') return value
+        return () => new Promise<string[]>((resolve) => held.push(resolve))
+      },
+    }) as IamAdapter.IAdapter
+    const engine = new IamEngine({
+      adapter,
+      adapterTimeoutMs: 0,
+      invalidator: {
+        publish: () => {},
+        subscribe: (handler) => {
+          deliver = (event) => handler(event as never)
+          return () => {}
+        },
+      },
+      maxConcurrentSubjectLoads: 1,
+      mode: 'production',
+    })
+    return { deliver: (event: unknown) => deliver(event), engine, held }
+  }
+
+  const POST = { attributes: {}, type: 'post' }
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+  it.each<[string, (setup: ReturnType<typeof hanging>) => unknown]>([
+    ['cache.invalidate()', ({ engine }) => engine.cache.invalidate()],
+    ['cache.invalidateRoles()', ({ engine }) => engine.cache.invalidateRoles()],
+    ["cache.invalidateRoles('viewer')", ({ engine }) => engine.cache.invalidateRoles('viewer')],
+    ["cache.invalidateSubject('u1')", ({ engine }) => engine.cache.invalidateSubject('u1')],
+    ['an admin write to a subject', ({ engine }) => engine.admin.setAttributes('u9', { plan: 'pro' })],
+    ['a peer that changed the roles', ({ deliver }) => deliver({ kind: 'roles' })],
+    ['a peer that changed u1', ({ deliver }) => deliver({ kind: 'subject', subjectId: 'u1' })],
+    ['a peer whose event cannot be placed', ({ deliver }) => deliver({ kind: 'nonsense' })],
+  ])('after %s', async (_label, clear) => {
+    const setup = hanging()
+    const { engine, held } = setup
+    const first = engine.can('u1', 'read', POST)
+    await tick()
+    expect(held).toHaveLength(1)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      await clear(setup)
+    } finally {
+      warn.mockRestore()
+    }
+    // The store still holds the first read, so the next load is shed rather than sent.
+    expect(await engine.can('u2', 'read', POST)).toBe(false)
+    expect(held).toHaveLength(1)
+    held[0]?.(['viewer'])
+    expect(await first).toBe(true)
+    // Answered, it counts no more.
+    const next = engine.can('u2', 'read', POST)
+    await tick()
+    held[1]?.(['viewer'])
+    expect(await next).toBe(true)
   })
 })
