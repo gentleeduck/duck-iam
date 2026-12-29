@@ -219,10 +219,10 @@ const engine = access.createEngine({
 
 | Option | Values | Default | Meaning |
 | --- | --- | --- | --- |
-| `scopeMode` | `'flat'` / `'hierarchical'` | `'flat'` | `'flat'` requires an exact match. `'hierarchical'` treats a dot-delimited scope as a path, so a grant at `org-1` applies to `org-1.team-2.repo-3`. |
+| `scopeMode` | `'flat'` / `'hierarchical'` | `'flat'` | `'flat'` requires an exact match. `'hierarchical'` treats a dot-delimited scope as a path, so a grant at `org-1` applies to `org-1.team-2.repo-3`, and to any scope someone names `org-1.` followed by anything. |
 | `scopeCombine` | `'union'` / `'override'` | `'union'` | Only consulted under `'hierarchical'`. `'union'` ORs in every matching level; `'override'` keeps only the most specific level that has a grant, so a narrower grant shadows a broader one. |
 
-Hierarchical mode is safe to enable for apps that do not use dotted scopes: a scope with no dot has exactly one ancestor - itself - so it degrades to exact match. Hierarchical union is purely additive; there is no per-level revoke.
+Hierarchical mode is safe to enable for apps whose scopes hold no dot: a scope with no dot has exactly one ancestor - itself - so it degrades to exact match. That holds only while no one can put a dot in a scope. A scope built from a name people choose, such as an org slug, gives `acme.x` to whoever names an org that, and under hierarchical mode `acme.x` sits under `acme`, so `acme`'s admins and grants reach it. Refuse dots in such names, or scope by an id the app assigns. Hierarchical union is purely additive; there is no per-level revoke.
 
 The prefix is a **path segment, not a string prefix**. `org-10` is not under `org-1`, and `org-a` is not under `org`. `enrichSubjectWithScopedRoles` gets that by matching against `scopeAncestors(scope)`, which cuts at each `.`; `scopeCovers` and the hierarchical `rolesToPolicy` condition get it by requiring `scope + '.'`.
 
