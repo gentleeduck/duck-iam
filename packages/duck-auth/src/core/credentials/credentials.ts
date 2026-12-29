@@ -29,7 +29,8 @@ export function isStandingFactor(row: Pick<Credential.Me, 'kind' | 'revokedAt' |
 
 /** The factors beside the password `session` still has to step up with: none when the identity holds none, or when
  *  `session` is its own, in this tenant, at AAL 2 and fresh, as `checkStepUp` asks. Named as `completeStepUp` takes
- *  them. Every list is read every time, so how long this takes does not say which are held. */
+ *  them. Every list is read every time, so how long this takes does not say which are held.
+ *  SECURITY: a session someone acts in as this identity is never its own, whatever level it records. */
 export async function missingStepUp(
   credentials: Credential.Store,
   identityId: string,
@@ -38,6 +39,7 @@ export async function missingStepUp(
 ): Promise<Sessions.FactorMethod[]> {
   if (
     session?.identityId === identityId &&
+    !session.actingAs &&
     session.tenantId === (ctx.tenantId ?? null) &&
     session.aal >= 2 &&
     session.fresh
@@ -61,13 +63,21 @@ export async function missingStepUp(
 
 /** Refuses with `AUTH_MFA_REQUIRED`, naming {@link missingStepUp}'s methods. Every path that adds, removes or
  *  replaces a factor, mints backup codes or remembers a device asks it, so a password alone changes nothing beside
- *  another factor. */
+ *  another factor. An acting session is refused with `AUTH_IMPERSONATE_FORBIDDEN`, whatever the account holds. */
 export async function refuseWithoutStepUp(
   credentials: Credential.Store,
   identityId: string,
   session: Sessions.Me | null,
   ctx: TenantContext,
 ): Promise<void> {
+  // SECURITY: an operator acting as the customer adds no factor to the account: one only the operator held would
+  // step the impersonation up past every gate that asks for one, and lock the customer out. Refused even on an
+  // account with no factor, where a password alone would pass.
+  if (session?.actingAs) {
+    throw new AuthError('AUTH_IMPERSONATE_FORBIDDEN', {
+      reason: 'an impersonation cannot change the credentials of the account it acts as',
+    })
+  }
   const methods = await missingStepUp(credentials, identityId, session, ctx)
   if (methods.length > 0) throw new AuthError('AUTH_MFA_REQUIRED', { methods })
 }

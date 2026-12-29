@@ -10,7 +10,9 @@ import { DEFAULT_SESSION_CONFIG, SESSION_COLUMN_CAPS } from './sessions.constant
 import { isFactorMethod, type Sessions } from './sessions.types'
 
 /** Which rotations carry an open impersonation window across. Keyed by purpose, so a new one is a build
- *  error until someone decides. */
+ *  error until someone decides. `step-up` is refused for an impersonation before this is read; it stays `true` so
+ *  that, were the refusal lost, the window would carry over rather than drop and hand the operator the customer's
+ *  own session. */
 const ACTING_AS_SURVIVES_ROTATION: Record<Sessions.RotateInput['purpose'], boolean> = {
   'credential-change': true,
   drift: true,
@@ -192,6 +194,11 @@ export class SessionsImpl {
         ? sha256(previousSid)
         : null
     const prev = prevHash === null ? null : await orNull(this._store.getByHash(prevHash))
+    // SECURITY: an impersonation stays at the level it opened with. A step-up raised it on a factor the operator
+    // enrolled on the customer's account, and kept the row it replaced live beside it.
+    if (input.purpose === 'step-up' && (prev?.actingAs || input.actingAs)) {
+      throw new AuthError('AUTH_IMPERSONATE_FORBIDDEN', { reason: 'an impersonation cannot be stepped up' })
+    }
     // A promotion hands the row's device baseline to a new identity, which is only a guest's to hand over.
     if (input.purpose === 'guest-promotion' && prev && prev.kind !== 'guest') {
       throw new AuthError('AUTH_INVALID_PARAMETERS', { detail: 'guestSid names a session that is not a guest' })

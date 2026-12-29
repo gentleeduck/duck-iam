@@ -225,11 +225,16 @@ export class FlowsImpl<Profile extends Identities.ProfileMetadataBase = Identiti
   }
 
   /** Whether the session already satisfies a step-up requirement; otherwise a challenge naming the
-   *  methods that would. */
+   *  methods that would. An acting session never does, and its challenge names none, since
+   *  `completeStepUp` refuses it. */
   async checkStepUp(session: Sessions.Me, requirement: Flows.StepUpRequirement): Promise<Flows.StepUpOutcome> {
     const requiredAal: Sessions.AAL = requirement.aal ?? 2
     const methods = requirement.methods ?? ['totp']
     const freshness = requirement.freshness
+
+    // SECURITY: the level an impersonation records is not the customer's proof, so no gate that asks for a step-up
+    // lets the operator through. A row a step-up raised before it was refused still records AAL 2.
+    if (session.actingAs) return { satisfied: false, reason: 'mfa-required', methods: [] }
 
     // INVARIANT: never gate on `fresh` alone; a restored operator session is `fresh: true` at `aal: 1`.
     if (session.aal >= requiredAal && session.fresh) {
@@ -326,6 +331,11 @@ export class FlowsImpl<Profile extends Identities.ProfileMetadataBase = Identiti
     const resolved = await sessions.getBySid(opts.currentSid).orNull()
     if (!resolved?.identityId) {
       throw new AuthError('AUTH_UNAUTHENTICATED')
+    }
+    // SECURITY: before the factor is read, so a code the operator holds is neither spent nor counted against the
+    // customer's limit. The rotation refuses it too; this is where the code is still unspent.
+    if (resolved.actingAs) {
+      throw new AuthError('AUTH_IMPERSONATE_FORBIDDEN', { reason: 'an impersonation cannot be stepped up' })
     }
     await this._verifyStepUpFactor(resolved.identityId, resolved.tenantId, opts)
     const { session, sid, csrfToken } = await sessions.rotateOrCreate({

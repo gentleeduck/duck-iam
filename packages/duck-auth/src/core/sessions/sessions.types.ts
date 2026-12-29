@@ -205,7 +205,8 @@ export namespace Sessions {
 
   /** A new session replacing the one the request came in on, and why. */
   export interface RotateInput extends MintInput {
-    /** Whether the previous SID is revoked outright or downgraded (step-up keeps it alive at a lower AAL). */
+    /** Whether the previous SID is revoked outright or downgraded (step-up keeps it alive at a lower AAL). A
+     *  step-up of an impersonation is refused with `AUTH_IMPERSONATE_FORBIDDEN`. */
     purpose:
       | 'signin'
       | 're-auth'

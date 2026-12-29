@@ -198,7 +198,8 @@ export namespace Flows {
       providerSub: string
     }) => Promise<boolean>
     /** The caller's session, `null` without one. Beside any factor but the password, this is refused with
-     *  `AUTH_MFA_REQUIRED` unless it is the identity's own, stepped up to AAL 2. */
+     *  `AUTH_MFA_REQUIRED` unless it is the identity's own, stepped up to AAL 2. An acting session is refused with
+     *  `AUTH_IMPERSONATE_FORBIDDEN`. */
     session: Sessions.Me | null
     /** The tenant the link signs in to; omitted is no tenant. */
     tenantId?: string
@@ -209,7 +210,8 @@ export namespace Flows {
     identityId: string
     providerId: string
     /** The caller's session, `null` without one. Beside any factor but the password, this is refused with
-     *  `AUTH_MFA_REQUIRED` unless it is the identity's own, stepped up to AAL 2. */
+     *  `AUTH_MFA_REQUIRED` unless it is the identity's own, stepped up to AAL 2. An acting session is refused with
+     *  `AUTH_IMPERSONATE_FORBIDDEN`. */
     session: Sessions.Me | null
     /** The tenant whose link is dropped; omitted is no tenant. */
     tenantId?: string

@@ -2,6 +2,7 @@ import { AuthError } from '~/core/errors'
 import type { Identities } from '~/core/identities'
 import type { Provider } from '~/core/provider/provider.types'
 import type { Sessions } from '~/core/sessions/sessions.types'
+import { ALL_TENANTS } from '~/core/tenant'
 import type { Flows } from './flows.types'
 
 export async function impersonate<Profile extends Identities.ProfileMetadataBase>(
@@ -103,6 +104,7 @@ export async function releaseImpersonation<Profile extends Identities.ProfileMet
     throw new AuthError('AUTH_IMPERSONATE_EXPIRED')
   }
   const realIdentityId = session.actingAs.realIdentityId
+  await endSiblingRows(deps, session, session.actingAs)
   const real = await deps.identities.getById(realIdentityId).orNull()
   if (!real) {
     // The operator's own account went away while they were impersonating: deleted, erased or merged.
@@ -134,4 +136,33 @@ export async function releaseImpersonation<Profile extends Identities.ProfileMet
   })
   const intents = deps.transport.issue(sid, restored, { fresh: true, absolute: false, csrfToken })
   return { session: restored, sid, intents }
+}
+
+/**
+ * Revokes every other row of the impersonation `session` is in: the same operator, opened at the same instant.
+ * SECURITY: a step-up of an impersonation, before it was refused, kept the row it replaced live with the window on
+ * it, and releasing one row left the other acting as the customer until the window closed.
+ */
+async function endSiblingRows<Profile extends Identities.ProfileMetadataBase>(
+  deps: Flows.Deps<Profile>,
+  session: Sessions.Me,
+  actingAs: Sessions.ActingAs,
+): Promise<void> {
+  const { realIdentityId } = actingAs
+  const startedAt = timeOf(actingAs.startedAt)
+  // An impersonation always acts as someone; a row with no identity has no other rows to end.
+  if (session.identityId === null) return
+  const rows = await deps.sessions.listForIdentity(session.identityId, ALL_TENANTS)
+  const siblings = rows.filter(
+    (row) =>
+      row.id !== session.id &&
+      row.actingAs?.realIdentityId === realIdentityId &&
+      timeOf(row.actingAs.startedAt) === startedAt,
+  )
+  await deps.sessions.revokeByHashes(siblings.map((row) => row.id))
+}
+
+/** Epoch ms, or `NaN`, which equals nothing, for a value a store handed back that is not a date. */
+function timeOf(v: unknown): number {
+  return v instanceof Date ? v.getTime() : Number.NaN
 }

@@ -271,6 +271,17 @@ whose operator is soft-deleted or erased, and deletes its row, and
 A ban that leaves the operator signed in, such as an IAM role, is the
 host's to check on each request while `actingAs` is set.
 
+An impersonation stays at the level it opened with, AAL 1 and no factors.
+It cannot change the account's credentials: every call that takes a
+`session` to gate a factor or credential change (MFA enrollment and
+removal, backup codes, passkeys, passwords, API keys, provider links,
+remembered devices) refuses an acting session with
+`AUTH_IMPERSONATE_FORBIDDEN`, even on an account with no second factor.
+`completeStepUp` and a `step-up` rotation refuse it the same way, before the
+code is read, and `checkStepUp` never counts it as satisfied. Releasing an
+impersonation ends every row of it, including one an earlier release's
+step-up left behind.
+
 Wire both events to the audit sink; the pair is what an incident review
 needs, not just the start: `identity.impersonated`, whose `audit.actorId`
 names the operator, and `identity.impersonation.ended`, whose `endedBy` is
