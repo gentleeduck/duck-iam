@@ -828,7 +828,8 @@ export interface IHandedRoles {
  *   took away stays away, unless a role still held inherits it.
  * - The scoped roles given are merged unless it returns a `subject.scopedRoles` list without them. One that list
  *   leaves out is merged still while its role is in `subject.roles` and the scope is the one it was merged at. A
- *   `subject.scopedRoles` that is neither a list nor left out is refused.
+ *   `subject.scopedRoles` that is neither a list nor left out is refused. Left out, the conditions read the grants
+ *   given, as the merge does.
  * - For a subject with another id, nothing the engine added for the one handed over stays, unless the hook made a
  *   new list of roles, and the scoped roles merged are the ones it returns.
  * `closeScoped` when the scoped roles are closed with no scope too, as for a subject {@link resolveSubject} made.
@@ -896,7 +897,9 @@ export function rederivedSubject(
     ).roles
   }
   const final = removed === undefined ? merged : withoutRemoved(deps, allRoles, byId, merged, removed)
-  const scopedRoles = hooked ? subject.scopedRoles : scoped
+  // SECURITY: a list the hook left out is the grants it was handed, as for the roles merged above. Read as none, a deny
+  // on a field of a grant, as `subject.scopedRoles.0.attributes.suspended`, no longer applied.
+  const scopedRoles = hooked && subject.scopedRoles !== undefined ? subject.scopedRoles : scoped
   if (scopedRoles === undefined || scopedRoles === subject.scopedRoles) return withRoles(subject, final)
   return withHeldRoles(subject, final, scopedRoles)
 }

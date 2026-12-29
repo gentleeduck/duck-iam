@@ -23,3 +23,12 @@ it holds, where one of length `2 ** 32 - 1` cost seconds with a hook wired. A ba
 environment or attributes are nested more than 1,024 levels deep, or hold a getter that throws, is now denied also when
 no hook is wired. An app that relied on a hook writing to its own request objects must return the changed request from
 `beforeEvaluate` instead.
+
+**What `beforeEvaluate` leaves out of the request it returns takes nothing away.** This is a security weakness that
+6.0.0 has for the subject's fields, and a weakness 6.0.0 does not have for the scope. A request returned without a
+`scope` was checked unscoped, so a ban held at the scope no longer applied, and one without an `environment` lifted a
+deny on it. A subject with the id it was handed but without `scopedRoles` merged the grants it was handed into its
+roles, yet a condition on a grant, as `subject.scopedRoles.0.attributes.suspended`, read none, and one without
+`attributes` lifted a deny on a field of them. Now each of these is the one the hook was handed; set it to `undefined`
+to drop it. A hook that returns nothing, or a request without a subject, is refused with `IAM_VALIDATION_FAILED` that
+names the hook, where it threw a bare `TypeError`.

@@ -62,6 +62,7 @@ import {
   VALID_MODES,
   VALID_SCOPE_COMBINES,
   VALID_SCOPE_MODES,
+  withFields,
   withinTimeout,
   withRoles,
   withSubject,
@@ -169,33 +170,72 @@ function requestAt<TAction extends string, TResource extends string, TScope exte
 /**
  * `next`, what `beforeEvaluate` returned, as a plain request: each field read once, as {@link readField} reads it. A
  * plain subject or environment other than the one the hook was handed, in `handed`, is copied one level deep, as
- * {@link plainWith} copies.
+ * {@link plainWith} copies. What the hook leaves out of these is the field it was handed: the `scope` and the
+ * `environment` of the request, and the `attributes` of a subject with the id it was handed. One it sets to
+ * `undefined` is none. An `action`, a `resource` or a `subject` it leaves out is refused, by the checks that read them.
  * SECURITY: a request of a class, or a getter, read again later could answer another scope than the one the scoped
  * roles are merged at. And the engine spreads a subject and an environment of a request to add to them, which leaves
- * out a key that is not enumerable, so a deny on one that a hook set so missed.
+ * out a key that is not enumerable, so a deny on one that a hook set so missed. A scope the hook left out was read as
+ * none, so a ban held there no longer applied, and an environment or attributes left out lifted a deny on a field of
+ * them, though a field the hook leaves out takes nothing away.
+ * @throws `IAM_VALIDATION_FAILED` when the hook returned no request, or a subject that is no object.
  */
 function pinnedRequest<TAction extends string, TResource extends string, TScope extends string>(
   next: IamRequest.IAccessRequest<TAction, TResource, TScope>,
   handed: IamRequest.IAccessRequest<TAction, TResource, TScope>,
 ): IamRequest.IAccessRequest<TAction, TResource, TScope> {
-  let pinned: IamRequest.IAccessRequest<TAction, TResource, TScope>
-  if (isPlain(next)) {
-    const { action, environment, resource, scope, subject } = next
-    pinned = { action, environment, resource, scope, subject }
-  } else {
-    const field = <T>(name: string): T => readField(next, name, name) as T
-    pinned = {
-      action: field('action'),
-      environment: field('environment'),
-      resource: field('resource'),
-      scope: field('scope'),
-      subject: field('subject'),
+  if (typeof next !== 'object' || next === null) refuseHookResult('returned no request')
+  const read = <T>(name: string): T => readField(next, name, name) as T
+  const kept = <T>(name: string, given: T): T => (holdsField(next, name) ? read<T>(name) : given)
+  const pinned: Own<IamRequest.IAccessRequest<TAction, TResource, TScope>> = {
+    action: read('action'),
+    environment: kept('environment', handed.environment),
+    resource: read('resource'),
+    scope: kept('scope', handed.scope),
+    subject: read('subject'),
+  }
+  const subject: unknown = pinned.subject
+  if (typeof subject !== 'object' || subject === null) refuseHookResult('returned a `subject` that is no object')
+  pinned.environment = ownLevel(pinned.environment, handed.environment)
+  pinned.subject = ownLevel(pinned.subject, handed.subject)
+  if (pinned.subject !== handed.subject && pinned.subject.id === handed.subject.id) {
+    const attributes = holdsField(pinned.subject, 'attributes') ? pinned.subject.attributes : undefined
+    if (attributes === undefined && handed.subject.attributes !== undefined) {
+      pinned.subject = withAttributes(pinned.subject, handed.subject.attributes)
     }
   }
-  const own = pinned as Own<typeof pinned>
-  own.environment = ownLevel(pinned.environment, handed.environment)
-  own.subject = ownLevel(pinned.subject, handed.subject)
   return pinned
+}
+
+/**
+ * Whether `value` holds `name`: as its own field, or as a field of what it inherits, other than what every object
+ * does. {@link readField} reads a getter of a class, and refuses any other such field that is a value.
+ */
+function holdsField(value: object, name: string): boolean {
+  if (Object.hasOwn(value, name)) return true
+  for (let from = Object.getPrototypeOf(value); from !== null && from !== Object.prototype; ) {
+    if (Object.hasOwn(from, name)) return true
+    from = Object.getPrototypeOf(from)
+  }
+  return false
+}
+
+/** `subject`, a plain copy `pinnedRequest` made or one of a class, with `attributes`. */
+function withAttributes(
+  subject: IamRequest.ISubject,
+  attributes: IamRequest.ISubject['attributes'],
+): IamRequest.ISubject {
+  const proto = Object.getPrototypeOf(subject)
+  if (proto === Object.prototype || proto === null) {
+    ;(subject as Own<IamRequest.ISubject>).attributes = attributes
+    return subject
+  }
+  return withFields(subject, { attributes }, 'subject.')
+}
+
+/** Throws `IAM_VALIDATION_FAILED` for what `beforeEvaluate` returned, saying `what` is wrong with it. */
+function refuseHookResult(what: string): never {
+  throwIamError('IAM_VALIDATION_FAILED', { kind: 'request', issues: [`\`beforeEvaluate\` ${what}`] })
 }
 
 /**

@@ -70,6 +70,11 @@ function copyWith<T extends object>(value: T, fields: Partial<T>, path = ''): T 
   return copy
 }
 
+/** {@link copyWith}: `value`, an object of a class, with other `fields`, read through. */
+export function withFields<T extends object>(value: T, fields: Partial<T>, path: string): T {
+  return copyWith(value, fields, path)
+}
+
 /**
  * A copy of `value`, a plain object, with `fields` over its own: every own text key, one that is not enumerable too, read
  * once. A copy of one without a prototype has none either.
