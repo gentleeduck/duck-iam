@@ -254,3 +254,71 @@ describe('http adapter refuses a grant it could not revoke', () => {
     expect(fetchSpy).toHaveBeenCalledTimes(1)
   })
 })
+
+// The guard counted each character after the base as one byte, but fetch sends an apostrophe in the query as %27, so a
+// grant it took could need a scoped revoke of about 10 KiB, which a default nginx refuses.
+describe('http adapter measures the revoke URL fetch sends', () => {
+  const baseUrl = 'https://api.test/access'
+  /** Bytes of the revoke URL the grant needs, as fetch sends it. */
+  const sentBytes = (subject: string, role: string, scope: string): number =>
+    new TextEncoder().encode(
+      new URL(
+        `${baseUrl}/subjects/${encodeURIComponent(subject)}/roles/${encodeURIComponent(role)}?scope=${encodeURIComponent(scope)}`,
+      ).href,
+    ).length
+
+  it('refuses a grant whose scope of apostrophes makes the revoke URL pass 8 KiB, and sends nothing', async () => {
+    const { adapter, fetchSpy } = adapterWithSpy()
+    // 7,471 bytes counted one a character after the base, 9,471 as sent.
+    const subject = '\u4e2d'.repeat(600)
+    const role = 'r'.repeat(1024)
+    const scope = "'".repeat(1000)
+    expect(sentBytes(subject, role, scope)).toBe(9471)
+    const err = await adapter.assignRole(subject, role, scope).then(
+      () => undefined,
+      (e: unknown) => e,
+    )
+    expect(hasIamErrorCode(err, 'IAM_HTTP_ID_INVALID') && err.meta).toEqual({
+      field: 'revoke url',
+      length: sentBytes(subject, role, scope),
+      limit: 8192,
+      reason: 'url-too-long',
+    })
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
+  it('CONTROL: takes the same grant with a scope of letters', async () => {
+    const { adapter, fetchSpy } = adapterWithSpy()
+    await adapter.assignRole('\u4e2d'.repeat(600), 'r'.repeat(1024), 'a'.repeat(1000))
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+  })
+})
+
+// The dot-segment refusal copied the whole id into meta.value at any length; a refusal never echoes the value.
+describe('http adapter refuses an all-dots id without echoing it', () => {
+  it('reports its length, not its value', async () => {
+    const { adapter } = adapterWithSpy()
+    const err = await adapter.getPolicy('...').then(
+      () => undefined,
+      (e: unknown) => e,
+    )
+    expect(hasIamErrorCode(err, 'IAM_HTTP_ID_INVALID') && err.meta).toEqual({
+      field: 'policy id',
+      length: 3,
+      reason: 'dot-segment',
+    })
+  })
+
+  it('refuses an all-dots id over 1024 units as too long, before it looks at the dots', async () => {
+    const { adapter } = adapterWithSpy()
+    const err = await adapter.getRole('.'.repeat(5000)).then(
+      () => undefined,
+      (e: unknown) => e,
+    )
+    expect(hasIamErrorCode(err, 'IAM_HTTP_ID_INVALID') && err.meta).toEqual({
+      field: 'role id',
+      length: 5000,
+      reason: 'too-long',
+    })
+  })
+})

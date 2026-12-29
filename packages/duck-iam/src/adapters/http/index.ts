@@ -635,11 +635,13 @@ function segment(value: string, field: string): string {
   if (value.includes('/') || value.includes('\\')) {
     throwIamError('IAM_HTTP_ID_INVALID', { field, reason: 'separator' })
   }
-  if (/^\.+$/.test(value)) {
-    throwIamError('IAM_HTTP_ID_INVALID', { field, reason: 'dot-segment', value })
-  }
   if (value.length > MAX_ID_LENGTH) {
     throwIamError('IAM_HTTP_ID_INVALID', { field, reason: 'too-long', length: value.length })
+  }
+  // SECURITY: the length, never the id: a refusal reaches logs and `onError`, and up to 6.0.0 this one copied the id
+  // whole into its meta at any length.
+  if (/^\.+$/.test(value)) {
+    throwIamError('IAM_HTTP_ID_INVALID', { field, reason: 'dot-segment', length: value.length })
   }
   return inUrl(value, field)
 }
@@ -718,8 +720,6 @@ export class IamHttpAdapter<
    * production guide sends to Sentry, and `lastError`, that the `/healthz` samples answer.
    */
   private _redact: ((text: string) => string) | null
-  /** Bytes of `baseUrl` in UTF-8, counted on the first grant. */
-  private _baseUrlBytes: number | undefined
   private _fetch: typeof globalThis.fetch
   private _headers: IamHttp.IConfig['headers']
   private _timeoutMs: number
@@ -1261,9 +1261,9 @@ export class IamHttpAdapter<
     }
     const query = scope !== undefined ? `?scope=${inUrl(scope, 'scope')}` : ''
     const path = `/subjects/${segment(subjectId, 'subject id')}/roles/${segment(roleId, 'role id')}${query}`
-    // Everything after the base is percent-encoded, so it is one byte a character.
-    if (this._baseUrlBytes === undefined) this._baseUrlBytes = utf8Length(this._baseUrl)
-    const length = this._baseUrlBytes + path.length
+    // The URL as fetch sends it. Counted as one byte a character after the base, an apostrophe in the scope, which
+    // fetch sends in a query as `%27`, made a grant this took need a revoke URL of about 10 KiB.
+    const length = utf8Length(new URL(`${this._baseUrl}${path}`).href)
     if (length > MAX_REVOKE_URL_BYTES) {
       throwIamError('IAM_HTTP_ID_INVALID', {
         field: 'revoke url',
