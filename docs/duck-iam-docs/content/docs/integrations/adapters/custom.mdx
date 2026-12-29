@@ -129,6 +129,8 @@ export namespace IamAdapter {
 | `getSubjectAttributes(subjectId, opts?)` | yes | `Attributes` | `{}` for an unknown subject. Return a fresh object, the engine may hold on to it. An answer that is not an object, such as `null`, text, a list or a `Map`, is refused with `IAM_VALIDATION_FAILED`, and the subject's checks deny. | Backend failure, or a corrupt stored blob (built-ins throw rather than return `{}` so a bad row does not silently widen access). |
 | `setSubjectAttributes(subjectId, attrs, opts?)` | yes | `void` | **Merge**, do not replace: keys absent from `attrs` survive, and each key present takes its new value whole, a list or a record too, never merged into the old one. A `null` value clears that key from the policy's point of view. | Backend failure, or an `attrs` that is not an object. |
 
+Every read must see every write that finished before it: no eventually consistent read, no replica that lags, and no queue that applies a write after it answers. The engine clears its caches once a write resolves, and a read that misses that write caches the old answer for up to `cacheTTL`, so a revoke or a suspension checked right after it is ignored.
+
 Every write throws when your store fails it, and never resolves. The engine takes a write that resolves as done: it clears its caches and sends the mutation event, so a revoke that swallowed the error would report a grant gone that still grants.
 
 ### Policy store
@@ -264,6 +266,8 @@ export class DynamoAdapter<TAction extends string, TResource extends string, TRo
         TableName: this.table,
         KeyConditionExpression: prefix === '' ? 'pk = :pk' : 'pk = :pk AND begins_with(sk, :prefix)',
         ExpressionAttributeValues: prefix === '' ? { ':pk': pk } : { ':pk': pk, ':prefix': prefix },
+        // Strongly consistent, as every read here is: an eventually consistent one can miss a revoke made just before.
+        ConsistentRead: true,
       },
     )
     const out: Record<string, unknown>[] = []
@@ -276,7 +280,7 @@ export class DynamoAdapter<TAction extends string, TResource extends string, TRo
   }
 
   async getPolicy(id: string): Promise<AccessControl.IPolicy<TAction, TResource, TRole> | null> {
-    const res = await this.doc.get({ TableName: this.table, Key: { pk: 'POLICY', sk: id } })
+    const res = await this.doc.get({ TableName: this.table, Key: { pk: 'POLICY', sk: id }, ConsistentRead: true })
     return (res.Item?.data as AccessControl.IPolicy<TAction, TResource, TRole> | undefined) ?? null
   }
 
@@ -320,7 +324,11 @@ export class DynamoAdapter<TAction extends string, TResource extends string, TRo
   }
 
   async getSubjectAttributes(subjectId: string): Promise<IamPrimitives.Attributes> {
-    const res = await this.doc.get({ TableName: this.table, Key: { pk: `SUBJECT#${subjectId}`, sk: 'ATTRS' } })
+    const res = await this.doc.get({
+      TableName: this.table,
+      Key: { pk: `SUBJECT#${subjectId}`, sk: 'ATTRS' },
+      ConsistentRead: true,
+    })
     return (res.Item?.data as IamPrimitives.Attributes | undefined) ?? {}
   }
 
@@ -345,6 +353,8 @@ export class DynamoAdapter<TAction extends string, TResource extends string, TRo
   }
 }
 ```
+
+DynamoDB reads are eventually consistent unless the request sets `ConsistentRead: true`, so the sketch sets it on the query and on both `get` calls. Without it, a check right after a revoke or a suspension can read the old row and cache it, and an unscoped revoke made moments after the grant can miss the grant and leave it in place for good.
 
 ### MongoDB
 
