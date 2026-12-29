@@ -112,7 +112,8 @@ const engine = new IamEngine({
   hooks: { onMetrics: metrics.record },
 })
 
-app.get('/metrics', (_req, res) => res.json(metrics.snapshot()))
+// `requireAdmin`: the gate in front of the rest of your admin surface.
+app.get('/metrics', requireAdmin, (_req, res) => res.json(metrics.snapshot()))
 ```
 
 <MermaidDiagram chart={`flowchart LR
@@ -221,7 +222,29 @@ const engine = new IamEngine({
 })
 ```
 
-The same shape gives per-resource or per-action aggregators keyed out of a `Map`. Budget memory accordingly - each aggregator carries its own buffer.
+The same shape gives per-resource or per-action aggregators keyed out of a `Map`. Key the map with the `label` of the Prometheus sample above, never with the event's own text:
+
+```ts
+import type { IamMetrics } from '@gentleduck/iam/observability/metrics'
+
+/** At most one aggregator per declared resource, plus `other`. */
+const byResource = new Map<string, IamMetrics.IAggregator>()
+
+function aggregatorFor(resource: string): IamMetrics.IAggregator {
+  const key = label(knownResources, resource)
+  let aggregator = byResource.get(key)
+  if (aggregator === undefined) {
+    aggregator = iamCreateMetricsAggregator()
+    byResource.set(key, aggregator)
+  }
+  return aggregator
+}
+
+// In onMetrics:
+aggregatorFor(event.resource).record(event)
+```
+
+Behind a gate that takes the type from the path, `event.resource` is request text, so a map keyed by it gains an aggregator for every path a signed-in user asks for: about 9 KB a request, most of it in typed-array buffers that Node's `--max-old-space-size` does not cap. `reset()` keeps every buffer. Keyed by the label, the map holds at most the declared list plus `other`. Budget memory for that - each aggregator carries its own buffer.
 
 ### Batch checks opt out
 
