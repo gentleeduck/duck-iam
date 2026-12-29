@@ -17,10 +17,12 @@ should read it as `subject.grants.0.attributes.risk`. With more than one grant h
 the store's order, so a condition that must see every grant held there needs one condition per place it allows.
 
 **What a caller or a hook puts in `subject.grants` is replaced.** The engine sets it from the grants the check reads,
-also on a subject handed to `authorize()` and on one `beforeEvaluate` returns, so it cannot be forged. A grant a hook
-adds to `subject.scopedRoles` merges no role, so it is not in `subject.grants`; one it leaves out while it keeps the
-role is merged, so it is. An app that kept a field of its own named `grants` on the subject should move it into
-`subject.attributes`. Hooks now see the extra field on the subject they are handed.
+also on a subject handed to `authorize()` and on one `beforeEvaluate` returns, so it cannot be forged. A grant the
+hook returns in `subject.scopedRoles` is read as it returned it, with its attributes and in its order, so a hook that
+marks a grant suspended is read the same way through both lists; a grant given is paired with the first the hook
+returned of its role and scope. A grant a hook adds merges no role, so it is not in `subject.grants`; one it leaves out
+while it keeps the role is merged, so it is, after the others. An app that kept a field of its own named `grants` on
+the subject should move it into `subject.attributes`. Hooks now see the extra field on the subject they are handed.
 
 **What `afterEvaluate` writes to a grant it is handed reaches no later check.** 6.0.0 does not have this; it came with
 the change in this release that keeps the grants `beforeEvaluate` leaves out. When the hook returned a subject without

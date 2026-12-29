@@ -1015,8 +1015,9 @@ export interface IHandedRoles {
  * - For a subject with another id, nothing the engine added for the one handed over stays, unless the hook made a
  *   new list of roles, and the scoped roles merged are the ones it returns.
  * - `subject.grants` is set again, to the grants whose roles are merged at `scope`, as {@link grantsAt} reads them;
- *   what the hook left there is not read. Each grant is one of the grants given, unless the hook returned another
- *   subject, so a grant the hook added to `subject.scopedRoles` is not there, as it merges no role.
+ *   what the hook left there is not read. Each is read as the `subject.scopedRoles` it returned holds it, with the
+ *   attributes it returned, and in that order; see heldAsReturned. A grant it added there merges no role, so it is not
+ *   among them, and one it left out whose role it kept still merges it, so it is, after the others.
  * The scoped roles are closed whether or not there is a scope, as {@link resolveSubject} and {@link closedSubject} close
  * them.
  * SECURITY: closed before the hook, against the rows read then, the roles kept an `inherits` edge a write removed
@@ -1073,7 +1074,7 @@ export function rederivedSubject(
       ? (closedScopedRows(deps, allRoles, byId, grants) ?? grants)
       : grants
   // The grants held at the scope, whose roles are merged, as enrichSubjectWithScopedRoles merges them.
-  const atScope = grantsAt(scoped, scope, deps.scopeMode, deps.scopeCombine)
+  let atScope = grantsAt(scoped, scope, deps.scopeMode, deps.scopeCombine)
   const merged = atScope === undefined ? roles : rolesWithGrants(roles, atScope)
   // SECURITY: a hook that sets `subject.roles` from elsewhere, as from a session, took out a role a scoped grant merges
   // here, a ban included, while the grant it left in place still holds it. Read as written, the ban was lifted. The
@@ -1089,10 +1090,13 @@ export function rederivedSubject(
   // holds for its next check: what `afterEvaluate` wrote to one applied to every later check.
   let scopedRoles = hooked && subject.scopedRoles !== undefined ? subject.scopedRoles : scoped
   // SECURITY: `subject.grants` is the grants whose roles are merged above, whatever the hook left there: a grant it
-  // added to `subject.scopedRoles` is not held, and one it left out whose role it kept is.
+  // added to `subject.scopedRoles` is not held, and one it left out whose role it kept is. Each it returned is read as
+  // it returned it, so the two lists never tell one check two things about one grant: read as given, a grant the hook
+  // marked suspended was still read as active through `subject.grants`.
   let atScopeHeld: readonly IamRequest.IScopedRole[] = atScope ?? NO_GRANTS
   if (hooked) {
     if (scopedRoles === scoped && scoped !== undefined) scopedRoles = plainCopy(scoped)
+    else if (atScope !== undefined && Array.isArray(scopedRoles)) atScope = heldAsReturned(atScope, scopedRoles)
     atScopeHeld = atScope === undefined ? [] : plainCopy(atScope)
   }
   if (scopedRoles === undefined || scopedRoles === subject.scopedRoles) return withGrants(subject, final, atScopeHeld)
@@ -1103,6 +1107,46 @@ export function rederivedSubject(
  * Of `grants`, the scoped roles given, those `returned`, the list `beforeEvaluate` left in `subject.scopedRoles`, still
  * holds by role and scope, and with `held`, those whose role it is.
  */
+/**
+ * `held`, the grants merged at the scope, each as `returned`, the `subject.scopedRoles` a hook returned, holds it: the
+ * grant there of its role and scope, paired by occurrence, in the order of `returned`. A grant of `returned` that pairs
+ * with none of `held` is one the hook added, and is left out. One of `held` that pairs with none of `returned`, as the
+ * hook left it out while it kept its role, comes after them, as it was given. See {@link rederivedSubject}.
+ */
+function heldAsReturned(
+  held: readonly IamRequest.IScopedRole[],
+  returned: readonly unknown[],
+): IamRequest.IScopedRole[] {
+  const waiting = new Map<unknown, Map<unknown, IamRequest.IScopedRole[]>>()
+  for (let i = 0; i < held.length; i++) {
+    const grant = held[i] as IamRequest.IScopedRole
+    let byScope = waiting.get(grant.role)
+    if (byScope === undefined) {
+      byScope = new Map()
+      waiting.set(grant.role, byScope)
+    }
+    const queue = byScope.get(grant.scope)
+    if (queue === undefined) byScope.set(grant.scope, [grant])
+    else queue.push(grant)
+  }
+  const paired = new Set<IamRequest.IScopedRole>()
+  const out: IamRequest.IScopedRole[] = []
+  for (let i = 0; i < returned.length; i++) {
+    const grant = returned[i]
+    if (typeof grant !== 'object' || grant === null) continue
+    const { role, scope } = grant as { role?: unknown; scope?: unknown }
+    const given = waiting.get(role)?.get(scope)?.shift()
+    if (given === undefined) continue
+    paired.add(given)
+    out.push(grant as IamRequest.IScopedRole)
+  }
+  for (let i = 0; i < held.length; i++) {
+    const grant = held[i] as IamRequest.IScopedRole
+    if (!paired.has(grant)) out.push(grant)
+  }
+  return out
+}
+
 function grantsStillHeld(
   grants: readonly IamRequest.IScopedRole[] | undefined,
   returned: readonly unknown[],

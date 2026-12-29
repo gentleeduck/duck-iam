@@ -355,7 +355,7 @@ describe('`subject.grants` and the hooks', () => {
     // A grant it adds merges no role, so it is not held.
     const added = build({
       beforeEvaluate: (req) => {
-        const scopedRoles: Grants = [{ attributes: { risk: 0 }, role: 'member', scope: 'globex' }]
+        const scopedRoles: Grants = [{ attributes: { risk: 0 }, role: 'ghost', scope: 'globex' }]
         return {
           ...req,
           subject: { ...req.subject, scopedRoles: [...scopedRoles, ...(req.subject.scopedRoles ?? [])] },
@@ -541,5 +541,169 @@ describe('`subject.grants` of a subject authorize() is handed', () => {
         expect(await engine.authorize({ action: 'update', resource: doc, scope: 'globex', subject })).toBe(false)
       }
     }
+  })
+})
+
+// A grant `beforeEvaluate` returns in `subject.scopedRoles` is read through `subject.grants` as it returned it, so the
+// two lists never tell one check two things about one grant. One it adds is held by neither the merge nor the field.
+describe('`subject.grants` after `beforeEvaluate` changes the scoped roles', () => {
+  const roles: AccessControl.IRole[] = [
+    { id: 'member', name: 'Member', permissions: [{ action: 'update', resource: 'document' }] },
+    { id: 'reader', name: 'Reader', permissions: [{ action: 'update', resource: 'document' }] },
+  ]
+  const held: Record<string, readonly Grant[]> = {
+    // A clean grant in each org.
+    clean: [
+      { attributes: { risk: 0 }, role: 'member', scope: 'acme' },
+      { attributes: { risk: 0 }, role: 'member', scope: 'globex' },
+    ],
+    // A flagged one in globex.
+    flagged: [
+      { attributes: { risk: 0 }, role: 'member', scope: 'acme' },
+      { attributes: { risk: 90 }, role: 'member', scope: 'globex' },
+    ],
+    // Two at globex, the flagged one second.
+    two: [
+      { attributes: { risk: 0 }, role: 'reader', scope: 'globex' },
+      { attributes: { risk: 90 }, role: 'member', scope: 'globex' },
+    ],
+  }
+  const doc = { attributes: {}, type: 'document' }
+  const risky = denyWhen('risk', 'update', 'document', {
+    field: 'subject.grants.0.attributes.risk',
+    operator: 'gte',
+    value: 80,
+  })
+
+  type Grants = readonly IamRequest.IScopedRole[]
+  /** A hook that returns the same subject with `subject.scopedRoles` as `change` makes it of the list it was handed. */
+  const returning =
+    (change: (grants: Grants) => Grants) =>
+    (req: IamRequest.IAccessRequest): IamRequest.IAccessRequest => ({
+      ...req,
+      subject: { ...req.subject, scopedRoles: change(req.subject.scopedRoles ?? []) },
+    })
+  const flagAt = (scope: string, risk: number) => (grants: Grants) =>
+    grants.map((grant) => (grant.scope === scope ? { ...grant, attributes: { ...grant.attributes, risk } } : grant))
+
+  /** Whether `id` may update a document at `scope` on each path, with `beforeEvaluate` as `hook` makes it. */
+  async function answers(
+    hook: (req: IamRequest.IAccessRequest) => IamRequest.IAccessRequest,
+    id: string,
+    scope: string,
+  ) {
+    const adapter = new GrantStore(held, { policies: [risky], roles })
+    const prod = new IamEngine<string, string, string, string>({ adapter, hooks: { beforeEvaluate: hook } })
+    const dev = new IamEngine<string, string, string, string, 'development'>({
+      adapter,
+      hooks: { beforeEvaluate: hook },
+      mode: 'development',
+    })
+    const scopedRoles = (held[id] ?? []).map((grant) => ({ ...grant, attributes: { ...grant.attributes } }))
+    const request = { action: 'update', resource: doc, scope, subject: { attributes: {}, id, roles: [], scopedRoles } }
+    return [
+      await prod.can(id, 'update', doc, undefined, scope),
+      (await dev.check(id, 'update', doc, undefined, scope)).allowed,
+      await prod.authorize(request),
+      (await dev.authorize(request)).allowed,
+      (await dev.explain(id, 'update', doc, undefined, scope)).decision.allowed,
+    ]
+  }
+
+  it('reads a grant whose attributes the hook changed as the hook returned it', async () => {
+    // It flags the clean grant at globex: denied there, and not at acme.
+    expect(await answers(returning(flagAt('globex', 95)), 'clean', 'globex')).toEqual([
+      false,
+      false,
+      false,
+      false,
+      false,
+    ])
+    expect(await answers(returning(flagAt('globex', 95)), 'clean', 'acme')).toEqual([true, true, true, true, true])
+    // It clears the flag at globex, as `subject.scopedRoles` then reads it too.
+    expect(await answers(returning(flagAt('globex', 0)), 'flagged', 'globex')).toEqual([true, true, true, true, true])
+    // Control: unchanged, the flag denies.
+    expect(
+      await answers(
+        returning((grants) => grants),
+        'flagged',
+        'globex',
+      ),
+    ).toEqual([false, false, false, false, false])
+  })
+
+  it('does not hold a grant the hook added, whatever its attributes', async () => {
+    // A role held nowhere else at the scope: no grant given pairs with it.
+    const added = { attributes: { risk: 0 }, role: 'reader', scope: 'globex' }
+    const none = [false, false, false, false, false]
+    expect(
+      await answers(
+        returning((grants) => [added, ...grants]),
+        'flagged',
+        'globex',
+      ),
+    ).toEqual(none)
+    // A flagged one it adds is not read either.
+    const flagged = { attributes: { risk: 99 }, role: 'reader', scope: 'globex' }
+    const all = [true, true, true, true, true]
+    expect(
+      await answers(
+        returning((grants) => [flagged, ...grants]),
+        'clean',
+        'globex',
+      ),
+    ).toEqual(all)
+  })
+
+  it('pairs a grant given with the first the hook returned of its role and scope', async () => {
+    // Two of one role and scope cannot be told apart, so the first returned is the one given, as the hook says it is.
+    const clean = { attributes: { risk: 0 }, role: 'member', scope: 'globex' }
+    const all = [true, true, true, true, true]
+    expect(
+      await answers(
+        returning((grants) => [clean, ...grants]),
+        'flagged',
+        'globex',
+      ),
+    ).toEqual(all)
+    const flagged = { attributes: { risk: 99 }, role: 'member', scope: 'globex' }
+    const none = [false, false, false, false, false]
+    expect(
+      await answers(
+        returning((grants) => [flagged, ...grants]),
+        'clean',
+        'globex',
+      ),
+    ).toEqual(none)
+  })
+
+  it('lists the grants held there in the order the hook returned them', async () => {
+    // The flagged grant is second as given, and first once the hook turns the list around.
+    expect(
+      await answers(
+        returning((grants) => grants),
+        'two',
+        'globex',
+      ),
+    ).toEqual([true, true, true, true, true])
+    const reversed = returning((grants) => [...grants].reverse())
+    expect(await answers(reversed, 'two', 'globex')).toEqual([false, false, false, false, false])
+  })
+
+  it('reads a grant as `subject.scopedRoles` reads it, also after `afterEvaluate` is handed both', async () => {
+    const seen: unknown[] = []
+    const engine = new IamEngine<string, string, string, string>({
+      adapter: new GrantStore(held, { policies: [risky], roles }),
+      hooks: {
+        afterEvaluate: (req) => {
+          const at = req.subject.scopedRoles?.find((grant) => grant.scope === 'globex')
+          seen.push([req.subject.grants, at])
+        },
+        beforeEvaluate: returning(flagAt('globex', 95)),
+      },
+    })
+    expect(await engine.can('clean', 'update', doc, undefined, 'globex')).toBe(false)
+    const flagged = { attributes: { risk: 95 }, role: 'member', scope: 'globex' }
+    expect(seen).toEqual([[[flagged], flagged]])
   })
 })

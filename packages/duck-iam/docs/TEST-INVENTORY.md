@@ -243,7 +243,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/scope-covers-contract.test.ts` | 54 | scopeCovers agrees with matchesScope on the flat axis |
 | `core/engine/__tests__/scope-deny-follows-no-hierarchy.test.ts` | 6 | a scope condition does not inherit the hierarchy a grant has |
 | `core/engine/__tests__/subject-cache-vs-role-snapshot.test.ts` | 7 | a subject entry does not outlive the role snapshot it was resolved against |
-| `core/engine/__tests__/subject-grants-at-scope.test.ts` | 61 | a deny on a grant read by its place |
+| `core/engine/__tests__/subject-grants-at-scope.test.ts` | 66 | a deny on a grant read by its place |
 | `core/engine/__tests__/subject-holds-undefined-role.test.ts` | 14 | a subject holding a role nothing defines is reported, not silent |
 | `core/engine/__tests__/surface-parity.test.ts` | 4 | every way of asking for a verdict |
 | `core/engine/__tests__/the-request-copied-at-the-call.test.ts` | 104 | development: a key that is not enumerable |
@@ -339,7 +339,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/validate/__tests__/validate-unreachable-target.test.ts` | 18 | validatePolicy() - unreachable targets |
 | `core/validate/__tests__/validate-value-length.test.ts` | 8 | validatePolicy condition value length cap |
 | `core/validate/__tests__/validate.test.ts` | 91 | validateRoles() |
-| **Subtotal** | **6188** | |
+| **Subtotal** | **6193** | |
 
 ---
 
@@ -502,7 +502,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Core / compiled engine | 13 | 290 |
 | Adapters | 61 | 3821 |
 | Clients | 12 | 186 |
-| Core | 210 | 6188 |
+| Core | 210 | 6193 |
 | Devtools | 16 | 337 |
 | Invalidators | 16 | 228 |
 | Observability | 3 | 24 |
@@ -510,4 +510,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 12 | 220 |
 | Package surface | 14 | 233 |
 | Other | 1 | 4 |
-| **Total** | **392** | **13933** |
+| **Total** | **392** | **13938** |
