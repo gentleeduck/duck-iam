@@ -261,7 +261,7 @@ await engine.can('user-dana', 'update', {
 The `$` prefix marks a value as a reference into the request rather than a literal. At evaluation time `$subject.id` resolves against the request that is being evaluated. Pass a different owner field with `w.isOwner('resource.attributes.createdBy')`. See [dollar variables](/duck-iam/core/policies/dollar-variables).
 
 <Callout tone="warning" title="Comparisons are strict - no coercion">
-`eq` is `===`. A subject ID of `'42'` never equals an `ownerId` of `42`. `gt` / `gte` / `lt` / `lte` compare numbers only: a field that holds a date string answers `false`, and a rule whose own value is not a number throws `IAM_CONDITION_OPERAND_TYPE`. Use `before` / `after` for dates.
+`eq` is `===`. A subject ID of `'42'` never equals an `ownerId` of `42`. `gt` / `gte` / `lt` / `lte` compare numbers only: a field that holds a date string answers `false`. A rule whose own value is not a number fails `build()` with `IAM_VALIDATION_FAILED`, issue `OPERAND_TYPE_MISMATCH`. A `$` reference that reads text when the check runs reaches `onPolicyError` as `IAM_CONDITION_OPERAND_TYPE`. Use `before` / `after` for dates.
 </Callout>
 
 ## Step 7: multi-tenant scoped roles
