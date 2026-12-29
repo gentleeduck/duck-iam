@@ -694,15 +694,22 @@ function isExpansivePattern(p: string): boolean {
   return p.includes('*')
 }
 
+/** A cached rule index, with what it was built for and the steps of the rules' patterns. */
+export interface IIndexedPolicy {
+  readonly algorithm: AccessControl.CombiningAlgorithm
+  readonly id: string
+  readonly index: Evaluate.IPolicyRuleIndex
+  readonly length: number
+  /** {@link policyPatternSteps} of the rules, read with the index so the fast path pays no second lookup. */
+  readonly patternSteps: number
+}
+
 /**
  * Cached rule indexes, keyed on the `rules` array so a replaced array cannot serve a stale index, and weak so an
  * index dies with its rules. `length` and `algorithm` are stored alongside, so an append invalidates too, and so is the
  * policy `id`, on which whether a rule that throws abstains depends.
  */
-const indexCache = new WeakMap<
-  readonly AccessControl.IRule[],
-  { algorithm: AccessControl.CombiningAlgorithm; id: string; index: Evaluate.IPolicyRuleIndex; length: number }
->()
+const indexCache = new WeakMap<readonly AccessControl.IRule[], IIndexedPolicy>()
 
 /** Push `entry` onto `map.get(key)`, creating the bucket on first use. */
 export function addToBucket<TKey, TEntry>(map: Map<TKey, TEntry[]>, key: TKey, entry: TEntry): void {
@@ -807,11 +814,12 @@ export function patternStepsRefusal(policy: AccessControl.IPolicy): string | und
 }
 
 /**
- * Whether the fast path hands `policy` to the interpreter for its patterns: when {@link chargePatternSteps} may throw
- * for it, or a check over many policies is under way, whose budget the interpreter charges.
+ * Whether the fast path hands a policy whose patterns take `steps` to the interpreter: when {@link chargePatternSteps}
+ * may throw for it, or a check over many policies is under way, whose budget the interpreter charges.
+ * PERF: it takes the steps kept with the rule index ({@link indexedPolicy}), so a policy with no pattern costs one
+ * comparison.
  */
-export function patternsNeedInterpreter(policy: AccessControl.IPolicy): boolean {
-  const steps = policyPatternSteps(policy)
+export function patternsNeedInterpreter(steps: number): boolean {
   return steps > 0 && (checkPatternSteps !== undefined || steps > MAX_REGEX_STEPS)
 }
 
@@ -912,14 +920,25 @@ export function indexEntriesOf(policy: AccessControl.IPolicy): number {
  * on the fast path where the interpreter skipped the grant.
  */
 export function indexPolicy(policy: AccessControl.IPolicy): Evaluate.IPolicyRuleIndex {
+  return indexedPolicy(policy).index
+}
+
+/** {@link indexPolicy}, with the steps of the policy's patterns kept beside the index. */
+export function indexedPolicy(policy: AccessControl.IPolicy): IIndexedPolicy {
   const rules = policy.rules
   const cached = indexCache.get(rules)
   if (cached && cached.length === rules.length && cached.algorithm === policy.algorithm && cached.id === policy.id) {
-    return cached.index
+    return cached
   }
-  const idx = buildPolicyIndex(policy)
-  indexCache.set(rules, { algorithm: policy.algorithm, id: policy.id, index: idx, length: rules.length })
-  return idx
+  const entry: IIndexedPolicy = {
+    algorithm: policy.algorithm,
+    id: policy.id,
+    index: buildPolicyIndex(policy),
+    length: rules.length,
+    patternSteps: policyPatternSteps(policy),
+  }
+  indexCache.set(rules, entry)
+  return entry
 }
 
 /**

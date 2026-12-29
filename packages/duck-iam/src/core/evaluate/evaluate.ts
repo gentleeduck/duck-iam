@@ -16,7 +16,7 @@ import {
   closePatternBudget,
   combiners,
   firstApplicableOrder,
-  indexPolicy,
+  indexedPolicy,
   isAlgorithm,
   isRbacPolicyToOrderLast,
   isRuleEffect,
@@ -404,12 +404,13 @@ export function evaluatePolicyFast(
     throwIamError('IAM_EVALUATE_RULE_PRIORITY_INVALID', { policyId: policy.id })
   }
 
-  const idx = indexPolicy(policy)
+  const indexed = indexedPolicy(policy)
+  const idx = indexed.index
 
   // SECURITY: a policy with a throwable condition goes to the interpreter, since the early returns below can reach
   // a verdict before the throwing rule runs and the two modes must agree. `mayThrow` is cached with the index. So does
   // one whose patterns the interpreter refuses or charges to a check; see `chargePatternSteps`.
-  if (idx.mayThrow || patternsNeedInterpreter(policy)) {
+  if (idx.mayThrow || patternsNeedInterpreter(indexed.patternSteps)) {
     const decision = evaluatePolicy(policy, request, defaultEffect, caches, onRuleError)
     if (voteSource) voteSource.fromDefault = decision.applicable !== false && decision.rule === undefined
     return decision.applicable === false ? null : decision.allowed
