@@ -120,7 +120,7 @@ export function withHeldRoles(
  * would be held on all of them, and one it spliced out would stay out.
  */
 export function detachedSubject(subject: IamRequest.ISubject): IamRequest.ISubject {
-  return copyPlain(subject, [], []) as IamRequest.ISubject
+  return copyRoot(subject) as IamRequest.ISubject
 }
 
 /**
@@ -147,13 +147,10 @@ export function plainParts<TAction extends string, TResource extends string, TSc
   scope: TScope | undefined,
   subject: IamRequest.ISubject,
 ): IamRequest.IAccessRequest<TAction, TResource, TScope> {
-  // PERF: one path for both, as each copy leaves it empty.
-  const path: object[] = []
-  const copies: unknown[] = []
   return {
     action,
-    environment: copyPlain(environment, path, copies) as IamRequest.IEnvironment | undefined,
-    resource: copyPlain(resource, path, copies) as IamRequest.IResource<TResource>,
+    environment: copyRoot(environment) as IamRequest.IEnvironment | undefined,
+    resource: copyRoot(resource) as IamRequest.IResource<TResource>,
     scope,
     subject,
   }
@@ -161,7 +158,7 @@ export function plainParts<TAction extends string, TResource extends string, TSc
 
 /** {@link detachedSubject} of any value: a copy of each list and plain object in it. */
 export function plainCopy<T>(value: T): T {
-  return copyPlain(value, [], []) as T
+  return copyRoot(value) as T
 }
 
 /**
@@ -387,6 +384,27 @@ function copiesOfStored(roots: readonly (readonly [value: unknown, held: Held])[
     }
   }
   return copied
+}
+
+/** The path and the copies of {@link copyRoot}'s copy, empty between copies. */
+const COPY_PATH: object[] = []
+const COPY_COPIES: unknown[] = []
+
+/**
+ * {@link copyPlain} of `value`, a value of a request.
+ * PERF: on one path the engine holds, which each copy leaves empty, so a copy allocates none. A copy made while another
+ * is being made, by a getter the other reads, gets one of its own, so it finds none of the other's objects on it.
+ */
+function copyRoot(value: unknown): unknown {
+  if (value === null || typeof value !== 'object') return value
+  if (COPY_PATH.length !== 0) return copyPlain(value, [], [])
+  try {
+    return copyPlain(value, COPY_PATH, COPY_COPIES)
+  } finally {
+    // Emptied also when the copy throws, which leaves it where it stopped.
+    COPY_PATH.length = 0
+    COPY_COPIES.length = 0
+  }
 }
 
 /** The deepest a value the hooks get a copy of may be nested; see {@link copyPlain}. */
