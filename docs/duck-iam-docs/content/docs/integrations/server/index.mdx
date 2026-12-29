@@ -152,6 +152,8 @@ It is not an error. Write a deny rule keyed on `environment.ip` on a default wir
 | engine or callback throws | 500 `{ error: 'Internal server error' }` via `onError` | 500 via `onError` | 500 `{ error: 'Internal server error' }` via `onError` | `onError(err, req)` boolean, default `false` |
 | your route throws | your app's error middleware | your `app.onError` | Next.js | Nest's exception filter |
 
+A hook that throws, such as an `onDenied` whose audit write fails, goes to `onError` on Express, Hono and Next alike, and its error is logged when `onError` is the default. Up to 6.0.0 Hono and Next sent it past `onError` to the framework's own error handler, which may echo its message to the client.
+
 The 500 bodies are fixed strings on all three response-writing adapters, so an engine or driver error's message never rides out to the caller. Express's `onError` is deliberately **not** handed `next`: the obvious handler to write with it - `(err, req, res, next) => next()` - resumes the request with no decision made, which is a fail-open on exactly the path where the decision could not be computed. `iamGuard` used to default to `next(err)`, which with no app error handler and `NODE_ENV !== 'production'` made finalhandler write `err.stack` into the response body.
 
 The route runs after the check, so its own errors are never answered as a failed authorization.
@@ -192,33 +194,39 @@ The engine keeps what it read for one `cacheTTL`, 60 seconds by default, so most
 
 ## Admin surfaces
 
-Each wrapper also exposes the engine's admin API over HTTP with the same six endpoints, the same `authorize` requirement, and the same CSRF and audit pipeline from `@gentleduck/iam/server/generic`.
+Each wrapper also exposes the engine's admin API over HTTP with the same seven endpoints, the same `authorize` requirement, and the same CSRF and audit pipeline from `@gentleduck/iam/server/generic`.
 
 | Method | Path | Engine call | Response |
 | --- | --- | --- | --- |
 | `GET` | `/policies` | `admin.listPolicies()` | array |
 | `GET` | `/roles` | `admin.listRoles()` | array |
 | `PUT` | `/policies` | `admin.savePolicy(body)` | `{ ok: true }` |
-| `PUT` | `/roles` | `admin.saveRole(body)` | `{ ok: true }` |
-| `POST` | `/subjects/:id/roles` | `admin.assignRole(id, body.roleId, body.scope)` | `{ ok: true }` |
-| `DELETE` | `/subjects/:id/roles/:roleId` | `admin.revokeRole(id, roleId)` | `{ ok: true }` |
+| `PUT` | `/roles` | `admin.saveRole(body)`; a role or permission with a key it does not read, such as `effect`, is refused with 400 and `UNKNOWN_FIELD` | `{ ok: true }` |
+| `POST` | `/subjects/:id/roles` | `admin.assignRole(id, body.roleId, body.scope)`; any other body key, such as `expiresAt`, is refused with 400 and `INVALID_FIELD` | `{ ok: true }` |
+| `DELETE` | `/subjects/:id/roles/:roleId` | `admin.revokeRole(id, roleId)`, in every scope | `{ ok: true }` |
+| `DELETE` | `/subjects/:id/roles/:roleId/scopes/:scope` | `admin.revokeRole(id, roleId, scope)` | `{ ok: true }` |
 
 Shared rules:
 
 - `authorize(req)` is mandatory. Every factory throws at construction when it is missing, because mounting admin endpoints unauthenticated is never safe.
+- The routers read and write the whole store: any subject, role and scope, every tenant's roles and policies, and a `DELETE` that revokes in every scope. So `authorize` must admit platform admins only. An org admin page needs routes of its own, which call `engine.admin.assignRole` and `revokeRole` with the scope fixed to the org and save no roles or policies.
+- Decide who is an admin with the engine, not with a role read off the session: `(await engine.can(user.id, 'manage', { type: 'access-admin', attributes: {} })) ? { id: user.id } : false`. A suspension or a ban on the admin then applies, and asked with no scope, only a grant held outside every org passes, not an org admin's. Refuse an acting (impersonated) session as well: support acting as an admin is not an admin.
 - Every request runs the CSRF check, then `authorize`. Mutations then run the engine call wrapped in an audit event; GET routes fire no audit event at all. Reads run the same CSRF phase as mutations - Nest was once the only adapter checking reads, and the four were aligned to it rather than to the looser behaviour.
-- `onAdminMutation`, `getMutationActor`, `redactPath`, `onAuditHookError`, and `includeErrorMessage` are identical across frameworks and documented once on the [generic helpers page](/duck-iam/integrations/server/generic).
+- `onAdminMutation`, `getMutationActor`, `redactPath`, `onAuditHookError`, and `includeErrorMessage` are identical across frameworks and documented once on the [generic helpers page](/duck-iam/integrations/server/generic). `includeErrorMessage` must be a boolean: any other value, `'false'` from an env file included, throws `IAM_SERVER_OPTION_INVALID` at setup. Up to 6.0.0 any truthy value put the engine's error message in the audit event.
+- The two reads answer with `Cache-Control: no-store`, so no shared cache keeps one admin's answer for the next caller. Nest over Fastify hands the operations no response: put `@Header('Cache-Control', 'no-store')` on those two controller methods.
+- Express and Nest read the body the app has parsed: put `express.json()` in front of the Express router, or every write answers 400. Hono and Next parse it themselves.
+- Keep a method override, such as Hono's `methodOverride`, out of the admin routers' way: one in front of them replays a request as another method.
 - Rate limiting is out of scope; put `express-rate-limit`, Hono's `rateLimiter`, Vercel's edge limits, or `@nestjs/throttler` in front.
 
 <Callout tone="warning" title="CSRF check is on by default">
-Admin routes - reads included - refuse a browser request from another origin, a sibling subdomain included, with 403 before `authorize` runs, and fire no audit event. They read `Sec-Fetch-Site`, which must be `same-origin` or `none`. A browser sends `none` for a request the user started from the address bar or a bookmark: no page sent it, so no other site can have. `same-site`, which a sibling subdomain sends, is refused. For a browser that does not send `Sec-Fetch-Site` they compare `Origin` with the host. Page script cannot forge either header. A `POST`, `PUT` or `PATCH` must also be sent as JSON: an HTML form or a beacon reaches another site without a CORS preflight, but never as JSON. A request with neither header comes from curl, a server or a native app, and bearer tokens or mTLS decide that case. An admin UI on another subdomain needs a `csrfCheck` that allows its origin, as the [generic helpers page](/duck-iam/integrations/server/generic) shows. A predicate that **throws** is treated as a refusal, not a 500 - a predicate that cannot answer has not said yes. A one-time `console.info` is printed per process when you did not set `csrfCheck` explicitly. Pass `csrfCheck: false` to opt out, or a function to replace the check.
+Admin routes - reads included - refuse a browser request from another origin, a sibling subdomain included, with 403 before `authorize` runs, and fire no audit event. They read `Sec-Fetch-Site`, which must be `same-origin` or `none`. A browser sends `none` for a request the user started from the address bar or a bookmark: no page sent it, so no other site can have. `same-site`, which a sibling subdomain sends, is refused. For a browser that does not send `Sec-Fetch-Site` they compare `Origin` with the host. Page script cannot forge either header. A `POST`, `PUT` or `PATCH` must also be sent as `application/json`: an HTML form or a beacon reaches another site without a CORS preflight, but never as JSON. A `+json` type, such as `application/merge-patch+json`, no longer counts, so one request gets one answer on every framework. A request with neither header comes from curl, a server or a native app, and bearer tokens or mTLS decide that case. Such a request passes a `GET`, `HEAD` or `OPTIONS`, and a write only when it says `Content-Type: application/json`, a `DELETE` included: behind a method override, a no-cors `HEAD` from a page was replayed as a `DELETE` and revoked a role up to 6.0.0. A `csrfCheck` of your own must answer `true` to let a request through; anything else, a truthy object included, is refused. An admin UI on another subdomain needs a `csrfCheck` that allows its origin, read with `iamRequestHeader`, as the [generic helpers page](/duck-iam/integrations/server/generic#iamdefaultcsrfcheck) shows. A predicate that **throws** is treated as a refusal, not a 500 - a predicate that cannot answer has not said yes. A one-time `console.info` is printed per process when you did not set `csrfCheck` explicitly. Pass `csrfCheck: false` to opt out, or a function to replace the check.
 </Callout>
 
 <Callout tone="warning" title="DELETE /subjects/:id/roles/:roleId is unscoped">
-`POST /subjects/:id/roles` accepts `scope` in the body, but the revoke route does not. All four adapters call `engine.admin.revokeRole(subjectId, roleId)` with no third argument, and the adapter contract for an omitted scope is **remove every assignment for that role, across every scope** - the same in memory, redis, drizzle and prisma. One `DELETE` against a subject holding that role in five tenants removes all five. There is no way to revoke one scoped grant through the admin router; call `engine.admin.revokeRole(subjectId, roleId, scope)` from your own route. See [scoped roles](/duck-iam/core/roles/scoped).
+`POST /subjects/:id/roles` accepts `scope` in the body, but `DELETE /subjects/:id/roles/:roleId` takes none. It calls `engine.admin.revokeRole(subjectId, roleId)` with no third argument, and the adapter contract for an omitted scope is **remove every assignment for that role, across every scope** - the same in memory, redis, drizzle and prisma. One `DELETE` against a subject holding that role in five tenants removes all five. To drop one scoped grant, send `DELETE /subjects/:id/roles/:roleId/scopes/:scope`, which runs the CSRF check, `authorize` and the audit event as every other write does: Express and Hono serve it, Next has the `revokeScopedRole` handler and Nest the `revokeScopedRole(req, id, roleId, scope)` operation. Up to 6.0.0 the routers had no such route, and these pages said to add one of your own, which ran with none of the three: a signed-out caller could lift a scoped ban through it. Remove such a route. See [scoped roles](/duck-iam/core/roles/scoped).
 </Callout>
 
-`engine.admin` has more than these six operations - `getPolicy`, `deletePolicy`, `getRole`, `deleteRole`, `updateAssignmentScope`, `setAttributes`, and the batch methods `assignRoles`, `revokeRoles`, `moveRoleScopes`. None of them is exposed over HTTP. A deployment that needs them wires its own handler against the engine.
+`engine.admin` has more than these seven operations - `getPolicy`, `deletePolicy`, `getRole`, `deleteRole`, `updateAssignmentScope`, `setAttributes`, and the batch methods `assignRoles`, `revokeRoles`, `moveRoleScopes`. None of them is exposed over HTTP. A deployment that needs them wires its own handler against the engine.
 
 ## Common questions
 
