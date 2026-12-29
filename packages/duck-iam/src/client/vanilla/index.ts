@@ -22,6 +22,13 @@ import { iamAllowedActions, iamCan, iamHasAnyOn } from '../../shared/permission-
 /** Re-exported so consumers get key escaping and introspection instead of splitting keys on `':'`. */
 export { iamAllowedActions, iamBuildPermissionKey, iamHasAnyOn }
 
+/** Whether `body`, as `JSON.parse` gives it, is a permission map: an object whose every value is a boolean. */
+function isPermissionMap(body: unknown): boolean {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) return false
+  for (const value of Object.values(body)) if (typeof value !== 'boolean') return false
+  return true
+}
+
 /** Listener run on {@link IamAccessClient.update} or {@link IamAccessClient.merge}. */
 type Listener<TAction extends string = string, TResource extends string = string, TScope extends string = string> = (
   permissions: IamClient.PartialPermissionMap<TAction, TResource, TScope>,
@@ -66,9 +73,11 @@ export class IamAccessClient<
    * @template TR - Constrains valid resource strings.
    * @template TS - Constrains valid scope strings.
    * @param url - Specifies the endpoint that returns a JSON permission map.
-   * @param init - Optional `fetch` init (auth headers, signal, etc.).
+   * @param init - Optional `fetch` init (auth headers, signal, etc.). A redirect is not followed unless it sets
+   *   `redirect` itself.
    * @returns A populated {@link IamAccessClient}.
-   * @throws `IAM_CLIENT_PERMISSIONS_FETCH_FAILED` when the response status is non-2xx.
+   * @throws `IAM_CLIENT_PERMISSIONS_FETCH_FAILED` when the response status is not 2xx, a redirect included, or the body
+   *   is not a permission map: a JSON object whose every value is `true` or `false`. `status` is the response's.
    */
   static async fromServer<TA extends string = string, TR extends string = string, TS extends string = string>(
     url: string,
@@ -77,10 +86,22 @@ export class IamAccessClient<
     // `Headers`, not a spread: spreading a `Headers` instance or a tuple list drops every header in it.
     const headers = new Headers(init?.headers)
     if (!headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
-    const res = await fetch(url, { ...init, headers })
-    if (!res.ok) throwIamError('IAM_CLIENT_PERMISSIONS_FETCH_FAILED', { status: res.status })
-    const perms: IamClient.PartialPermissionMap<TA, TR, TS> = await res.json()
-    return new IamAccessClient<TA, TR, TS>(perms)
+    // SECURITY: fetch follows a redirect by default, so a signed-out session sent to the sign-in page got that page:
+    // its HTML threw a bare `SyntaxError`, and a JSON body that is no permission map gave a client that denies
+    // everything without a word. A redirect is now answered as the failure it is: a 3xx under `'manual'`, or the
+    // `opaqueredirect` with status 0 a browser gives.
+    const res = await fetch(url, { redirect: 'manual', ...init, headers })
+    if (!res.ok || res.type === 'opaqueredirect') {
+      throwIamError('IAM_CLIENT_PERMISSIONS_FETCH_FAILED', { status: res.status })
+    }
+    let body: unknown
+    try {
+      body = await res.json()
+    } catch {
+      throwIamError('IAM_CLIENT_PERMISSIONS_FETCH_FAILED', { status: res.status })
+    }
+    if (!isPermissionMap(body)) throwIamError('IAM_CLIENT_PERMISSIONS_FETCH_FAILED', { status: res.status })
+    return new IamAccessClient<TA, TR, TS>(body as IamClient.PartialPermissionMap<TA, TR, TS>)
   }
 
   /**
