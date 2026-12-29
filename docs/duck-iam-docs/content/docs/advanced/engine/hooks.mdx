@@ -334,7 +334,7 @@ const hooks: IamEngineTypes.IHooks = {
 Four things about it are load-bearing:
 
 - **It is the only evidence a revocation happened.** The assignment row is hard-deleted, so nothing else in the library records it.
-- **It fires after the adapter write resolves and after invalidation**, so an event is never emitted for a write that threw, and a consumer reacting to one never reads a cache still holding the old answer.
+- **It fires after the adapter write resolves and after invalidation**, so an event is never emitted for a write that threw, and a consumer reacting to one never reads a cache of this engine still holding the old answer. That holds for the writing engine and for engines in the same process that share its invalidator. An engine on another node drops its cache when the bus delivers the message, a few milliseconds later, or at `cacheTTL` if the bus is down. A consumer that needs the new answer should ask the engine that wrote.
 - **`attributes.set` carries key *names*, never values.** Attribute bags routinely hold personal data, and an event a consumer will likely write to a durable log is the wrong place to copy it to. Read values back with `admin.getAttributes` if the history genuinely needs them.
 - **`changed` is absent rather than guessed.** `true`/`false` when the driver could report whether the write actually created or removed the grant; `undefined` when it could not - MySQL has no `RETURNING`, and the per-row loop path returns void.
 
