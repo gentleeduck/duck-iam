@@ -175,7 +175,7 @@ The invalidation facets, local or broadcast:
 | `engine.cache.invalidatePolicies()` | cached policies, and the compiled table |
 | `engine.cache.invalidateRoles(roleId?)` | roles, the RBAC policy, affected subjects, and the compiled table |
 
-Each takes `{ broadcast?: boolean }`. Call `engine.dispose()` on shutdown to unsubscribe.
+Each takes `{ broadcast?: boolean }`. Call `engine.dispose()` on shutdown to unsubscribe, once the server has stopped taking requests: a node that still serves after it hears no invalidations keeps a revoked grant until `cacheTTL`. After `dispose()`, `healthCheck()` reports `invalidator: { subscribed: false }`.
 
 ## Step 4: metrics and health
 
