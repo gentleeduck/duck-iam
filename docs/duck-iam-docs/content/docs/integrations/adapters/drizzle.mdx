@@ -603,11 +603,15 @@ A consumer table that declares a secondary unique index of its own is the case t
       WHERE CAST(a.subject_id AS BINARY) <> CAST(s.subject_id AS BINARY);
 
     -- Grants stored under another spelling of the id your app passes. Put your own table of users and its id column
-    -- in place of users and id.
+    -- in place of users and id. The join names the collation the iam columns had, so it folds whatever users.id has.
     SELECT a.subject_id, u.id AS app_id, a.role_id, a.scope
-      FROM iam_assignments a JOIN users u ON a.subject_id = u.id
-      WHERE CAST(a.subject_id AS BINARY) <> CAST(u.id AS BINARY);
+      FROM iam_assignments a JOIN users u
+        ON CONVERT(a.subject_id USING utf8mb4) COLLATE utf8mb4_0900_ai_ci
+         = CONVERT(u.id USING utf8mb4) COLLATE utf8mb4_0900_ai_ci
+      WHERE CAST(a.subject_id AS BINARY) <> CAST(CONVERT(u.id USING utf8mb4) AS BINARY);
     ```
+
+    The last query names a collation in its join because a plain `a.subject_id = u.id` compares under the collation of `users.id` when that one ends in `_bin`, so only identical spellings join and the query finds nothing. `utf8mb4_0900_ai_ci` is the MySQL 8 default. If your iam tables were made under `utf8mb4_unicode_ci` or `utf8mb4_general_ci`, as many databases made before MySQL 8 are, put that one in both places, since it also ignores trailing spaces.
 
     Each row they return is one user or role stored under two spellings, or two users whose ids differ only in case or accents. Rewrite the rows of one user or role to the spelling your app passes, in SQL, with an `UPDATE` that keeps each row:
 
