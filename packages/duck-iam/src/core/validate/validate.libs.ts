@@ -1,6 +1,9 @@
 import {
   detectCatastrophicRegex,
   MAX_CONDITION_DEPTH,
+  MAX_REGEX_INPUT_LENGTH,
+  MAX_REGEX_LENGTH,
+  MAX_REGEX_STEPS,
   MISREAD_MODIFIER_REASON,
   OPERAND_TYPES,
   OPERAND_WANTED,
@@ -8,6 +11,9 @@ import {
   operandProblem,
   VALUELESS_OPERATORS,
 } from '../conditions/conditions.libs'
+import { charReader } from '../conditions/regex/regex.chars'
+import { parseRegex } from '../conditions/regex/regex.parse'
+import { countSteps } from '../conditions/regex/regex.steps'
 import { toErrorText } from '../errors/normalize'
 import type { AccessControl } from '../types'
 
@@ -74,6 +80,12 @@ export const POLICY_LIMITS = {
   resourcesPerRule: 100,
   /** Worst-case cartesian product per rule. */
   cartesianPerRule: 1_000,
+  /**
+   * Most literal `matches` patterns one policy or role may hold, as the engine's regex cache keeps 256.
+   * PERF: the validator screens each pattern it meets, which takes up to a millisecond, on every save and on every
+   * read of an adapter that parses its rows. Past this many it screens no more.
+   */
+  matchesPerPolicy: 256,
 } as const
 
 /** Whole-path shorthands accepted alongside the dotted roots. */
@@ -216,6 +228,122 @@ export function isReadableWhenStored(issue: IamValidate.IIssue): boolean {
   return issue.type !== 'error' || storedReadable.has(issue)
 }
 
+/**
+ * The patterns one `validatePolicy` or `validateRole` call has screened, and the steps they take on one value
+ * together; `undefined` outside one, as for a rule built alone.
+ * SECURITY: one check runs every pattern a policy holds on the same value, so each under the limit alone, ten near
+ * copies of `foo.*bar.*baz` cost a second of CPU on every check. The patterns of one policy share one budget of
+ * {@link MAX_REGEX_STEPS}, the most one may take alone.
+ * NOTE: the validators are synchronous, so a call sets this and restores the one it found; see {@link withPatternBudget}.
+ */
+let patternBudget: { count: number; steps: number; overCount: boolean; overSteps: boolean } | undefined
+
+/** Runs `validate` with a fresh pattern budget; see {@link patternBudget}. */
+export function withPatternBudget<T>(validate: () => T): T {
+  const outer = patternBudget
+  patternBudget = { count: 0, overCount: false, overSteps: false, steps: 0 }
+  try {
+    return validate()
+  } finally {
+    patternBudget = outer
+  }
+}
+
+/** What the screen found for one pattern: why it is refused, whether it compiles, and the steps it takes on a value. */
+interface IPatternVerdict {
+  readonly reason: string | undefined
+  readonly compiles: boolean
+  readonly steps: number
+}
+
+/** Most pattern verdicts kept; each pattern is at most {@link MAX_REGEX_LENGTH} characters. */
+const PATTERN_VERDICTS_MAX = 4_096
+
+/**
+ * The verdict of each pattern screened, by its text, latest used last.
+ * PERF: an adapter that parses its rows runs the validator on every read, so without this each read of a policy of
+ * many patterns screened every one again, about a second for 1,300.
+ */
+const patternVerdicts = new Map<string, IPatternVerdict>()
+
+/** The screen's verdict on `pattern`, judged once while it is kept; see {@link patternVerdicts}. */
+function verdictOf(pattern: string): IPatternVerdict {
+  const held = patternVerdicts.get(pattern)
+  if (held !== undefined) {
+    patternVerdicts.delete(pattern)
+    patternVerdicts.set(pattern, held)
+    return held
+  }
+  const result = detectCatastrophicRegex(pattern)
+  // SECURITY: compiled only when nothing else refused it, as some refused patterns take seconds to compile. A misread
+  // modifier group is refused last, so a pattern refused for it alone passed everything else.
+  const compiles = (result.safe || result.reason === MISREAD_MODIFIER_REASON) && isCompilableRegex(pattern)
+  const steps =
+    result.safe && compiles ? countSteps(parseRegex(pattern), charReader(pattern), MAX_REGEX_INPUT_LENGTH) : 0
+  const verdict: IPatternVerdict = { compiles, reason: result.safe ? undefined : result.reason, steps }
+  // A pattern past the length limit is refused before it is read, so keeping it would only hold its text.
+  if (pattern.length > MAX_REGEX_LENGTH) return verdict
+  if (patternVerdicts.size >= PATTERN_VERDICTS_MAX) {
+    const oldest = patternVerdicts.keys().next().value
+    if (oldest !== undefined) patternVerdicts.delete(oldest)
+  }
+  patternVerdicts.set(pattern, verdict)
+  return verdict
+}
+
+/**
+ * Screens a literal `matches` pattern, against the budget of the policy or role it is in.
+ * NOTE: a pattern refused only as a misread modifier group is read from a stored row, and so is one that does not
+ * compile only if the evaluator refuses it as such. One that does not compile at all is `ERR_REGEX_INVALID`.
+ */
+function screenPattern(pattern: string, path: string, issues: IamValidate.IIssue[]): void {
+  const budget = patternBudget
+  if (budget !== undefined && ++budget.count > POLICY_LIMITS.matchesPerPolicy) {
+    if (budget.overCount) return
+    budget.overCount = true
+    issues.push({
+      type: 'error',
+      code: 'LIMIT_EXCEEDED',
+      message: `Holds more than ${POLICY_LIMITS.matchesPerPolicy} "matches" patterns, which every check runs; split it`,
+      path,
+    })
+    return
+  }
+  const verdict = verdictOf(pattern)
+  if (verdict.reason !== undefined && (verdict.compiles || verdict.reason !== MISREAD_MODIFIER_REASON)) {
+    const issue: IamValidate.IIssue = {
+      type: 'error',
+      code: 'ERR_REGEX_CATASTROPHIC',
+      message: `Condition "matches" pattern rejected: ${verdict.reason}`,
+      path,
+    }
+    issues.push(verdict.reason === MISREAD_MODIFIER_REASON ? readableWhenStored(issue) : issue)
+    return
+  }
+  if (!verdict.compiles) {
+    // An uncompilable pattern is refused at evaluation (Indeterminate); catch it here where the author sees it.
+    issues.push({
+      type: 'error',
+      code: 'ERR_REGEX_INVALID',
+      message: 'Condition "matches" pattern is not a valid regular expression',
+      path,
+    })
+    return
+  }
+  if (budget === undefined) return
+  budget.steps += verdict.steps
+  if (budget.steps <= MAX_REGEX_STEPS || budget.overSteps) return
+  budget.overSteps = true
+  issues.push({
+    type: 'error',
+    code: 'LIMIT_EXCEEDED',
+    message:
+      `Its "matches" patterns take more than ${MAX_REGEX_STEPS} steps together on a ${MAX_REGEX_INPUT_LENGTH}-character ` +
+      'value, the most one pattern may take, and one check runs them all; split it, or drop patterns that match alike',
+    path,
+  })
+}
+
 /** Keys `POLICY_JSON_SCHEMA` declares on a leaf condition. */
 const CONDITION_KEYS: ReadonlySet<string> = new Set(['field', 'operator', 'value'])
 
@@ -347,24 +475,7 @@ export function validateConditionItem(input: unknown, path: string, issues: IamV
       })
     }
     if (obj.operator === 'matches' && typeof obj.value === 'string' && !obj.value.startsWith('$')) {
-      const result = detectCatastrophicRegex(obj.value)
-      if (!result.safe) {
-        const issue: IamValidate.IIssue = {
-          type: 'error',
-          code: 'ERR_REGEX_CATASTROPHIC',
-          message: `Condition "matches" pattern rejected: ${result.reason}`,
-          path: `${path}.value`,
-        }
-        issues.push(result.reason === MISREAD_MODIFIER_REASON ? readableWhenStored(issue) : issue)
-      } else if (!isCompilableRegex(obj.value)) {
-        // An uncompilable pattern is refused at evaluation (Indeterminate); catch it here where the author sees it.
-        issues.push({
-          type: 'error',
-          code: 'ERR_REGEX_INVALID',
-          message: 'Condition "matches" pattern is not a valid regular expression',
-          path: `${path}.value`,
-        })
-      }
+      screenPattern(obj.value, `${path}.value`, issues)
     }
   } else {
     validateConditionGroup(input, path, issues, depth)

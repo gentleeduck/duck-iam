@@ -15,6 +15,7 @@ import {
   VALID_ALGORITHMS,
   validateConditionGroup,
   validateRuleShape,
+  withPatternBudget,
 } from './validate.libs'
 import type { IamValidate } from './validate.types'
 
@@ -370,6 +371,11 @@ function checkDeclaredVocabulary(
  * @returns A {@link IamValidate.IResult} with `valid: false` when any error issue was emitted.
  */
 export function validatePolicy(input: unknown, declared?: IamValidate.IDeclaredSurface): IamValidate.IResult {
+  return withPatternBudget(() => checkPolicy(input, declared))
+}
+
+/** {@link validatePolicy}, inside the pattern budget of one policy. */
+function checkPolicy(input: unknown, declared: IamValidate.IDeclaredSurface | undefined): IamValidate.IResult {
   const issues: IamValidate.IIssue[] = []
 
   if (!isPlainObject(input)) {
@@ -529,6 +535,11 @@ export function validatePolicy(input: unknown, declared?: IamValidate.IDeclaredS
  * @returns A {@link IamValidate.IResult} with `valid: false` when any error issue was emitted.
  */
 export function validateRole(input: unknown): IamValidate.IResult {
+  return withPatternBudget(() => checkRole(input))
+}
+
+/** {@link validateRole}, inside the pattern budget of one role. */
+function checkRole(input: unknown): IamValidate.IResult {
   const issues: IamValidate.IIssue[] = []
 
   if (!isPlainObject(input)) {

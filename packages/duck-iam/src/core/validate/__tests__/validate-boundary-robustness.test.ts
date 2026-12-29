@@ -7,6 +7,7 @@ import { evaluatePolicy } from '../../evaluate/evaluate'
 import { rolesToPolicy } from '../../rbac/rbac'
 import type { AccessControl } from '../../types'
 import { validatePolicy, validateRole } from '../validate'
+import { POLICY_LIMITS } from '../validate.libs'
 
 // Boundary validators return `{ valid: false, issues }`; a throw would reach `admin.import` as a bare `TypeError`.
 describe('validatePolicy never throws on a malformed rule row', () => {
@@ -194,5 +195,62 @@ describe('permission condition depth matches what the evaluator accepts', () => 
       )
       expect(validateRole(role).valid, `${key} @ ${levels}`).toBe(await grants(conditions))
     }
+  })
+})
+
+// The screen takes up to a millisecond a pattern, so one policy of 1,300 patterns cost a second of CPU on every
+// validator call, a read of an adapter that parses its rows included.
+describe('validatePolicy() screens at most POLICY_LIMITS.matchesPerPolicy patterns', () => {
+  const policyOf = (count: number): AccessControl.IPolicy => ({
+    algorithm: 'deny-overrides',
+    id: 'p',
+    name: 'p',
+    rules: [
+      {
+        actions: ['read'],
+        conditions: {
+          any: Array.from({ length: count }, (_, i) => ({
+            field: 'environment.userAgent',
+            operator: 'matches' as const,
+            value: `^agent-${i}$`,
+          })),
+        },
+        effect: 'deny',
+        id: 'r',
+        priority: 1,
+        resources: ['post'],
+      },
+    ],
+  })
+
+  it('refuses one past it, once', () => {
+    const limits = validatePolicy(policyOf(POLICY_LIMITS.matchesPerPolicy + 5)).issues.filter(
+      (issue) => issue.code === 'LIMIT_EXCEEDED',
+    )
+    expect(limits).toEqual([
+      expect.objectContaining({
+        path: `rules[0].conditions.any[${POLICY_LIMITS.matchesPerPolicy}].value`,
+        type: 'error',
+      }),
+    ])
+  })
+
+  it('takes as many as it allows', () => {
+    expect(validatePolicy(policyOf(POLICY_LIMITS.matchesPerPolicy)).valid).toBe(true)
+  })
+
+  it('counts the patterns of a role the same way', () => {
+    const role = {
+      id: 'r',
+      name: 'r',
+      permissions: [
+        {
+          action: 'read',
+          conditions: policyOf(POLICY_LIMITS.matchesPerPolicy + 1).rules[0]!.conditions,
+          resource: 'post',
+        },
+      ],
+    }
+    expect(validateRole(role).issues.map((issue) => issue.code)).toContain('LIMIT_EXCEEDED')
   })
 })

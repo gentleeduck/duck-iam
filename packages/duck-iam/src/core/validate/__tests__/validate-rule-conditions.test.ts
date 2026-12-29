@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { validateRuleShape } from '../validate.libs'
+import { isReadableWhenStored, validateRuleShape } from '../validate.libs'
 import type { IamValidate } from '../validate.types'
 
 function issuesFor(rule: unknown): IamValidate.IIssue[] {
@@ -49,5 +49,45 @@ describe('validateRuleShape - conditions', () => {
   it('rejects an empty object - the schema requires one of all/any/none', () => {
     const errors = issuesFor({ ...base, conditions: {} }).filter((i) => i.type === 'error')
     expect(errors.map((e) => e.code)).toContain('INVALID_CONDITION')
+  })
+})
+
+// A pattern that does not compile was refused as catastrophic, and read from a stored row, when it held a misread
+// modifier group too.
+describe('a pattern that does not compile and holds a misread modifier group', () => {
+  it('is ERR_REGEX_INVALID, which a stored row is not read with', () => {
+    const issues: IamValidate.IIssue[] = []
+    validateRuleShape(
+      {
+        actions: ['read'],
+        conditions: { all: [{ field: 'environment.userAgent', operator: 'matches', value: '^(?i:a|b)[' }] },
+        effect: 'deny',
+        id: 'r',
+        priority: 1,
+        resources: ['post'],
+      },
+      'rule',
+      issues,
+    )
+    expect(issues.map((issue) => issue.code)).toEqual(['ERR_REGEX_INVALID'])
+    expect(issues.every(isReadableWhenStored)).toBe(false)
+  })
+
+  it('that compiles is still the misread modifier refusal, read from a stored row', () => {
+    const issues: IamValidate.IIssue[] = []
+    validateRuleShape(
+      {
+        actions: ['read'],
+        conditions: { all: [{ field: 'environment.userAgent', operator: 'matches', value: '^(?i:a|b)$' }] },
+        effect: 'deny',
+        id: 'r',
+        priority: 1,
+        resources: ['post'],
+      },
+      'rule',
+      issues,
+    )
+    expect(issues.map((issue) => issue.code)).toEqual(['ERR_REGEX_CATASTROPHIC'])
+    expect(issues.every(isReadableWhenStored)).toBe(true)
   })
 })
