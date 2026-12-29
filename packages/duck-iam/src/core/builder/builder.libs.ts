@@ -1,4 +1,18 @@
 import { throwIamError } from '../errors'
+import type { AccessControl } from '../types'
+
+/**
+ * Marks a `RuleBuilder` of any copy of the package, as `When` is marked.
+ * SECURITY: `instanceof` knows only this copy's class. `PolicyBuilder.rule()` took a builder of another copy, from a
+ * second install or the other of the ESM and CJS builds, for none, and built the unconfigured one it handed out
+ * instead of the rule returned.
+ */
+export const RULE_BUILDER_BRAND: unique symbol = Symbol.for('@gentleduck/iam:rule-builder')
+
+/** Whether `value` is a `RuleBuilder` of this copy of the package or of any other that marks it with the brand. */
+export function isRuleBuilder(value: unknown): value is { build(): AccessControl.IRule } {
+  return value !== null && typeof value === 'object' && Reflect.get(value, RULE_BUILDER_BRAND) === true
+}
 
 /** The builder methods that take a scope, as `IAM_BUILDER_ARGUMENT_INVALID` names them. */
 export type ScopeMethod =

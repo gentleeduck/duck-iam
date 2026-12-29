@@ -4,7 +4,7 @@ import { textCondition } from '../rbac/rbac.libs'
 import type { AccessControl, DotPath, IamPrimitives } from '../types'
 import type { IamValidate } from '../validate'
 import { validateRuleShape } from '../validate/validate.libs'
-import { assertScopeText } from './builder.libs'
+import { assertScopeText, RULE_BUILDER_BRAND } from './builder.libs'
 import { iamChosenWhen, When, type WhenGroupFn } from './when'
 
 /**
@@ -55,6 +55,8 @@ export class RuleBuilder<
   private _grantShapeSet = false
   private _metadata?: IamPrimitives.Attributes
   private _scopeCondition?: AccessControl.ICondition
+  /** Whether `forScope()` was called, `'*'` included; a second call throws. */
+  private _scoped = false
 
   constructor(id: string) {
     this._id = id
@@ -131,8 +133,8 @@ export class RuleBuilder<
   }
 
   /**
-   * Restricts the rule to requests in one of `scopes` (e.g. tenants). `'*'` adds no condition; no scopes throws.
-   * Composes with `.when()` / `.whenAny()` in either order.
+   * Restricts the rule to requests in one of `scopes` (e.g. tenants). `'*'` adds no condition; no scopes throws, and so
+   * does a second call: name every scope in one. Composes with `.when()` / `.whenAny()` in either order.
    *
    * @example
    * ```ts
@@ -149,6 +151,19 @@ export class RuleBuilder<
       throwIamError('IAM_BUILDER_RULE_SCOPE_EMPTY', { ruleId: this._id })
     }
     assertScopeText('RuleBuilder.forScope', scopes)
+    // SECURITY: a second call replaced the first list, so `.forScope('org-1').forScope('org-2')` on a deny no longer
+    // denied at org-1. Merged, it would widen an allow the same way, so it is refused.
+    if (this._scoped) {
+      throwIamValidationFailed('rule', [
+        {
+          code: 'INVALID_RULE',
+          message: `rule "${this._id}" calls forScope() twice; name every scope in one call`,
+          path: 'forScope',
+          type: 'error',
+        },
+      ])
+    }
+    this._scoped = true
     // Counted even for `'*'`: `build()` refuses silence, and `.forScope('*')` is an explicit (if non-narrowing) choice.
     this._grantShapeSet = true
     const nonWild = scopes.filter((s): s is TScope => s !== '*')
@@ -254,6 +269,9 @@ export class RuleBuilder<
     return rule
   }
 }
+
+// Marks this copy's builders, as `When` is marked; see `isRuleBuilder`.
+Object.defineProperty(RuleBuilder.prototype, RULE_BUILDER_BRAND, { value: true })
 
 /** A condition or a group, as the builders emit them. */
 type Item = AccessControl.ICondition | AccessControl.IConditionGroup

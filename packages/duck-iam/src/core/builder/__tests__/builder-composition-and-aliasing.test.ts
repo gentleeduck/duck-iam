@@ -1,10 +1,19 @@
-import { describe, expect, it } from 'vitest'
-import { type IamError, metaOf } from '../../errors'
+import { describe, expect, it, vi } from 'vitest'
+import { hasIamErrorCode, type IamError, metaOf } from '../../errors'
 import { evaluate } from '../../evaluate/evaluate'
 import type { AccessControl, IamPrimitives, IamRequest } from '../../types'
 import { definePolicy } from '../policy'
 import { defineRole } from '../role'
-import { defineRule } from '../rule'
+import { defineRule, RuleBuilder } from '../rule'
+
+function thrown(fn: () => unknown): unknown {
+  try {
+    fn()
+    throw new Error('expected fn to throw')
+  } catch (err) {
+    return err
+  }
+}
 
 // A second `.when()` must AND with the first, not replace it.
 describe('RuleBuilder: repeated condition groups', () => {
@@ -154,5 +163,53 @@ describe('build() returns copies, not live builder state', () => {
   it('keeps the state that existed when build() ran', () => {
     const rule = defineRule('a').allow().on('read').of('post').build()
     expect(definePolicy('p').addRule(rule).build().rules[0]?.id).toBe('a')
+  })
+})
+
+// A second `forScope()` replaced the first list, so a deny written for org-1 and org-2 in two calls denied only at org-2.
+describe('RuleBuilder.forScope() called twice', () => {
+  it.each([
+    ['two tenants', (r: ReturnType<typeof defineRule>) => r.forScope('org-1').forScope('org-2')],
+    ['every scope, then one', (r: ReturnType<typeof defineRule>) => r.forScope('*').forScope('org-1')],
+    ['one, then every scope', (r: ReturnType<typeof defineRule>) => r.forScope('org-1').forScope('*')],
+  ])('is refused: %s', (_, twice) => {
+    const err = thrown(() => twice(defineRule('freeze').deny().on('update').of('post')))
+    expect(hasIamErrorCode(err, 'IAM_VALIDATION_FAILED')).toBe(true)
+    expect(metaOf(err as IamError<'IAM_VALIDATION_FAILED'>, 'IAM_VALIDATION_FAILED')).toMatchObject({
+      issues: [expect.stringContaining('forScope() twice')],
+      kind: 'rule',
+    })
+  })
+
+  it('takes every scope in one call', () => {
+    const rule = defineRule('freeze').deny().on('update').of('post').forScope('org-1', 'org-2').build()
+    expect(rule.conditions).toEqual({ all: [{ field: 'scope', operator: 'in', value: ['org-1', 'org-2'] }] })
+  })
+})
+
+// `instanceof` knows only this copy's class, so a rule builder of a second install was taken for none.
+describe('PolicyBuilder.rule() given a rule builder of another copy of the package', () => {
+  it('builds the rule returned, not the unconfigured builder it handed out', async () => {
+    vi.resetModules()
+    const other = await import('../rule')
+    expect(other.RuleBuilder).not.toBe(RuleBuilder)
+    const policy = definePolicy('posts')
+      .rule('no-drafts', () => other.defineRule('no-drafts').deny().on('update').of('post') as never)
+      .build()
+    expect(policy.rules).toEqual([
+      {
+        actions: ['update'],
+        conditions: { all: [] },
+        effect: 'deny',
+        id: 'no-drafts',
+        priority: 10,
+        resources: ['post'],
+      },
+    ])
+  })
+
+  it('still refuses a value that is no rule builder', () => {
+    const err = thrown(() => definePolicy('posts').rule('r', () => ({ build: () => ({}) }) as never))
+    expect(hasIamErrorCode(err, 'IAM_BUILDER_RULE_UNCONFIGURED')).toBe(true)
   })
 })

@@ -1,6 +1,7 @@
 import { throwIamValidationFailed } from '../errors'
 import type { AccessControl, DotPath } from '../types'
 import { validatePolicy } from '../validate'
+import { isRuleBuilder } from './builder.libs'
 import { RuleBuilder } from './rule'
 
 /**
@@ -115,10 +116,12 @@ export class PolicyBuilder<
       r: RuleBuilder<TAction, TResource, TScope, TRole, TContext>,
     ) => RuleBuilder<TAction, TResource, TScope, TRole, TContext, any>,
   ): this {
-    // Honour a different returned builder, as the condition callbacks do. An unconfigured one throws in `build()`.
+    // Honour a different returned builder, of any copy of the package, as the condition callbacks do. An unconfigured
+    // one throws in `build()`.
     const builder = new RuleBuilder<TAction, TResource, TScope, TRole, TContext>(id)
     const returned = fn(builder)
-    this._rules.push((returned instanceof RuleBuilder ? returned : builder).build())
+    const rule = isRuleBuilder(returned) ? returned.build() : builder.build()
+    this._rules.push(rule as AccessControl.IRule<TAction, TResource>)
     return this
   }
 
