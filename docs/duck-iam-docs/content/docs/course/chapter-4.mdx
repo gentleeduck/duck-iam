@@ -108,7 +108,7 @@ The default is `'production'`, so rich `IDecision` objects are opt-in. An engine
 `mode: 'production'` with `policyCombine: 'first-applicable'` throws - the compiled fast path cannot represent first-applicable semantics. And `defaultEffect: 'allow'` throws unless you also pass `allowFailOpen: true`. Both fail at construction, not at the first request.
 </Callout>
 
-Running both engines side by side against the same adapter is a normal pattern: production on the request path, development behind an authenticated debug route so `explain` stays available.
+Running both engines side by side against the same adapter is a normal pattern: production on the request path, development behind an authenticated debug route so `explain` stays available. Each engine keeps caches of its own, and an admin write clears only the caches of the engine it went through. So give both engines one invalidator, as chapter 8 wires one, or make every admin write through the request-path engine: a revoke made through the debug engine would otherwise go on being allowed on the request path until `cacheTTL` runs out.
 
 ## Hooks
 
@@ -361,7 +361,7 @@ await engine.admin.setAttributes('bob', { department: 'platform' })  // merges, 
 const attrs = await engine.admin.getAttributes('bob')
 ```
 
-Reads - `listPolicies`, `getPolicy`, `listRoles`, `getRole`, `getAttributes` - invalidate nothing. Every mutation invalidates for you; you never need a manual `cache.*` call after an admin write.
+Reads - `listPolicies`, `getPolicy`, `listRoles`, `getRole`, `getAttributes` - invalidate nothing. Every mutation invalidates this engine's caches for you, and its invalidator's peers when it has one; you never need a manual `cache.*` call after an admin write. Another engine over the same store, with no invalidator shared, keeps its cached copy until `cacheTTL`.
 
 `updateAssignmentScope` moves an assignment in one write when the adapter supports it and falls back to revoke plus assign when it does not.
 
