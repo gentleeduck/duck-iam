@@ -1124,6 +1124,31 @@ describe('admin.import that fails partway leaves no wider allow', () => {
 
     // Where the driver's transaction does not hold, a moved policy deleted and then not saved stayed deleted, and a
     // deny with it. The engine cannot tell such a transaction from one that holds.
+    // A delete that lands and then fails, as one that times out after the write, left the policy gone and the new one
+    // never saved.
+    it('saves a moved policy back as it was stored when its delete lands and then fails, then passes the error on', async () => {
+      const { adapter, ids } = prod([denyDrafts, staff])
+      const engine = transactional(adapter)
+      const remove = adapter.deletePolicy.bind(adapter)
+      vi.spyOn(adapter, 'deletePolicy').mockImplementation(async (id: string) => {
+        await remove(id)
+        throw new Error('timed out')
+      })
+      const err = await engine
+        .withTransaction(adapter)
+        .admin.import(staging([staff, denyDrafts]), { keepOrder: true, mode: 'replace' })
+        .then(
+          () => undefined,
+          (e: unknown) => e,
+        )
+      const deniesWin = new IamEngine({ adapter, cacheTTL: 0 })
+      expect([
+        err instanceof Error && err.message,
+        await ids(),
+        await deniesWin.can('bob', 'read', { attributes: {}, type: 'draft' }),
+      ]).toEqual(['timed out', ['staff', 'deny-drafts'], false])
+    })
+
     it('saves a moved policy back as it was stored when its save fails after the delete, then passes the error on', async () => {
       const { adapter, ids } = prod([denyDrafts, staff])
       const engine = transactional(adapter)

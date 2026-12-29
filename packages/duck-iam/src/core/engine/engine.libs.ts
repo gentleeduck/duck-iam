@@ -2430,18 +2430,19 @@ export function createAdmin<
   }
   /**
    * Moves a stored policy to the end of the list, for an import that keeps the snapshot's order: deletes it, then saves
-   * `policy` in its place. When the save fails, `stored`, the row as it was read, is saved back before the error goes
-   * on; a rollback that holds drops that save with the rest.
+   * `policy` in its place. When either fails, `stored`, the row as it was read, is saved back before the error goes on;
+   * a rollback that holds drops that save with the rest, and over a delete that did not land it changes nothing.
    * SECURITY: where the driver's transaction does not hold, as on Prisma's D1 adapter or a sqlite-proxy with no
-   * connection per transaction, the policy stayed deleted, and a deny with it. The engine cannot tell the two apart.
+   * connection per transaction, the policy stayed deleted, and a deny with it. The engine cannot tell the two apart. A
+   * delete that lands and then fails, as one that times out after the write, did the same.
    */
   const movePolicy = async (
     policy: AccessControl.IPolicy<TAction, TResource, TRole>,
     stored: AccessControl.IPolicy<TAction, TResource, TRole> | undefined,
     opts: IamEngineTypes.IActorOptions | undefined,
   ): Promise<void> => {
-    await run(() => adapter.deletePolicy(policy.id), 'admin.deletePolicy')
     try {
+      await run(() => adapter.deletePolicy(policy.id), 'admin.deletePolicy')
       await run(() => adapter.savePolicy(policy, opts), 'admin.savePolicy')
     } catch (err) {
       if (stored !== undefined) {
