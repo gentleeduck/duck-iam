@@ -36,6 +36,9 @@ const sampleRole: AccessControl.IRole = {
  */
 const PREFIXED = { scope: 'org-10', subject: 'user-10' } as const
 
+/** One row past the first page of a driver that answers 1,000 rows at a time, as PostgREST does by default. */
+const PAST_ONE_PAGE = 1_001
+
 /** Parses a row as one arrives at runtime (HTTP body, config file), so tests can pass shapes the types forbid. */
 function fromJson(json: string) {
   return JSON.parse(json)
@@ -231,7 +234,21 @@ export function runAdapterCompliance(
       })
     })
 
-    describe('reads after a second write', () => {
+    describe('whole reads', () => {
+      // SECURITY: every stored row, past any page or row cap of the driver. An adapter that read one page passed a
+      // suite whose stores never held more than three rows, and a policy or role saved after the thousandth was
+      // dropped, a deny with it.
+      it(`lists every policy and every role, ${PAST_ONE_PAGE} of each`, async () => {
+        const a = await factory()
+        const ids = Array.from({ length: PAST_ONE_PAGE }, (_, i) => `row-${String(i).padStart(4, '0')}`)
+        for (const id of ids) {
+          await a.savePolicy({ ...samplePolicy, id })
+          await a.saveRole({ ...sampleRole, id })
+        }
+        expect((await a.listPolicies()).map((p) => p.id).sort()).toEqual(ids)
+        expect((await a.listRoles()).map((r) => r.id).sort()).toEqual(ids)
+      }, 60_000)
+
       // SECURITY: a second save replaces the whole row. An adapter that kept rules, permissions or inherits in child
       // tables written with `ON CONFLICT DO NOTHING` kept what the second save left out, so taking access away did
       // nothing; one whose rules table was keyed on the rule id alone moved a rule into another policy; and one whose
