@@ -419,7 +419,7 @@ There is nothing to flush on a schedule. `iamFlushSharedCaches()` clears two pro
 
 ## Snapshot policies and roles (environment promotion)
 
-`engine.admin.export()` and `import()` round-trip schema-versioned configuration snapshots. Use them for staging-to-production promotion, GitOps-style policy review, disaster recovery, or git-tracked policy bundles.
+`engine.admin.export()` and `import()` round-trip schema-versioned configuration snapshots. Use them for staging-to-production promotion, GitOps-style policy review, disaster recovery, or git-tracked policy bundles. An import writes the snapshot's copy of every row it holds, so importing an older snapshot undoes every change made since to those rows: a permission revoked since comes back, and so does a policy as it was before a ban was added to it.
 
 ```ts
 // Export from staging
@@ -433,8 +433,10 @@ const result = await prodEngine.admin.import(JSON.parse(readFileSync('iam-snapsh
 // -> { policiesAdded, policiesDeleted, rolesAdded, rolesDeleted }
 ```
 
-- `mode: 'merge'` (default) - upserts every snapshot entry and leaves existing rows alone.
-- `mode: 'replace'` - first deletes every existing policy and role *not* in the snapshot, then upserts. Use for a full sync from a source of truth.
+- `mode: 'merge'` (default) - overwrites every stored row whose id the snapshot holds with the snapshot's copy, adds the rows it does not hold yet, and leaves the other stored rows alone.
+- `mode: 'replace'` - does the same, and also deletes every stored policy and role the snapshot does not hold. The writes go in the [order the admin page gives](/duck-iam/advanced/engine/admin#import): what can only take access away first, what can only add it last. Use for a full sync from a source of truth.
+
+Deleting a role takes it from everyone who held it, for good. Saving the role again, or importing a snapshot that holds it, gives it to nobody, because a snapshot holds no assignments. So a `'replace'` import of a snapshot without a ban role lifts that ban for good, and so does `admin.deleteRole()`.
 
 The snapshot carries `schemaVersion: 1` and `exportedAt`. `import()` validates the version before any write and throws `IAM_ENGINE_SNAPSHOT_VERSION_UNSUPPORTED` on a mismatch - it never partially applies an unknown shape.
 
