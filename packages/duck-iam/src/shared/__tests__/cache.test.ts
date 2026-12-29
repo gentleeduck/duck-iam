@@ -247,6 +247,33 @@ describe('IamLRUCache', () => {
       vi.advanceTimersByTime(40)
       expect([cache.get('a'), [...cache.entries()]]).toEqual([undefined, []])
     })
+
+    // A boundary that names no moment cannot say the value still holds, so the value is not kept for the TTL either.
+    // Only `Infinity` says it never ends.
+    it.each([
+      ['NaN', Number.NaN],
+      ['-Infinity', Number.NEGATIVE_INFINITY],
+    ])('a `notAfter` of %s stores nothing, and drops what was there', (_label, notAfter) => {
+      const cache = new IamLRUCache<string>(10, 100)
+      cache.set('a', '1')
+      cache.set('a', '2', notAfter)
+      expect([cache.get('a'), cache.size]).toEqual([undefined, 0])
+    })
+
+    it('a `notAfter` of Infinity keeps the entry for its TTL', () => {
+      const cache = new IamLRUCache<string>(10, 100)
+      cache.set('a', '1', Number.POSITIVE_INFINITY)
+      vi.advanceTimersByTime(99)
+      expect(cache.get('a')).toBe('1')
+      vi.advanceTimersByTime(1)
+      expect(cache.get('a')).toBeUndefined()
+    })
+
+    it('a `lapsesBy` of NaN stores nothing', () => {
+      const cache = new IamLRUCache<string>(10, 100)
+      cache.setLoaded('a', '1', undefined, Number.NaN)
+      expect(cache.size).toBe(0)
+    })
   })
 
   describe('peek() and expiresAt()', () => {

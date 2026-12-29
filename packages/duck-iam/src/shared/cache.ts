@@ -164,7 +164,8 @@ export class IamLRUCache<V> {
    *
    * @param key - Cache key.
    * @param value - Value to store.
-   * @param notAfter - Epoch ms the value stops being true; caps the TTL, and a past instant stores nothing.
+   * @param notAfter - Epoch ms the value stops being true; caps the TTL, and a past instant stores nothing. `NaN` and
+   *   `-Infinity`, which name no moment, store nothing too; `Infinity` is no cap.
    */
   set(key: string, value: V, notAfter?: number): void {
     this.setLoaded(key, value, notAfter, undefined)
@@ -191,14 +192,18 @@ export class IamLRUCache<V> {
     const age = startedAt === undefined || !(startedAt < steady) ? 0 : steady - startedAt
     let expiresAt = now + this._ttl - age
     let lapsesAt = steady + this._ttl - age
-    if (notAfter !== undefined && Number.isFinite(notAfter) && notAfter < expiresAt) {
-      if (notAfter <= now) return
-      expiresAt = notAfter
-      lapsesAt = steady + (notAfter - now)
+    // SECURITY: `NaN` and `-Infinity` name no moment the value holds until, so it is not kept. Read as no cap, as up to
+    // 6.0.0, a boundary that failed to read kept the value for the full TTL.
+    if (notAfter !== undefined && notAfter !== Number.POSITIVE_INFINITY) {
+      if (!(notAfter > now)) return
+      if (notAfter < expiresAt) {
+        expiresAt = notAfter
+        lapsesAt = steady + (notAfter - now)
+      }
     }
-    if (lapsesBy !== undefined && lapsesBy < lapsesAt) {
-      if (lapsesBy <= steady) return
-      lapsesAt = lapsesBy
+    if (lapsesBy !== undefined && lapsesBy !== Number.POSITIVE_INFINITY) {
+      if (!(lapsesBy > steady)) return
+      if (lapsesBy < lapsesAt) lapsesAt = lapsesBy
     }
     if (this._oldest && this._map.size >= this._maxSize) this._remove(this._oldest)
     const entry: ICacheEntry<V> = { key, value, expiresAt, lapsesAt, older: undefined, newer: undefined }
