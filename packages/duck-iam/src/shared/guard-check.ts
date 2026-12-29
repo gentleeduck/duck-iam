@@ -73,6 +73,20 @@ export function iamRefuseFurtherFolding(): never {
 }
 
 /**
+ * How a guard checks an id its default read from the route: `'none'` once, as sent, `'lower'` in lower case as well.
+ * Call it right after the default read, before any extractor of the app's own runs.
+ * SECURITY: an id a file system may fold further than lower case does is refused here. Refused only when the check
+ * ran, after `getResourceAttributes`, a loader that failed on such an id, as one that cannot find it does, turned the
+ * refusal into a failure, which Nest's `onError` may answer `true` to.
+ * @throws `IAM_VALIDATION_FAILED` for such an id; see {@link iamCaseFoldOf}.
+ */
+export function iamRouteIdFold(id: string | undefined): 'none' | 'lower' {
+  if (id === undefined) return 'none'
+  const fold = iamCaseFoldOf(id)
+  return fold === 'refuse' ? iamRefuseFurtherFolding() : fold
+}
+
+/**
  * A guard's check of an id its default read from the route: as sent, and, where it holds an upper-case letter, in
  * lower case as well, with the attributes `attributesOf` loads for that id. Both must allow.
  * SECURITY: Express routes in any case, and a file system that folds case, as macOS's and Windows' do, serves
@@ -95,10 +109,11 @@ export async function iamCanRouteId<
   environment: IamRequest.IEnvironment | undefined,
   scope: TScope | undefined,
   attributesOf: ((id: string) => IamAttributesAnswer) | undefined,
+  /** What {@link iamRouteIdFold} answered for the id, when the guard asked it already. */
+  knownFold?: 'none' | 'lower',
 ): Promise<boolean> {
   const sent = resource.id
-  const fold = sent === undefined ? 'none' : iamCaseFoldOf(sent)
-  if (fold === 'refuse') iamRefuseFurtherFolding()
+  const fold = knownFold ?? iamRouteIdFold(sent)
   const allowed = await engine.can(userId, action, resource, environment, scope)
   if (!allowed || sent === undefined || fold === 'none') return allowed
   const id = sent.toLowerCase()

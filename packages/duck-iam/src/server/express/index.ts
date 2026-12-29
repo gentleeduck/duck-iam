@@ -3,7 +3,7 @@ import { hasIamErrorCode, type IamError, throwIamError } from '../../core/errors
 import { toError } from '../../core/errors/normalize'
 import type { AccessControl, IamPrimitives, IamRequest } from '../../core/types'
 import { refuseScopeInEnvironment } from '../../shared/environment-scope'
-import { iamCanRouteId, iamCaseFoldOf, iamFoldsToOther, iamRefuseFurtherFolding } from '../../shared/guard-check'
+import { iamCanRouteId, iamCaseFoldOf, iamRefuseFurtherFolding, iamRouteIdFold } from '../../shared/guard-check'
 import { ignoreRejection, isThenable } from '../../shared/hook-answer'
 import { iamSpanHeld, iamTemplateParamsHeld, routeParamIdOf, wildcardIdOf } from '../../shared/resource-id'
 import {
@@ -917,9 +917,13 @@ export function iamGuard<
       // SECURITY: each extractor's answer is awaited when it is a promise, as in `iamAccessMiddleware`, and at once, so a
       // rejection reaches `onError` and none is left unhandled.
       // NOTE: one local per answer, awaited in place: each local is a slot of the frame this async callback keeps.
+      // SECURITY: the default id is read, and refused where it must be, before any extractor of the app's own runs.
+      // See `iamRouteIdFold`.
+      const routeId = getResourceId === undefined ? defaultGuardResourceId(req, guard) : undefined
+      const fold = getResourceId === undefined ? iamRouteIdFold(routeId) : 'none'
       let scope = staticScope ?? getScope?.(req)
       if (isThenable(scope)) scope = await scope
-      let resourceId = getResourceId === undefined ? defaultGuardResourceId(req, guard) : getResourceId(req)
+      let resourceId = getResourceId === undefined ? routeId : getResourceId(req)
       if (isThenable(resourceId)) resourceId = await resourceId
       const attributes = getResourceAttributes
         ? await getResourceAttributes(req, { action, resource: resourceType, resourceId, scope })
@@ -928,13 +932,11 @@ export function iamGuard<
       if (isThenable(environment)) environment = await environment
       refuseScopeInEnvironment(environment)
       const resource = { type: resourceType, id: resourceId, attributes }
-      if (getResourceId !== undefined || resourceId === undefined || !iamFoldsToOther(resourceId)) {
-        return engine.can(userId, action, resource, environment, scope)
-      }
+      if (fold === 'none') return engine.can(userId, action, resource, environment, scope)
       const attributesOf = getResourceAttributes
         ? (id: string) => getResourceAttributes(req, { action, resource: resourceType, resourceId: id, scope })
         : undefined
-      return iamCanRouteId(engine, userId, action, resource, environment, scope, attributesOf)
+      return iamCanRouteId(engine, userId, action, resource, environment, scope, attributesOf, fold)
     })
     if (result.phase !== 'ok') return respondToRefusal(result, req, res, onDenied, onError)
     // SECURITY: as in the middleware above.

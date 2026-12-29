@@ -3,7 +3,7 @@ import { hasIamErrorCode, throwIamError } from '../../core/errors'
 import { toError } from '../../core/errors/normalize'
 import type { AccessControl, IamPrimitives, IamRequest } from '../../core/types'
 import { refuseScopeInEnvironment } from '../../shared/environment-scope'
-import { iamCanRouteId, iamFoldsToOther } from '../../shared/guard-check'
+import { iamCanRouteId, iamRouteIdFold } from '../../shared/guard-check'
 import { isThenable } from '../../shared/hook-answer'
 import { resourceIdOf, routeParamIdOf, wildcardIdOf } from '../../shared/resource-id'
 import {
@@ -701,15 +701,20 @@ export function iamNestAccessGuard<
       // engine took its promise for the scope, id or environment, and a rejection went unhandled, which stops the
       // process. Each answer is awaited when it is a promise, and at once, so a rejection reaches `onError`.
       // NOTE: one local per answer, awaited in place: each local is a slot of the frame this async guard keeps.
-      let scope = (meta.scope === undefined ? undefined : iamAsScopeLiteral<TScope>(meta.scope)) ?? getScope?.(request)
-      if (isThenable(scope)) scope = await scope
-
-      let resourceId =
+      // SECURITY: the default id is read, and refused where it must be, before any extractor of the app's own runs,
+      // so one that fails on such an id cannot turn the refusal into a failure that `onError` decides.
+      const routeId =
         getResourceId !== undefined
-          ? getResourceId(request)
+          ? undefined
           : request.params?.id !== undefined
             ? paramIdOf(request)
             : wildcardOf(request)
+      const fold = getResourceId !== undefined ? 'none' : iamRouteIdFold(routeId)
+
+      let scope = (meta.scope === undefined ? undefined : iamAsScopeLiteral<TScope>(meta.scope)) ?? getScope?.(request)
+      if (isThenable(scope)) scope = await scope
+
+      let resourceId = getResourceId !== undefined ? getResourceId(request) : routeId
       if (isThenable(resourceId)) resourceId = await resourceId
       const attributes = getResourceAttributes
         ? await getResourceAttributes(request, { action, resource, resourceId, scope })
@@ -720,7 +725,7 @@ export function iamNestAccessGuard<
       const checked = { type: resource, id: resourceId, attributes }
       // SECURITY: an id the default read from the route is checked in lower case too. See `iamCanRouteId`.
       const allowed =
-        getResourceId !== undefined || resourceId === undefined || !iamFoldsToOther(resourceId)
+        fold === 'none'
           ? await engine.can(userId, action, checked, environment, scope)
           : await iamCanRouteId(
               engine,
@@ -732,6 +737,7 @@ export function iamNestAccessGuard<
               getResourceAttributes
                 ? (id: string) => getResourceAttributes(request, { action, resource, resourceId: id, scope })
                 : undefined,
+              fold,
             )
       // SECURITY: an extractor that answered through `req.res`, as a redirect does, must not have the handler answer
       // again. Refused here, Nest's filter sends nothing for a response that went out already.

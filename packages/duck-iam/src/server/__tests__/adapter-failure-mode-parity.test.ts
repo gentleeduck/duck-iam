@@ -557,3 +557,93 @@ describe("a request refusal from the app's own extractor denies whatever onError
     expect((await mw(new Request('https://x.test/post')))?.status).toBe(500)
   })
 })
+
+// SECURITY: an id a file system may fold further than lower case does, such as `ſecret.txt`, is refused. The refusal
+// ran after `getResourceAttributes`, so a loader that failed on such an id, as one that cannot find it does, turned it
+// into a failure, which Nest's `onError` may answer `true` to. It runs right after the default read now, before any
+// extractor of the app's own.
+describe('a default-read id a file system folds further is refused before any extractor runs', () => {
+  const ID = 'ſecret.txt'
+  const notFound = () => {
+    throw new Error('no such row')
+  }
+  const isRefusal = (err: unknown) =>
+    (err as { code?: string }).code === 'IAM_VALIDATION_FAILED' &&
+    (err as { meta?: { kind?: string } }).meta?.kind === 'request'
+
+  it('nest', async () => {
+    const handler = function route() {
+      return null
+    }
+    IamAuthorize({ action: 'read', resource: 'post' })({}, 'route', {
+      configurable: true,
+      value: handler,
+      writable: true,
+    })
+    const loader = vi.fn(notFound)
+    const scope = vi.fn(() => undefined)
+    const onError = vi.fn((_err: Error) => true)
+    const guard = iamNestAccessGuard(engine(), { getResourceAttributes: loader, getScope: scope, onError })
+    const ctx = {
+      getHandler: () => handler,
+      switchToHttp: () => ({
+        getRequest: () => ({ headers: {}, method: 'GET', params: { id: ID }, user: { id: 'u1' } }),
+      }),
+    }
+    expect(await guard(ctx as never)).toBe(false)
+    expect(loader).not.toHaveBeenCalled()
+    expect(scope).not.toHaveBeenCalled()
+    expect(isRefusal(onError.mock.calls[0]?.[0])).toBe(true)
+  })
+
+  it('express iamGuard', async () => {
+    const loader = vi.fn(notFound)
+    const onError = vi.fn((_err: Error, _req: unknown, res: { headersSent: boolean }) => {
+      res.headersSent = true
+    })
+    const guard = expressGuard(engine(), 'read', 'post', {
+      getResourceAttributes: loader,
+      getUserId: () => 'u1',
+      onError: onError as never,
+    })
+    const res = Object.assign(expressRes(), { headersSent: false })
+    const next = vi.fn()
+    const route = { path: '/posts/:id', stack: [{ handle: guard }] }
+    await guard({ headers: {}, params: { id: ID }, route } as never, res as never, next)
+    expect(next).not.toHaveBeenCalled()
+    expect(loader).not.toHaveBeenCalled()
+    expect(isRefusal(onError.mock.calls[0]?.[0])).toBe(true)
+  })
+
+  it('hono iamGuard', async () => {
+    const loader = vi.fn(notFound)
+    const onError = vi.fn((_err: Error, c: { json(data: unknown, status: number): Response }) => c.json({}, 500))
+    const guard = honoGuard(engine(), 'read', 'post', {
+      getResourceAttributes: loader,
+      getUserId: () => 'u1',
+      onError: onError as never,
+    })
+    const c = honoContext()
+    c.req.param = ((name: string) => (name === 'id' ? ID : undefined)) as never
+    const next = vi.fn(async () => {})
+    expect((await guard(c as never, next))?.status).toBe(500)
+    expect(next).not.toHaveBeenCalled()
+    expect(loader).not.toHaveBeenCalled()
+    expect(isRefusal(onError.mock.calls[0]?.[0])).toBe(true)
+  })
+
+  it('next withIamAccess', async () => {
+    const loader = vi.fn(notFound)
+    const onError = vi.fn((_err: Error) => Response.json({}, { status: 500 }))
+    const handler = vi.fn(async () => Response.json({ ok: true }))
+    const wrapped = withIamAccess(engine(), 'read', 'post', handler, {
+      getResourceAttributes: loader,
+      getUserId: () => 'u1',
+      onError,
+    })
+    expect((await wrapped(new Request('https://x.test/posts/x'), { params: { id: ID } })).status).toBe(500)
+    expect(handler).not.toHaveBeenCalled()
+    expect(loader).not.toHaveBeenCalled()
+    expect(isRefusal(onError.mock.calls[0]?.[0])).toBe(true)
+  })
+})
