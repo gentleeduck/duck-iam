@@ -385,7 +385,7 @@ iamAccessMiddleware(engine, {
 
 ### Malformed JSON bodies
 
-Hono and Next are the two adapters that parse the admin request body themselves, *inside* the audited handler, so `iamReadJsonBody` answers a `400 { error: 'Invalid request', issues: ['MALFORMED_JSON'] }` for a truncated upload or a form post carrying `Content-Type: application/json`. Before that, the `SyntaxError` escaped into the generic catch and became a 500, telling a client to retry a request that can never succeed. Express and Nest never reach this path, because their hosts parse the body first.
+Hono and Next are the two adapters that parse the admin request body themselves, *inside* the audited handler, so `iamReadJsonBody` answers a `400 { error: 'Invalid request', issues: ['MALFORMED_JSON'] }` for a truncated upload or a form post carrying `Content-Type: application/json`. Before that, the `SyntaxError` escaped into the generic catch and became a 500, telling a client to retry a request that can never succeed. Express and Nest never reach this path: there the app adds a body parser, such as `express.json()`, which parses the body before the router.
 
 The parser's own message is deliberately not repeated: it quotes the offending bytes, which is caller-controlled content on its way into an operator's log.
 
@@ -405,7 +405,7 @@ A blank subject id is refused here, not by the engine: `engine.can` guards `leng
 
 ## Admin router
 
-`iamBindAdminRouter` wires the six admin endpoints onto a router you construct, and returns the same router for chaining.
+`iamBindAdminRouter` wires the seven admin endpoints onto a router you construct, and returns the same router for chaining.
 
 ```ts
 export function iamBindAdminRouter<
@@ -442,26 +442,30 @@ iamBindAdminRouter(admin, engine, {
   onAdminMutation: (event) => auditLog.write(event),
 })
 
-app.use('/api/access-admin/*', rateLimiter({ windowMs: 60_000, limit: 30 }))
-app.route('/api/access-admin', admin)
+// Outside the /api/* access gate from the setup, which would check each admin request first.
+app.use('/access-admin/*', rateLimiter({ windowMs: 60_000, limit: 30 }))
+app.route('/access-admin', admin)
 ```
+
+Mount the router outside the prefix `iamAccessMiddleware` guards. Under `app.use('/api/*', iamAccessMiddleware(engine))` the gate runs first on every admin request, so the token client, which has no session, gets 401, and a session gets 403 unless its role allows every action on `access-admin`.
 
 Check the token before the app serves anything. Compared with `===`, an unset `ADMIN_TOKEN` matches every request that sends no header, and an empty one matches an empty header, so anyone could write policies. `timingSafeEqual` takes as long whatever part of the token a guess gets right.
 
 | Endpoint | Engine call | Audit `action` / `target` | `targetId` |
 | --- | --- | --- | --- |
-| `GET /policies` | `admin.listPolicies()` | none (reads never audit) | — |
-| `GET /roles` | `admin.listRoles()` | none | — |
+| `GET /policies` | `admin.listPolicies()`, answered with `Cache-Control: no-store` | none (reads never audit) | — |
+| `GET /roles` | `admin.listRoles()`, answered with `Cache-Control: no-store` | none | — |
 | `PUT /policies` | `admin.savePolicy(await c.req.json())` | `replace` / `policy` | the `id` in the body |
-| `PUT /roles` | `admin.saveRole(await c.req.json())` | `replace` / `role` | the `id` in the body |
+| `PUT /roles` | `admin.saveRole(await c.req.json())`; a role or permission with a key it does not read is refused with 400 and `UNKNOWN_FIELD` | `replace` / `role` | the `id` in the body |
 | `POST /subjects/:id/roles` | `admin.assignRole(id, roleId, scope)` | `create` / `role-assignment` | `c.req.param('id')` |
-| `DELETE /subjects/:id/roles/:roleId` | `admin.revokeRole(id, roleId)` | `delete` / `role-assignment` | `c.req.param('id')` |
+| `DELETE /subjects/:id/roles/:roleId` | `admin.revokeRole(id, roleId)`, in every scope | `delete` / `role-assignment` | `c.req.param('id')` |
+| `DELETE /subjects/:id/roles/:roleId/scopes/:scope` | `admin.revokeRole(id, roleId, scope)` | `delete` / `role-assignment` | `c.req.param('id')` |
 
 Mutations write `c.req.method` and `c.req.path` into the audit event, and `targetId` is the document's `id` for policy and role writes: the same on all four adapters.
 
 ### Body validation on role assignment
 
-`POST /subjects/:id/roles` checks its body with the edge validators all four adapters share, so one request gets one answer on every framework. A refusal is `400 { error: 'Invalid request', issues: [...] }`, with one of these in `issues`:
+`POST /subjects/:id/roles` checks its body with the edge validators all four adapters share, so one request gets one answer on every framework. The default CSRF check takes `application/json` alone, which every framework's body reader reads, so a `+json` type is refused on all four; up to 6.0.0 it was taken here and on Next and refused 400 on Express and Nest. A refusal is `400 { error: 'Invalid request', issues: [...] }`, with one of these in `issues`:
 
 | Body | Issue |
 | --- | --- |
@@ -471,6 +475,7 @@ Mutations write `c.req.method` and `c.req.path` into the audit event, and `targe
 | `scope` is `null`, empty, or not a string | `INVALID_FIELD`; leave the field out for an unscoped grant |
 | `roleId` or `scope` is only whitespace | `BLANK_FIELD` |
 | `roleId` or `scope` is longer than 1024 characters | `FIELD_TOO_LONG` |
+| a key other than `roleId` and `scope`, such as `expiresAt`, `startsAt` or `attributes` | `INVALID_FIELD`; grant a window or attributes through `engine.admin.assignRole`. Up to 6.0.0 such a key was dropped, and the grant never ended |
 
 The refusal happens inside the audited handler, so `onAdminMutation` fires with `success: false`.
 
@@ -489,7 +494,7 @@ A write the store refuses with an `IamError` whose code the error registry files
 | `allowStringActor` | `boolean` | `false` | Lets `authorize` answer a bare string, taken as the caller's subject id. Only `true` turns it on. Off, every string is refused, since `'denied'`, a role id and a claim sent as text look like a subject id. Text that reads as a claim, such as `'false'` or `'0'`, is refused even when it is on. |
 | `redactPath` | `(path: string) => string` | identity | Rewrites `event.path` before the hook. |
 | `onAuditHookError` | `(err, event) => void` | `console.error` | Sink for a throwing hook. |
-| `includeErrorMessage` | `boolean` | `false` | `event.error` becomes `err.message` instead of the class name. |
+| `includeErrorMessage` | `boolean` | `false` | `event.error` becomes `err.message` instead of the class name. Only a boolean: any other value throws `IAM_SERVER_OPTION_INVALID` when the router is built. |
 
 `csrfCheck`, `redactPath`, `onAuditHookError` and `includeErrorMessage` are the shared `IamAdminAudit.IOptions`; their exact semantics, the event shape, and the CSRF predicate are documented once on the [generic helpers page](/duck-iam/integrations/server/generic).
 
@@ -498,11 +503,11 @@ A write the store refuses with an `IamError` whose code the error registry files
 </Callout>
 
 <Callout tone="warning" title="CSRF check is on by default">
-All six routes (the two GETs included) run `iamDefaultCsrfCheck` **before** `authorize`, refusing a browser request from another origin, a sibling subdomain included, and a `POST`, `PUT` or `PATCH` whose body is not JSON. The answer is `c.json({ error: 'Forbidden (CSRF check failed)' }, 403)`, and no audit event fires. That response is fixed and not covered by `onUnauthorized` or `onError`. A predicate that throws is also a 403. Requests with neither `Sec-Fetch-Site` nor `Origin` (curl, Workers-to-Workers) pass and must be gated by bearer or mTLS auth inside `authorize`; their writes must still be sent as JSON. A one-time `console.info` names the change when you did not pass `csrfCheck` explicitly.
+All seven routes (the two GETs included) run `iamDefaultCsrfCheck` **before** `authorize`, refusing a browser request from another origin, a sibling subdomain included, and a `POST`, `PUT` or `PATCH` whose `Content-Type` is not `application/json`. The answer is `c.json({ error: 'Forbidden (CSRF check failed)' }, 403)`, and no audit event fires. That response is fixed and not covered by `onUnauthorized` or `onError`. A predicate that throws is also a 403. Requests with neither `Sec-Fetch-Site` nor `Origin` (curl, Workers-to-Workers) pass and must be gated by bearer or mTLS auth inside `authorize`; their writes must still say `Content-Type: application/json`, a `DELETE` included. Hono's `methodOverride` in query mode replays a no-cors `HEAD` from a page as a `DELETE`, which carries neither header; up to 6.0.0 it passed and revoked a role. Keep `methodOverride` out of the admin router's way all the same. A `csrfCheck` of your own must answer `true`; an admin UI on another subdomain needs one that allows its origin, read with `iamRequestHeader`, as the [generic helpers page](/duck-iam/integrations/server/generic#iamdefaultcsrfcheck) shows. A one-time `console.info` names the change when you did not pass `csrfCheck` explicitly.
 </Callout>
 
-<Callout tone="info" title="Scoped revoke is not on the router">
-`POST /subjects/:id/roles` accepts `scope` in the body; the revoke route does not. It calls `admin.revokeRole(subjectId, roleId)` with no third argument, and the adapter contract for an omitted scope is **remove every assignment for that role, across every scope**. One `DELETE` against a subject holding that role in five tenants removes all five. To drop a single scoped assignment, add your own route calling `engine.admin.revokeRole(subjectId, roleId, scope)`. See [scoped roles](/duck-iam/core/roles/scoped).
+<Callout tone="info" title="The plain revoke route is unscoped">
+`POST /subjects/:id/roles` accepts `scope` in the body; `DELETE /subjects/:id/roles/:roleId` does not. It calls `admin.revokeRole(subjectId, roleId)` with no third argument, and the adapter contract for an omitted scope is **remove every assignment for that role, across every scope**. One `DELETE` against a subject holding that role in five tenants removes all five. To drop a single scoped assignment, send `DELETE /subjects/:id/roles/:roleId/scopes/:scope`, which runs the CSRF check, `authorize` and the audit event as the other writes do. Up to 6.0.0 the router had no such route and this page said to add your own, which ran with none of the three; remove such a route. See [scoped roles](/duck-iam/core/roles/scoped).
 </Callout>
 
 ## Edge runtimes
@@ -526,7 +531,7 @@ An isolate is short-lived and may be recycled between requests, so the engine's 
 | --- | --- | --- |
 | `iamAccessMiddleware(engine, opts?)` | function | Blanket middleware with inferred action and resource |
 | `iamGuard(engine, action, resourceType, opts?)` | function | Per-route middleware with a fixed action and resource |
-| `iamBindAdminRouter(router, engine, opts)` | function | Wires the six admin endpoints onto a router and returns it |
+| `iamBindAdminRouter(router, engine, opts)` | function | Wires the seven admin endpoints onto a router and returns it |
 | `IamHono.IOptions<TScope, TAction, TResource>` | interface | Options for the middleware; the guard takes five of them |
 | `IamHono.IAdminAuthorize` | type | `(c) => IamAdminAuthzAnswer \| Promise<IamAdminAuthzAnswer>`: an actor, a boolean, or nothing |
 | `IamHono.IAdminOptions` | interface | `authorize` plus `onUnauthorized`, `onError`, `onAdminMutation`, `getMutationActor`, and `IamAdminAudit.IOptions` |
@@ -566,5 +571,5 @@ The namespace is type-only and costs nothing at runtime.
 - [Generic helpers](/duck-iam/integrations/server/generic) for `iamExtractEnvironment`, the CSRF predicate, and the audit pipeline
 - [Express](/duck-iam/integrations/server/express) for the Node-only equivalent of these gates
 - [Redis adapter](/duck-iam/integrations/adapters/redis) and [Redis invalidator](/duck-iam/integrations/invalidators/redis) for edge-friendly storage and cache fan-out
-- [Admin API](/duck-iam/advanced/engine/admin) for what the six endpoints call
+- [Admin API](/duck-iam/advanced/engine/admin) for what the seven endpoints call
 - [Engine methods](/duck-iam/advanced/engine/methods) for `can`, `check`, and `permissions`
