@@ -35,6 +35,8 @@ const engine = new IamEngine({ adapter })
 
 `iamHttpAdapter(config)` is the same constructor behind a factory function.
 
+Keep the adapter and its token on a server. The token can write to the store, so whoever holds it can grant themselves any role and read every subject's attributes. Never build this adapter into code that runs in a browser, and never put the token in a public variable such as `NEXT_PUBLIC_*` or `VITE_*`. A browser gets a permission map from your server instead; see [Client integrations](/duck-iam/integrations/client).
+
 ## Options
 
 `IamHttp.IConfig` is the single constructor argument.
@@ -47,7 +49,7 @@ const engine = new IamEngine({ adapter })
 | `headers` | `Record<string, string>` or `() => Record<string, string> \| Promise<…>` | `{}` | Static headers, or a function awaited before every request. This is how the adapter authenticates. |
 | `fetch` | `typeof globalThis.fetch` | `globalThis.fetch` | Custom fetch: a polyfill, or middleware for logging, tracing, or mTLS. It must not retry a write itself: when its first try is applied and its second is refused, the adapter sees `ECONNREFUSED` and sends the write once more, so a revoke made in between is undone. |
 | `timeoutMs` | `number >= 0`, at most `2_147_483_647` | `5_000` | Per-request abort, the body included. `0` disables it and leaves only the engine's `adapterTimeoutMs`. A longer value would make `setTimeout` run after 1 ms, so it throws. |
-| `storesGrantWindows` | `boolean` | `undefined` | `false` tells the engine that the server's store keeps no grant windows. It does not change what a move does: the adapter moves a grant itself, in one `PATCH`. Anything but a boolean throws `IAM_HTTP_OPTION_INVALID`. Since 6.0.1. |
+| `storesGrantWindows` | `boolean` | `undefined` | `false` tells the engine that the server's store keeps no grant windows. It does not change what a move does: the adapter moves a grant itself, in one `PATCH`. Anything but a boolean throws `IAM_HTTP_OPTION_INVALID`. Since 6.0.1. Whatever it says, the adapter has no `getSubjectGrantBoundary`, so the engine cannot end a cached subject when a grant ends: when your server's store keeps windows and answers only live grants, a grant that ends keeps granting for up to `cacheTTL`. |
 | `retries` | integer `>= 0` | `2` | Retries on a transient failure, so 3 attempts total. A write is sent again only when it cannot have reached the server: a refused connection, or a name that does not resolve. Once any status has come back, a 5xx included, or after a cut connection or a timeout, it is not. |
 | `backoffMs` | `number >= 0` | `100` | Base for exponential backoff: attempt N waits `backoffMs * 2^(N-1)` plus jitter. |
 | `circuitBreakerThreshold` | integer `>= 1` | `5` | Consecutive failures before the circuit opens. It cannot be disabled through configuration; set a high threshold instead. |
@@ -85,6 +87,8 @@ Fifteen endpoints, all relative to `baseUrl`. Every path segment interpolated fr
 | `PATCH` | `/subjects/{id}/attributes` | the partial attribute object | any 2xx | **Merge, do not replace.** Keys absent from the body survive. |
 
 The answer to a write is not used, but its body has to be empty or valid JSON. A `200` with the text `OK` makes the call reject although your server stored the change.
+
+Every read must see every write that finished before it: no eventually consistent read, no replica that lags, and no queue that applies a write after it answers. On this protocol that means a 2xx to a write must mean the next `GET` sees it. Do not answer `202` and apply the write later, and do not serve the `GET` routes from a replica that can be behind the one the writes go to. The adapter takes any 2xx as applied, and the engine clears its caches when the write resolves. A `GET` that still finds the old row then caches it again, on every node that reads it, and a revoked grant keeps granting until `cacheTTL` runs out.
 
 `engine.admin.updateAssignmentScope` and `moveRoleScopes` send one `PATCH` per grant, since 6.0.1. Up to 6.0.0 the engine moved a grant here as a `DELETE` and then a `POST`: between the two the subject held neither grant, so a ban was lifted, and a `POST` that failed after the `DELETE` had landed left it lifted. Your server must apply the move whole, as the table says. A server with no `PATCH` route answers 404 or 405, which throws `IAM_HTTP_RESPONSE_ERROR` with nothing written, so add the route before you upgrade if you move scopes. An answer with no boolean `moved`, such as an empty `204`, throws `IAM_ENGINE_SCOPE_MOVE_FAILED` with `reason: 'unread'`: the subject holds the old grant or the new one. The adapter refuses, before sending, a move to a grant it could not send the revoke for; see [Input and response guards](#input-and-response-guards). The adapter has no `withClient` either, so `engine.withTransaction` throws the coded `IAM_ENGINE_ADAPTER_NOT_TRANSACTIONAL` against this adapter.
 
@@ -313,7 +317,7 @@ Every one of these throws, as it does on the other adapters. Returning the part 
 - **`PUT` sends the whole object.** There is no partial update for policies or roles; the body is the full `IPolicy` or `IRole`, and your server upserts on its `id`.
 - **A `DELETE` of an unknown id must succeed.** The interface expects idempotent deletes, and the adapter turns a `404` on those paths into a thrown error.
 - **A write goes out once, unless it never reached your server.** Only a refused connection or a name that does not resolve sends it again. A write that rejects with a 5xx, a timeout or a cut connection may have been applied, so read the state back before you retry it yourself. One case breaks the rule. A custom `fetch` that retries on its own can have its first try applied and its second refused, and the adapter then sends the write once more, so such a `fetch` must not retry writes. A write that timed out is sent once too, but it can still land later, so a read right after the timeout can miss it.
-- **Your server owns two guarantees the adapter cannot enforce:** `DELETE /roles/{id}` also removes the role's grants and its id from every other role's `inherits`, and `POST /subjects/{id}/roles` refuses a role it does not hold. Both are contract; the adapter only surfaces the non-2xx as a throw.
+- **Your server owns the guarantees the adapter cannot enforce:** `DELETE /roles/{id}` also removes the role's grants and its id from every other role's `inherits`, and `POST /subjects/{id}/roles` refuses a role it does not hold. Both are contract; the adapter only surfaces the non-2xx as a throw. A 2xx to a write means the next `GET` sees it, and every answer carries `Cache-Control: no-store`; the adapter cannot check either.
 - **The numeric options throw at construction.** `retries: Number(process.env.X)` on an unset variable is `NaN`, and `NaN` used to mean no request was issued at all.
 
 ## See also
