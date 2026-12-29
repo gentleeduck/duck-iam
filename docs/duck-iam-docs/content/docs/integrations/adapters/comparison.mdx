@@ -140,7 +140,16 @@ Engine, builder, server middleware, and client code are unchanged. The construct
     The other five adapters refuse a window or attributes with `IAM_ASSIGN_OPTIONS_UNSUPPORTED`. Before you move to
     one, rewrite every policy that reads `subject.scopedRoles.N.attributes`, since no grant will carry them there. A
     time-boxed grant has no place there either: replayed without its window it never ends, and one that has not started
-    would start now. Leave such grants out, and grant them again when they start, or keep them on Drizzle.
+    starts at once. What to do with one depends on what it does:
+
+    - A grant of a role a deny targets or checks for, such as `banned` or `suspended`, must be replayed. Left out, the
+      ban is lifted. Replay it without its window, keep a list of these grants, and revoke each by hand when its window
+      ends. Only one that has not started yet may wait: grant it when it starts.
+    - A grant that only gives access may be left out, which takes the access away early, never late. Replayed
+      instead, it must be revoked by hand when it ends, and one that has not started may only be granted when it
+      starts.
+
+    Or keep such grants on Drizzle.
   </Step>
   <Step>
     **Verify with the same decisions**
