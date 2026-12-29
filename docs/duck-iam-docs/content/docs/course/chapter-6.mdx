@@ -308,7 +308,14 @@ app.get('/api/permissions', async (req, res) => {
   }
   const scope = typeof req.query.team === 'string' ? req.query.team : undefined
   const docs = typeof req.query.docs === 'string' ? req.query.docs.split(',').slice(0, 100) : []
+  // permissions() throws for a scope or an id longer than 1,024 characters, so answer those with a 400.
+  if ([scope ?? '', ...docs].some((text) => text.length > 1024)) {
+    res.status(400).json({ error: 'Bad request' })
+    return
+  }
   const checks = [...UI_CHECKS, ...docs.flatMap(rowChecks)].map((check) => ({ ...check, scope }))
+  // One user's map at a URL every user fetches: no shared cache may keep it.
+  res.set('Cache-Control', 'private, no-store').set('Vary', 'Cookie, Authorization')
   res.json(await engine.permissions(req.user.id, checks))
 })
 
@@ -317,7 +324,7 @@ await seeded
 app.listen(3000)
 ```
 
-The response is a flat object keyed by `[@scope:]action:resource[:resourceId]`. Bob gets this from `/api/permissions?team=acme.design&docs=doc-1,doc-2`:
+The response is the map itself, a flat object keyed by `[@scope:]action:resource[:resourceId]`, which chapter 7's clients read as it is. It belongs to one user, so it goes out as `private, no-store`, with `Vary` on what names the user, or a shared cache could hand one user's map to the next. Bob gets this from `/api/permissions?team=acme.design&docs=doc-1,doc-2`:
 
 ```json
 {
@@ -335,7 +342,7 @@ He may edit `doc-1`, which is his, and not `doc-2`, which is Alice's. That answe
 Three things to know about the batch:
 
 - The subject and the policy set are loaded **once**, then each check is evaluated against them. Scoped role merging is memoised per scope inside the call.
-- The array is capped at 1024 entries; a bigger batch throws rather than truncating.
+- The array is capped at 1024 entries; a bigger batch throws rather than truncating. So does a check whose action, resource, resource id or scope is longer than 1,024 characters, with `IAM_VALIDATION_FAILED`.
 - `permissions(subjectId, checks, environment, { telemetry: false })` skips the per-check `onMetrics` hook. Use it on hot UI gates where you already have latency data.
 
 If the subject or the policies fail to load, the whole map comes back all-`false` and `onError` fires - fail closed, never a partial map.
