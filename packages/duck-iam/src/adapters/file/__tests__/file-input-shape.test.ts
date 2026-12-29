@@ -156,3 +156,60 @@ describe('IamFileAdapter options', () => {
     )
   })
 })
+
+// Indented to every depth, a row at the depth limit made each of its lines up to 200 spaces long, so a wide row
+// nested near the limit grew the file many times over its own size.
+describe('IamFileAdapter indents the store file only to a small depth', () => {
+  const writesOf = () => {
+    const fs = makeFs()
+    const writes: string[] = []
+    const writeFile = fs.writeFile
+    fs.writeFile = async (p, d, o) => {
+      writes.push(d)
+      await writeFile.call(fs, p, d, o)
+    }
+    return {
+      adapter: new IamFileAdapter<string, string, string, string>({ fs, path: '/store.json', rootDir: '/' }),
+      writes,
+    }
+  }
+  /** A list of `width` lists, each `depth` levels deep, holding one short word. */
+  const wideAndDeep = (width: number, depth: number): unknown[] =>
+    Array.from({ length: width }, () => {
+      let value: unknown = 'x'
+      for (let i = 0; i < depth; i++) value = [value]
+      return value
+    })
+
+  it('keeps a row near the depth limit within a few times its own size', async () => {
+    const { adapter, writes } = writesOf()
+    const metadata = { deep: wideAndDeep(200, MAX_STORABLE_DEPTH - 4) }
+    await adapter.saveRole({ id: 'r', metadata, name: 'r', permissions: [] } as AccessControl.IRole)
+    const written = writes.at(-1) ?? ''
+    expect(written.length).toBeLessThan(3 * JSON.stringify(metadata).length)
+    expect(JSON.parse(written).roles.r.metadata).toEqual(metadata)
+  })
+
+  it('CONTROL: writes a store of ordinary depth as JSON.stringify indents it', async () => {
+    const { adapter, writes } = writesOf()
+    await adapter.saveRole({ id: 'viewer', name: 'Viewer', permissions: [{ action: 'read', resource: 'post' }] })
+    await adapter.savePolicy({
+      algorithm: 'deny-overrides',
+      id: 'p',
+      name: 'p',
+      rules: [
+        {
+          actions: ['read'],
+          conditions: { all: [{ field: 'subject.attributes.tier', operator: 'eq', value: 'gold' }] },
+          effect: 'allow',
+          id: 'r1',
+          priority: 1,
+          resources: ['post'],
+        },
+      ],
+    })
+    await adapter.setSubjectAttributes('alice', { tags: ['a', 'b'], tier: 'gold' })
+    const written = writes.at(-1) ?? ''
+    expect(written).toBe(JSON.stringify(JSON.parse(written), null, 2))
+  })
+})

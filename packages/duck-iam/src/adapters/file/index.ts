@@ -1029,7 +1029,7 @@ export class IamFileAdapter<
     }
     // SECURITY: again now the folder is there, so a folder swapped for a link meanwhile gets nothing written into it.
     await this._assertWithinRoot()
-    const data = JSON.stringify(this._serializableState(state), null, 2)
+    const data = storeJson(this._serializableState(state), 0, '') ?? '{}'
     const { chmod, stat } = this._fs
     const keepsOwnership = stat !== undefined && chmod !== undefined
     if (await this._changedSince(baseStamp)) return STORE_CHANGED
@@ -1433,6 +1433,34 @@ function parseFileAssignments<TRole extends string, TScope extends string>(
     out[rowId] = entries
   }
   return { assignments: out, corruptAssignments }
+}
+
+/** How deep the store file is indented; below it, each value is written on one line. */
+const INDENT_DEPTH = 12
+
+/**
+ * `value` as JSON, as `JSON.stringify(value, null, 2)` writes it down to {@link INDENT_DEPTH}, and below that each value
+ * on one line. `undefined` for a value JSON leaves out, as `JSON.stringify` answers.
+ * SECURITY: indented to every depth, each line of a row at the depth limit carried up to 200 spaces, so a wide row
+ * nested near it grew the file about a hundred times its own size; up to 6.0.0, with no depth limit on Bun, one row
+ * nested 30,000 deep made it 1.8 GB. A store of ordinary depth is written as before, byte for byte.
+ */
+function storeJson(value: unknown, depth: number, pad: string): string | undefined {
+  if (depth >= INDENT_DEPTH || typeof value !== 'object' || value === null) return JSON.stringify(value)
+  if (typeof Reflect.get(value, 'toJSON') === 'function') return JSON.stringify(value)
+  const inner = `${pad}  `
+  if (Array.isArray(value)) {
+    if (value.length === 0) return '[]'
+    const items = value.map((item: unknown) => storeJson(item, depth + 1, inner) ?? 'null')
+    return `[\n${inner}${items.join(`,\n${inner}`)}\n${pad}]`
+  }
+  const members: string[] = []
+  for (const key of Object.keys(value)) {
+    const text = storeJson(Reflect.get(value, key), depth + 1, inner)
+    if (text !== undefined) members.push(`${JSON.stringify(key)}: ${text}`)
+  }
+  if (members.length === 0) return '{}'
+  return `{\n${inner}${members.join(`,\n${inner}`)}\n${pad}}`
 }
 
 /** The top-level keys of a store file: the five {@link IamFileAdapter} writes. */
