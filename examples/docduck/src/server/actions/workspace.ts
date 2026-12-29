@@ -3,9 +3,10 @@
 import { and, eq } from 'drizzle-orm'
 import { revalidatePath } from 'next/cache'
 import { redirect } from 'next/navigation'
-import { adapter, engine, rankOf, roleCeilingPolicy } from '@/lib/access'
+import { adapter, engine } from '@/lib/access'
 import { db } from '@/lib/db'
 import { iamAssignments, workspaceMembers, workspaces } from '@/lib/db/schema'
+import { createMemberRoles } from '@/lib/member-roles'
 import { createWorkspaceSchema, inviteMemberSchema, memberRoleSchema } from '@/lib/validations'
 import { requireSession } from './auth'
 
@@ -53,39 +54,8 @@ async function getMemberOf(workspaceId: string, memberId: string) {
   return member ?? null
 }
 
-/**
- * Every role `userId` is assigned in `workspaceId`, read from the store: the assignments themselves, not the roles
- * they inherit. The membership row names one role, but the devtools Subjects panel can assign more.
- */
-async function grantsIn(userId: string, workspaceId: string): Promise<string[]> {
-  const scoped = await adapter.getSubjectScopedRoles(userId)
-  return scoped.filter((grant) => grant.scope === workspaceId).map((grant) => grant.role)
-}
-
-/**
- * Whether `actorId` may give `userId` the role `role` in `workspaceId`, or take their role away when `role` is
- * undefined, under the stored `role-ceiling` policy.
- *
- * SECURITY: decide on the roles and policies stored now. Another server on this database may have changed either
- * user's roles within the engine's 30-second cache, and `db:seed` may have loaded the ceiling since this process last
- * read the policies. `manage member` is granted to every admin, and only the stored ceiling narrows it, so a database
- * seeded before the ceiling existed refuses every change rather than decide without it.
- */
-async function mayChangeRole(actorId: string, workspaceId: string, userId: string, role?: string): Promise<boolean> {
-  engine.cache.invalidatePolicies()
-  engine.cache.invalidateSubject(actorId)
-  engine.cache.invalidateSubject(userId)
-  if (!(await engine.admin.getPolicy(roleCeilingPolicy.id))) {
-    throw new Error(
-      `No role can change: the database holds no '${roleCeilingPolicy.id}' policy. Run \`bun run db:seed\` to load it.`,
-    )
-  }
-  // The member's roles here, inherited ones included. A role rankOf() does not know ranks above owner, so nobody can
-  // change that member's role.
-  const held = await engine.getEffectiveRoles(userId, workspaceId)
-  const rank = Math.max(role === undefined ? -1 : rankOf(role), ...held.map(rankOf))
-  return engine.can(actorId, 'manage', { type: 'member', id: userId, attributes: { rank } }, undefined, workspaceId)
-}
+/** Who may change a member's role, and the grants a change makes. */
+const memberRoles = createMemberRoles(engine, adapter)
 
 export async function getWorkspaceMembers(workspaceId: string) {
   const session = await requireSession()
@@ -165,7 +135,9 @@ export async function inviteMember(workspaceId: string, email: string, role: str
   const existing = await getWorkspaceMembership(workspaceId, user.id)
   if (existing) throw new Error('User is already a member')
 
-  if (!(await mayChangeRole(session.user.id, workspaceId, user.id, parsed.data.role))) throw new Error('Forbidden')
+  if (!(await memberRoles.mayChangeRole(session.user.id, workspaceId, user.id, parsed.data.role))) {
+    throw new Error('Forbidden')
+  }
 
   await db.insert(workspaceMembers).values({
     id: `wm-${crypto.randomUUID().slice(0, 8)}`,
@@ -201,15 +173,7 @@ export async function updateMemberRole(workspaceId: string, memberId: string, ne
   // SECURITY: the ceiling refuses this too, since your own role is never ranked below itself. Said first, so the
   // answer is plain.
   if (member.userId === session.user.id) throw new Error('You cannot change your own role')
-  if (!(await mayChangeRole(session.user.id, workspaceId, member.userId, role))) throw new Error('Forbidden')
-
-  // Assign first, so a role the store refuses leaves the old one in place. Then revoke every other role the member
-  // holds here, not only the one the row names: one role per member is DocDuck's model.
-  const held = await grantsIn(member.userId, workspaceId)
-  if (!held.includes(role)) await engine.admin.assignRole(member.userId, role, workspaceId)
-  for (const other of held) {
-    if (other !== role) await engine.admin.revokeRole(member.userId, other, workspaceId)
-  }
+  if (!(await memberRoles.setRole(session.user.id, workspaceId, member.userId, role))) throw new Error('Forbidden')
 
   await db
     .update(workspaceMembers)
@@ -234,13 +198,9 @@ export async function removeMember(workspaceId: string, memberId: string) {
   const member = await getMemberOf(workspaceId, memberId)
   if (!member) throw new Error('Member not found')
   if (member.userId === session.user.id) throw new Error('You cannot remove yourself')
-  if (!(await mayChangeRole(session.user.id, workspaceId, member.userId))) throw new Error('Forbidden')
-
-  // SECURITY: take away every role the member holds here. The document actions and the Hocuspocus hook ask the
-  // engine, not the membership row, so a grant left behind keeps a removed member editing.
-  for (const role of await grantsIn(member.userId, workspaceId)) {
-    await engine.admin.revokeRole(member.userId, role, workspaceId)
-  }
+  // A role granted while this runs, that the caller may not change, makes removeRoles throw, so the row stays with the
+  // grant it explains.
+  if (!(await memberRoles.removeRoles(session.user.id, workspaceId, member.userId))) throw new Error('Forbidden')
   await db
     .delete(workspaceMembers)
     .where(and(eq(workspaceMembers.id, memberId), eq(workspaceMembers.workspaceId, workspaceId)))
