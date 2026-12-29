@@ -390,7 +390,7 @@ const health = await engine.healthCheck() // { ok, adapter, cacheHitRate, adapte
 engine.dispose()                          // release the invalidator subscription
 ```
 
-Call `preload()` at boot so the first real request does not pay the cold load. Wire `healthCheck()` to `/healthz`: it does one timed adapter round trip and builds the table if it has none, and reports `ok: false` when either fails, which is the signal an orchestrator needs to pull the instance. There is nothing to flush on a schedule: the regex and dot-path caches belong to the engine, so tenants that write their own policies get an engine each.
+Call `preload()` at boot so the first real request does not pay the cold load. Wire `healthCheck()` to `/healthz`: it does one timed adapter round trip and builds the table if it has none, and reports `ok: false` when either fails, which is the signal an orchestrator needs to pull the instance. There is nothing to flush on a schedule: the regex and dot-path caches belong to the engine, so tenants that write their own policies get an engine each. An engine of its own keeps a tenant's caches apart, not what it saves: a save replaces any row with that ID, a platform ban included. See [one engine per tenant](/duck-iam/guides/production#one-engine-per-tenant).
 
 ## What just happened
 
