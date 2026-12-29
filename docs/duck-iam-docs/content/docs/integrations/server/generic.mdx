@@ -73,6 +73,8 @@ import type {
   IamIAdminAuthzOptions,
   IamIAdminAuthzResult,
   IamResourceAttributesContext,
+  IamISubjectCanOptions,
+  IamSubjectCan,
 } from '@gentleduck/iam/server/generic'
 ```
 
@@ -155,7 +157,7 @@ Call your route after the check, never inside it. An error the route throws is n
 
 ## Bind a subject
 
-`createIamSubjectCan` returns a `can` function bound to one subject and one optional environment. Every call goes to `engine.can()`.
+`createIamSubjectCan` returns a `can` function bound to one subject and one optional environment. Every call goes to `engine.can()`. Past the id, name the rest with `can.with`.
 
 ```ts
 export function createIamSubjectCan<
@@ -167,13 +169,18 @@ export function createIamSubjectCan<
   engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
   subjectId: string,
   environment?: IamRequest.IEnvironment,
-): (
-  action: TAction,
-  resourceType: TResource,
-  resourceId?: string,
-  scope?: TScope,
-  attributes?: Readonly<IamPrimitives.Attributes>,
-) => Promise<boolean>
+): IamSubjectCan<TAction, TResource, TScope>
+
+export interface IamSubjectCan<TAction extends string, TResource extends string, TScope extends string> {
+  (action: TAction, resourceType: TResource, resourceId?: string): Promise<boolean>
+  with(action: TAction, resourceType: TResource, options?: IamISubjectCanOptions<TScope>): Promise<boolean>
+}
+
+export interface IamISubjectCanOptions<TScope extends string = string> {
+  resourceId?: string
+  scope?: TScope
+  attributes?: Readonly<IamPrimitives.Attributes>
+}
 ```
 
 ```ts
@@ -185,17 +192,21 @@ if (await can('delete', 'post', req.params.postId)) {
   await deletePost(req.params.postId)
 }
 
-if (await can('read', 'analytics', undefined, 'org-1')) {
+if (await can.with('read', 'analytics', { scope: 'org-1' })) {
   return renderAnalytics()
 }
 
-// The record's own values, for a rule that reads them.
-if (await can('update', 'post', post.id, undefined, { ownerId: post.ownerId })) {
-  await updatePost(post.id, body)
+// The record's own values, for a rule that reads them. The write sets only the fields the check covered.
+if (await can.with('update', 'post', { resourceId: post.id, attributes: { ownerId: post.ownerId } })) {
+  await updatePost(post.id, { title: body.title, content: body.content })
 }
 ```
 
-The third argument becomes `resource.id` and the fifth `resource.attributes`. Without the fifth, the resource is a type and an id. A condition on `resource.attributes.*` that needs a value is then false, so a deny written with it does not fire. A negated one (`neq`, `nin`, `not_contains`, `not_exists`) is true on a missing field and does fire. Pair `neq`, `nin` or `not_contains` with `exists` on the same field only in an allow, so the allow needs the value. Never in a deny: a deny written with a negated operator already fires on a missing field, and an `exists` beside it turns it off there, so a non-owner gets through. For a deny, pass the record as the fifth argument, or check again with the loaded row.
+The third argument, or `resourceId`, becomes `resource.id`, and `attributes` becomes `resource.attributes`. `can.with` refuses a key it does not read, such as `scopes`, with `IAM_SERVER_OPTION_INVALID`. The positional tail, `can('read', 'analytics', undefined, 'org-1')` and `can('update', 'post', post.id, undefined, attributes)`, still works but is deprecated: a scope written in the id's place is taken as the id, and the check runs unscoped, so a deny scoped to that tenant is lost. Both compile.
+
+The check covers the values you hand it and nothing else, so write only the fields it covered. Writing the whole body after a check on the stored `ownerId` lets the owner set fields no rule saw, such as a new `ownerId` or another org. Where the body may change a field a rule reads, check again with the values the write sets, as `{ ownerId: body.ownerId ?? post.ownerId }`, before you write.
+
+Without `attributes`, the resource is a type and an id. A condition on `resource.attributes.*` that needs a value is then false, so a deny written with it does not fire. A negated one (`neq`, `nin`, `not_contains`, `not_exists`) is true on a missing field and does fire. Pair `neq`, `nin` or `not_contains` with `exists` on the same field only in an allow, so the allow needs the value. Never in a deny: a deny written with a negated operator already fires on a missing field, and an `exists` beside it turns it off there, so a non-owner gets through. For a deny, pass the record as `attributes`, or check again with the loaded row.
 
 ## Generate a permission map
 
@@ -224,12 +235,19 @@ const permissions = await generateIamPermissionMap(engine, userId, [
   { action: 'manage', resource: 'team', scope: 'org-1' },
 ])
 
-return new Response(JSON.stringify({ permissions }), {
-  headers: { 'content-type': 'application/json' },
+return new Response(JSON.stringify(permissions), {
+  headers: {
+    'content-type': 'application/json',
+    // One user's map at a URL every user fetches: no shared cache may keep it.
+    'cache-control': 'private, no-store',
+    vary: 'Cookie, Authorization',
+  },
 })
 ```
 
-The result is keyed `[@scope:]action:resource[:resourceId]`; the exact rules, including the leading `@` on the scope segment, the escaping, and the partial-map type, are on the [PermissionMap reference](/duck-iam/integrations/client/permission-map). Hydrate it with the [client libraries](/duck-iam/integrations/client). `engine.permissions()` throws when `subjectId` is empty or longer than 1024 characters or when the batch exceeds 1024 checks; that propagates through this helper.
+Send the map itself as the body. The client libraries read the body as the map, so a body that wraps it, as `{ permissions }`, gives every check a deny with no error, and an admin sees a page with no rights. The map belongs to one user and sits at a URL every user fetches, so send `Cache-Control: private, no-store`, and `Vary` on what names the user, or a shared cache may hand one user's map to the next.
+
+The result is keyed `[@scope:]action:resource[:resourceId]`; the exact rules, including the leading `@` on the scope segment, the escaping, and the partial-map type, are on the [PermissionMap reference](/duck-iam/integrations/client/permission-map). Hydrate it with the [client libraries](/duck-iam/integrations/client). `engine.permissions()` throws when `subjectId` is empty or longer than 1024 characters or when the batch exceeds 1024 checks. It throws `IAM_VALIDATION_FAILED` when a check holds a value that is not text, such as a numeric SQL id, so pass `String(row.id)`, and when a check's action, resource, resource id or scope is longer than 1,024 characters. Up to 6.0.0 such a long check was taken, and one request could cost seconds of CPU. Each throw propagates through this helper and fails the whole map.
 
 ## Extract an environment
 
@@ -373,7 +391,7 @@ export function iamResourceIdOf(param: string | string[] | undefined): string | 
 What the guards do with their own `id` parameter, for a `getResourceId` of yours. The list that a catch-all route gives, `/files/*id` in Express 5 or `[...id]` in Next, is joined with `/`. A path with an empty, `.` or `..` segment, or with a `\`, throws `IAM_VALIDATION_FAILED`, which the guards answer through `onError`: a deny on `secret` does not cover `x/../secret`, while `path.join` opens the same file for both. The guards pass what your own `getResourceId` returns on as it is, so without this a parameter of another name skips that check.
 
 ```ts
-iamGuard(engine, 'read', 'file', { getResourceId: (req) => iamResourceIdOf(req.params.path) })
+iamGuard(engine, 'read', 'file', { getResourceId: (req) => iamResourceIdOf(req.params?.path) })
 ```
 
 ## Admin edge validators
@@ -635,7 +653,7 @@ An `IamError`, such as the one a refused document raises, is recorded as `'IamEr
 | `IAM_MAX_ADMIN_FIELD_LENGTH` | `1024` | The engine's own cap, applied at the edge so nothing the engine accepts is refused earlier |
 | `iamIsNameableActor(value, options?)` | type guard | Whether an `authorize` answer says who acts, without `getMutationActor`: a plain object with an own `id`, `sub` or `userId` that names someone, or with `allowStringActor: true` a string that does. See [`iamRunAdminAuthz`](#iamrunadminauthz). |
 | `iamRunAccessCheck(req, getUserId, check)` | function | The gate of the Express, Hono and Next.js wrappers; discriminated result |
-| `createIamSubjectCan(engine, subjectId, environment?)` | function | Subject-bound `can(action, resource, resourceId?, scope?, attributes?)` |
+| `createIamSubjectCan(engine, subjectId, environment?)` | function | Subject-bound `can(action, resource, resourceId?)` and `can.with(action, resource, { resourceId?, scope?, attributes? })`; the positional tail past the id is deprecated |
 | `generateIamPermissionMap(engine, subjectId, checks, environment?)` | function | Wraps `engine.permissions()` |
 | `iamExtractEnvironment(req, opts?)` | function | `{ ip, userAgent, timestamp }`; `ip` only with `trustProxy`, normalised |
 | `iamNormalizeIp(text)` | function | An address in the one spelling `environment.ip` carries, or `undefined` for text that names none |

@@ -236,7 +236,7 @@ Use a wrapper when its defaults for subject, resource, and error responses fit. 
 
 ### My route parameter is not called `id`
 
-Pass `getResourceId`. Every guard takes it: `iamGuard` in Express and Hono, `withIamAccess` in Next.js, `iamNestAccessGuard` in Nest. Without it they read `params.id`, which on `/orgs/:id/posts/:postId` is the org's id, and the check runs on the wrong row. Read the parameter through `iamResourceIdOf` from `@gentleduck/iam/server/generic`, as in `getResourceId: (req) => iamResourceIdOf(req.params.postId)`, so it gets the checks below that the guards make on their own `id`. The blanket middleware takes a `getResource` (Express, Hono) or a `getResourceId` (Next.js) instead.
+Pass `getResourceId`. Every guard takes it: `iamGuard` in Express and Hono, `withIamAccess` in Next.js, `iamNestAccessGuard` in Nest. Without it they read `params.id`, which on `/orgs/:id/posts/:postId` is the org's id, and the check runs on the wrong row. Read the parameter through `iamResourceIdOf` from `@gentleduck/iam/server/generic`, as in `getResourceId: (req) => iamResourceIdOf(req.params?.postId)`, so it gets the checks below that the guards make on their own `id`. The blanket middleware takes a `getResource` (Express, Hono) or a `getResourceId` (Next.js) instead.
 
 ### My route matches a whole path
 
