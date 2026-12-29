@@ -971,7 +971,8 @@ export class IamFileAdapter<
       return this._stampOfWritten(this._path)
     }
     // WARN: temp file then rename, so a crash mid-write leaves the old store, not a truncated one with no denies.
-    const tmpPath = `${this._path}.${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}.tmp`
+    const target = await this._renameTarget()
+    const tmpPath = `${target}.${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}.tmp`
     if (keepsOwnership) {
       // SECURITY: the rename gives the store the temp file's mode, owner and group, and a file created without a mode
       // gets the umask's default, 0644 under umask 022. A new store is created 0600.
@@ -990,8 +991,40 @@ export class IamFileAdapter<
       await unlink.call(this._fs, tmpPath)
       return STORE_CHANGED
     }
-    await this._fs.rename(tmpPath, this._path)
+    await this._fs.rename(tmpPath, target)
     return stamp
+  }
+
+  /**
+   * The file the rename lands on: the store with every link resolved, when the driver has `realpath` and the store is
+   * there, else the store path. Under a `rootDir`, a target outside it is refused.
+   * SECURITY: up to 6.0.1 the rename landed on the path, so a store linked into each release (Capistrano
+   * `linked_files`, Deployer `shared_files`) became a regular file at the first write, and the next deploy linked the
+   * shared file back, with every grant revoked since. The target is checked here again, since a link swapped after the
+   * check before the write would lead elsewhere.
+   */
+  private async _renameTarget(): Promise<string> {
+    const realpath = this._fs.realpath
+    if (!realpath) return this._path
+    let target: string
+    try {
+      target = await realpath.call(this._fs, this._path)
+    } catch (err) {
+      const code = errorCode(err)
+      if (code && code !== 'ENOENT') throw err
+      return this._path
+    }
+    if (this._rootDir !== null) {
+      const canonicalRoot = await this._canonicalRootDir(this._rootDir)
+      if (leavesRoot(nodePath.relative(canonicalRoot, target))) {
+        throwIamError('IAM_FILE_PATH_INVALID', {
+          path: target,
+          reason: 'symlink-escapes-rootdir',
+          rootDir: canonicalRoot,
+        })
+      }
+    }
+    return target
   }
 
   /**

@@ -466,3 +466,53 @@ describe('concurrent flushes are serialised', () => {
     expect((await adapter.getPolicy('later'))?.id).toBe('later')
   })
 })
+
+// A deploy that links the store into each release (Capistrano linked_files, Deployer shared_files) had the link
+// replaced by a regular file at the first write, since the rename lands on the link. The next deploy linked the
+// shared file back, and every grant revoked since was back.
+describe('a store path that is a link to the store file', () => {
+  it.skipIf(process.platform === 'win32')('writes through the link, and keeps it a link', async () => {
+    const nodeFs = await import('node:fs/promises')
+    const dir = await nodeFs.realpath(await nodeFs.mkdtemp(join(tmpdir(), 'duck-iam-file-link-')))
+    try {
+      await nodeFs.mkdir(join(dir, 'shared'))
+      await nodeFs.mkdir(join(dir, 'release'))
+      const shared = join(dir, 'shared', 'iam.json')
+      await nodeFs.writeFile(
+        shared,
+        JSON.stringify({
+          assignments: { alice: [{ role: 'admin' }] },
+          roles: { admin: { id: 'admin', name: 'Admin', permissions: [] } },
+        }),
+      )
+      const link = join(dir, 'release', 'iam.json')
+      await nodeFs.symlink(join('..', 'shared', 'iam.json'), link)
+      const adapter = new IamFileAdapter({ fs: nodeFs, path: link, rootDir: dir })
+      await adapter.revokeRole('alice', 'admin')
+      expect((await nodeFs.lstat(link)).isSymbolicLink()).toBe(true)
+      expect(JSON.parse(await nodeFs.readFile(shared, 'utf8')).assignments.alice).toEqual([])
+      // Nothing is left beside the link or the file.
+      expect(await nodeFs.readdir(join(dir, 'release'))).toEqual(['iam.json'])
+      expect(await nodeFs.readdir(join(dir, 'shared'))).toEqual(['iam.json'])
+    } finally {
+      await nodeFs.rm(dir, { force: true, recursive: true })
+    }
+  })
+
+  it.skipIf(process.platform === 'win32')('CONTROL: refuses a link to a store outside rootDir', async () => {
+    const nodeFs = await import('node:fs/promises')
+    const dir = await nodeFs.realpath(await nodeFs.mkdtemp(join(tmpdir(), 'duck-iam-file-link-')))
+    try {
+      await nodeFs.mkdir(join(dir, 'root'))
+      const outside = join(dir, 'outside.json')
+      await nodeFs.writeFile(outside, JSON.stringify({ roles: {} }))
+      const link = join(dir, 'root', 'iam.json')
+      await nodeFs.symlink(outside, link)
+      const adapter = new IamFileAdapter({ fs: nodeFs, path: link, rootDir: join(dir, 'root') })
+      await expect(adapter.saveRole({ id: 'r', name: 'R', permissions: [] })).rejects.toThrow('IAM_FILE_PATH_INVALID')
+      expect(JSON.parse(await nodeFs.readFile(outside, 'utf8'))).toEqual({ roles: {} })
+    } finally {
+      await nodeFs.rm(dir, { force: true, recursive: true })
+    }
+  })
+})
