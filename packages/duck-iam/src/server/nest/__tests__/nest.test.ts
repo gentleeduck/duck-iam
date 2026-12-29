@@ -1,3 +1,5 @@
+import { IncomingMessage, ServerResponse } from 'node:http'
+import { PassThrough } from 'node:stream'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
 import { IamEngine } from '../../../core/engine'
@@ -1140,5 +1142,76 @@ describe('the Nest guard on Express, once the app answered the request', () => {
   it('control: an allowed check on a response not yet sent lets the handler run', async () => {
     const request = { method: 'GET', params: {}, path: '/post', res: { headersSent: false } }
     expect(await iamNestAccessGuard(makeEngine(), { getUserId: () => 'user-viewer' })(contextWith(request))).toBe(true)
+  })
+})
+
+// SECURITY note aside, a start-up failure: `@UseGuards(guard)` takes a function as a class, which Nest builds with
+// `new` when the app starts. The guard was an async arrow function, so the app did not start ("is not a
+// constructor"), though the docs register it there as it is.
+describe('the guard registered with @UseGuards as it is', () => {
+  /** Sends a request through the app's Express instance, as Node hands one over, with no port. */
+  function send(app: unknown, method: string, url: string, user?: string): Promise<number> {
+    const socket = new PassThrough()
+    socket.resume()
+    const req = new IncomingMessage(socket as never)
+    req.method = method
+    req.url = url
+    req.headers = user === undefined ? { host: 'localhost' } : { host: 'localhost', 'x-user': user }
+    req.push(null)
+    const res = new ServerResponse(req)
+    res.assignSocket(socket as never)
+    return new Promise((resolve, reject) => {
+      res.on('finish', () => resolve(res.statusCode))
+      res.on('error', reject)
+      ;(app as (req: IncomingMessage, res: ServerResponse) => void)(req, res)
+    })
+  }
+
+  it('lets the app start, and checks each route', async () => {
+    const { Controller, Delete, Get, Module, UseGuards } = await import('@nestjs/common')
+    const { NestFactory } = await import('@nestjs/core')
+    const adapter = new IamMemoryAdapter<string, string, string, string>({
+      assignments: { alice: ['reader'] },
+      roles: [{ id: 'reader', name: 'Reader', permissions: [{ action: 'read', resource: 'posts' }] }],
+    })
+    const engine = new IamEngine<string, string, string, string>({ adapter, cacheTTL: 0 })
+    const guard = iamNestAccessGuard(engine, {
+      getUserId: (req) => {
+        const user = req.headers?.['x-user']
+        return typeof user === 'string' ? user : null
+      },
+    })
+    class Posts {
+      show() {
+        return { read: true }
+      }
+      remove() {
+        return { removed: true }
+      }
+    }
+    for (const [key, route] of [
+      ['show', Get(':id')],
+      ['remove', Delete(':id')],
+    ] as const) {
+      const descriptor = Object.getOwnPropertyDescriptor(Posts.prototype, key) as PropertyDescriptor
+      IamAuthorize()(Posts.prototype, key, descriptor)
+      route(Posts.prototype, key, descriptor)
+      Object.defineProperty(Posts.prototype, key, descriptor)
+    }
+    UseGuards(guard)(Posts)
+    Controller('posts')(Posts)
+    class AppModule {}
+    Module({ controllers: [Posts] })(AppModule)
+    // Throws what stops the start, rather than ending the process.
+    const app = await NestFactory.create(AppModule, { abortOnError: false, logger: false })
+    try {
+      await app.init()
+      const express = app.getHttpAdapter().getInstance()
+      expect(await send(express, 'GET', '/posts/1', 'alice')).toBe(200)
+      expect(await send(express, 'DELETE', '/posts/1', 'alice')).toBe(403)
+      expect(await send(express, 'GET', '/posts/1')).toBe(401)
+    } finally {
+      await app.close()
+    }
   })
 })

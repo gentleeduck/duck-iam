@@ -122,7 +122,9 @@ export namespace IamNest {
 
   /**
    * The guard {@link iamNestAccessGuard} builds: a `canActivate` body, which is a Nest `CanActivate` itself as well, so
-   * it may be registered as it is, with `APP_GUARD`, `useGlobalGuards` or `@UseGuards`.
+   * it may be registered as it is, with `APP_GUARD`, `useGlobalGuards` or `@UseGuards`, with no cast. Nest builds a
+   * function given to `@UseGuards` as a class when the app starts, which this one allows; it is still the function
+   * Nest calls.
    */
   export type AccessGuard = ((context: NestExecutionContext) => Promise<boolean>) & {
     readonly canActivate: (context: NestExecutionContext) => Promise<boolean>
@@ -659,7 +661,7 @@ export function iamNestAccessGuard<
       : allowsOnError(err, request)
   }
 
-  const guard = async (context: NestExecutionContext): Promise<boolean> => {
+  const check = async (context: NestExecutionContext): Promise<boolean> => {
     const request = context.switchToHttp().getRequest()
     const handler = context.getHandler()
     const controller: unknown = typeof context.getClass === 'function' ? context.getClass() : undefined
@@ -758,10 +760,20 @@ export function iamNestAccessGuard<
       return failed(err, request)
     }
   }
+  /**
+   * The guard: a plain function, so Nest can build it as a class.
+   * NOTE: `@UseGuards(guard)` takes a function as a class, which Nest builds with `new` when the app starts. An async
+   * arrow function is no constructor, so the app did not start. Built so, it makes nothing: Nest then calls the
+   * function's own `canActivate`, not the instance's.
+   */
+  function guard(context: NestExecutionContext): Promise<boolean> {
+    if (new.target !== undefined) return undefined as never
+    return check(context)
+  }
   // SECURITY: Nest keeps a guard only when it has a `name` or a `canActivate`, and drops any other without a word. An
   // anonymous function registered as it is, through `APP_GUARD` or `useGlobalGuards`, was dropped, so every
   // `@IamAuthorize` route ran unchecked. With a `canActivate` that is itself, it is a guard in every one of those places,
-  // and still the body a guard class assigns to its own `canActivate`.
+  // `@UseGuards` included, and still the body a guard class assigns to its own `canActivate`.
   return Object.assign(guard, { canActivate: guard })
 }
 
