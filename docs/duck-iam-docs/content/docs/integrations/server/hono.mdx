@@ -136,7 +136,7 @@ app.use(
 ```
 
 <Callout tone="warning" title="A scope the request names is only a claim">
-A header such as `x-org-id` is the client's to choose, and so are the path, the query and the body, so the scope above is the org on the session. Wherever the scope comes from, the record must belong to it. This middleware names the record by its path and loads nothing, so on its own a role in one org reaches a post of another. Look the row up inside the scope in your handler, and answer 404 when it is not there. See [Where the scope comes from](/duck-iam/integrations/server#where-the-scope-comes-from).
+A header such as `x-org-id` is the client's to choose, and so are the path, the query and the body, so the scope above is the org on the session. Wherever the scope comes from, the record must belong to it. This middleware names the record by its path and loads nothing, so on its own a role in one org reaches a post of another. Look the row up inside the scope in your handler, compare the row's own org with the scope exactly, as text, and answer 404 when the row is not there or its org differs: a column that ignores case finds `acme`'s row for `ACME`, and a ban held in `acme` does not apply to `ACME`. See [Where the scope comes from](/duck-iam/integrations/server#where-the-scope-comes-from).
 </Callout>
 
 Resource types come from the URL verbatim, so `/posts/42` checks `posts`, not `post`, and `/posts/search` passes `id: 'search'`. Supply `getResource` on such routes.

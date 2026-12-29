@@ -163,16 +163,24 @@ app.use(
   '/api',
   iamAccessMiddleware(engine, {
     getUserId: (req) => req.user?.id ?? null,
-    // The org your auth layer put on the session, not one the request names.
-    getScope: (req) => (typeof req.user?.orgId === 'string' ? req.user.orgId : undefined),
+    // The org your auth layer put on the session, not one the request names. A numeric id is sent as text, and a
+    // session with no org fails the request through onError: no scope would run the check unscoped, past an org ban.
+    getScope: (req) => {
+      const orgId = req.user?.orgId
+      if (typeof orgId === 'number') return String(orgId)
+      if (typeof orgId !== 'string' || orgId === '') throw new Error('the session names no org')
+      return orgId
+    },
     onDenied: (req, res) => res.status(403).json({ error: 'Forbidden', path: req.path }),
     onError: (err, _req, res) => { log.error(err); res.status(500).json({ error: 'Internal server error' }) },
   }),
 )
 ```
 
+A `getScope` that answers `undefined` asks for no scope; it does not refuse. The check then runs unscoped: a scoped grant does not apply, and neither does a ban held in the org, so the unscoped roles decide. The sample turns a numeric org id into text, since the engine takes a scope as text, and throws for a session with no org.
+
 <Callout tone="warning" title="A scope the request names is only a claim">
-A header such as `x-org-id` is the client's to choose, and so are the path, the query and the body, so the scope above is the org on the session. Wherever the scope comes from, the record must belong to it. This middleware names the record by its path and loads nothing, so on its own a role in one org reaches a post of another. Look the row up inside the scope in your handler, and answer 404 when it is not there. See [Where the scope comes from](/duck-iam/integrations/server#where-the-scope-comes-from).
+A header such as `x-org-id` is the client's to choose, and so are the path, the query and the body, so the scope above is the org on the session. Wherever the scope comes from, the record must belong to it. This middleware names the record by its path and loads nothing, so on its own a role in one org reaches a post of another. Look the row up inside the scope in your handler, compare the row's own org with the scope exactly, as text, and answer 404 when the row is not there or its org differs: a column that ignores case finds `acme`'s row for `ACME`, and a ban held in `acme` does not apply to `ACME`. See [Where the scope comes from](/duck-iam/integrations/server#where-the-scope-comes-from).
 </Callout>
 
 ### Path-derived resources
@@ -423,9 +431,16 @@ Anything other than `true` or an actor is refused with 401, and the first such a
 ```ts
 import type { IamExpress } from '@gentleduck/iam/server/express'
 
+const ORG_SCOPES = { acme: 'org-acme', globex: 'org-globex' } as const
+
 const opts: IamExpress.IOptions<'org-acme' | 'org-globex'> = {
   getUserId: (req) => req.user?.id ?? null,
-  getScope: (req) => (req.params?.org === 'acme' ? 'org-acme' : undefined),
+  // Every org maps to its scope, and an org with none fails the request through onError rather than running unscoped.
+  getScope: (req) => {
+    const org = req.params?.org
+    if (org === undefined || !Object.hasOwn(ORG_SCOPES, org)) throw new Error('unknown org')
+    return ORG_SCOPES[org as keyof typeof ORG_SCOPES]
+  },
 }
 
 const adminAuth: IamExpress.IAdminAuthorize = (req) =>

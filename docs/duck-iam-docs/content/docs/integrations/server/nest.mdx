@@ -282,7 +282,7 @@ type AccessGuard = ((context: NestExecutionContext) => Promise<boolean>) & {
 | `getUserId` | `(req: NestRequest) => string \| null` | `req.user?.id ?? req.user?.sub ?? null` | Subject id. Typed synchronous, but an async one is awaited, and its rejection reaches `onError`. |
 | `getEnvironment` | `(req: NestRequest) => IamRequest.IEnvironment` | `iamExtractEnvironment(req)` | `{ ip, userAgent, timestamp }`. |
 | `getResourceId` | `(req: NestRequest) => string \| undefined` | `req.params?.id`, else the path a wildcard route matched | Which instance the check is about. On `/orgs/:id/posts/:postId` the default names the org, not the post. By default the list that a wildcard such as `files/*id` gives is joined with `/`. When the route names no `:id`, the default reads the path a wildcard route such as `@Get('files/*')` matched: on Fastify the text `params['*']`, and on Express the list `params.path`, since Nest renames that wildcard `{*path}` there, joined with `/`. `/files/` itself names no file. A wildcard of another name, such as `files/*rest`, is read too, and so is one mid-path, such as `files/*/raw`, which Nest renames `files/*path9/raw`. A route with two wildcards, and `:id` beside a wildcard that matched something, as `files/:id/*`, are refused, denied whatever `onError` answers. An id with an upper-case letter is checked as sent and in lower case, both must allow, and an id some file systems fold further than lower case is refused. A path with an empty, `.` or `..` segment, or with a `\`, is refused. Read your own through `iamResourceIdOf` from `@gentleduck/iam/server/generic` to keep that refusal. What you return yourself has to be text, see [My route matches a whole path](/duck-iam/integrations/server#my-route-matches-a-whole-path). |
-| `getScope` | `(req: NestRequest) => TScope \| undefined` | none | Used only when the decorator carries no `scope`. Without either, a scoped grant does not apply and a rule reading `scope` sees none. |
+| `getScope` | `(req: NestRequest) => TScope \| undefined` | none | Used only when the decorator carries no `scope`. Without either, a scoped grant does not apply and a rule reading `scope` sees none. `undefined` asks for no scope; it does not refuse, so a ban held in the org does not apply either. |
 | `getResourceAttributes` | `(req, { action, resource, resourceId, scope }) => Attributes \| Promise<Attributes>` | none: attributes stay `{}` | Since 5.2.0. Computes `resource.attributes` before the check. |
 | `onUnauthorized` | `(req: NestRequest) => Error` | an `Error` with `status`/`statusCode` `401`, message `Unauthorized` | Builds the error thrown when `getUserId` names no subject. An async one is awaited, and if it fails its own error is thrown. |
 | `onError` | `(err: Error, req: NestRequest) => boolean \| Promise<boolean>` | `() => false` | The decision when the check throws. Only `true` allows, which fails open; any other answer denies. |
@@ -290,8 +290,14 @@ type AccessGuard = ((context: NestExecutionContext) => Promise<boolean>) & {
 ```ts
 const canActivate = iamNestAccessGuard(engine, {
   getUserId: (req) => req.identity?.id ?? req.user?.id ?? null,
-  // The org your auth layer put on the session, not one the request names.
-  getScope: (req) => (typeof req.user?.orgId === 'string' ? req.user.orgId : undefined),
+  // The org your auth layer put on the session, not one the request names. A numeric id is sent as text, and a
+  // session with no org fails the request: no scope would run the check unscoped, past an org ban.
+  getScope: (req) => {
+    const orgId = req.user?.orgId
+    if (typeof orgId === 'number') return String(orgId)
+    if (typeof orgId !== 'string' || orgId === '') throw new Error('the session names no org')
+    return orgId
+  },
   // One guard reads every route, so read the parameter each route names: `postId` on the nested routes, `id` on
   // the rest. `iamResourceIdOf` (`@gentleduck/iam/server/generic`) keeps the checks the guard makes on its own `id`.
   getResourceId: (req) => iamResourceIdOf(req.params?.postId ?? req.params?.id),
@@ -305,7 +311,7 @@ const canActivate = iamNestAccessGuard(engine, {
 These options apply to every route the guard checks. Registered with `APP_GUARD`, a `getResourceId` that reads only `postId` checks every `/posts/:id` route with no id, so a deny on one post, or on the attributes `getResourceAttributes` loads for it, never fires. A `getResourceId` of your own also replaces the default's reading of a wildcard route. Where routes name their id in ways one function cannot follow, give those controllers a guard of their own with `@UseGuards`, and keep the global one on the default.
 
 <Callout tone="warning" title="A scope the request names is only a claim">
-A header such as `x-org-id` is the client's to choose, and so are the path, the query and the body, so the scope above is the org on the session. Wherever the scope comes from, the record must belong to it. The guard names the record by its id and loads nothing, so on its own a role in one org reaches a post of another. Look the row up inside the scope, in `getResourceAttributes` through its `ctx.scope` and in your handler, and answer 404 when it is not there. See [Where the scope comes from](/duck-iam/integrations/server#where-the-scope-comes-from).
+A header such as `x-org-id` is the client's to choose, and so are the path, the query and the body, so the scope above is the org on the session. Wherever the scope comes from, the record must belong to it. The guard names the record by its id and loads nothing, so on its own a role in one org reaches a post of another. Look the row up inside the scope, in `getResourceAttributes` through its `ctx.scope` and in your handler, compare the row's own org with the scope exactly, as text, and answer 404 when the row is not there or its org differs: a column that ignores case finds `acme`'s row for `ACME`, and a ban held in `acme` does not apply to `ACME`. See [Where the scope comes from](/duck-iam/integrations/server#where-the-scope-comes-from).
 </Callout>
 
 The exported `NestRequest` interface is the shape the guard touches: `user`, `params`, `method`, `path`, `route`, `headers`, `ip`, plus `session` and `identity` slots for auth middleware (duck-auth's guard fills `identity`), and a string index signature for everything else.
