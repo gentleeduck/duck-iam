@@ -81,10 +81,14 @@ export function emitMetrics<TAction extends string, TResource extends string, TS
   const hook = hooks.onMetrics
   if (!hook) return
   try {
+    // A check refused for its resource is reported too, so a resource that is no object, or a type that is no text,
+    // reads as `''`.
+    const resource: unknown = req.resource
+    const type = resource !== null && typeof resource === 'object' ? (resource as { type?: unknown }).type : undefined
     hook({
       subjectId: req.subject.id,
       action: req.action,
-      resource: req.resource.type,
+      resource: (typeof type === 'string' ? type : '') as TResource,
       allowed,
       durationMs: performance.now() - t0,
       mode,

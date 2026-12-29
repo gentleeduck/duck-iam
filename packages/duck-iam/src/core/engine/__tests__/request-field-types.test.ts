@@ -821,3 +821,36 @@ describe('a subject holding a stored grant that is not well-formed text', () => 
     expect(errors).toEqual([])
   })
 })
+
+// A check with no resource is refused with a coded error and reported to `onMetrics` too. `emitMetrics` read
+// `req.resource.type`, so it threw before `onMetrics` ran, and an error tracker wired there never heard of the check.
+describe('a check with no resource', () => {
+  it.each([
+    ['missing', undefined],
+    ['null', null],
+    ['text', 'post'],
+  ] as const)('is refused with a coded error and reported, %s', async (_name, resource) => {
+    const errors: unknown[] = []
+    const metrics: unknown[] = []
+    const adapter = new IamMemoryAdapter({
+      assignments: { u1: ['staff'] },
+      policies: [policyDenying({})],
+      roles: [{ id: 'staff', name: 'Staff', permissions: [] }],
+    })
+    const hooks: IamEngineTypes.IHooks = {
+      onError: (err) => void errors.push(err),
+      onMetrics: (m) => void metrics.push(m),
+    }
+    for (const mode of ['production', 'development'] as const) {
+      const engine = new IamEngine({ adapter, hooks, mode })
+      const request = { ...REQUEST, resource } as unknown as IamRequest.IAccessRequest
+      const answer = await engine.authorize(request)
+      expect(typeof answer === 'boolean' ? answer : answer.allowed).toBe(false)
+      expect(await engine.can('u1', 'read', resource as never)).toBe(false)
+    }
+    expect(errors.length).toBe(4)
+    expect(errors.map((err) => (err as IamError).code)).toEqual(Array(4).fill('IAM_VALIDATION_FAILED'))
+    expect(metrics.length).toBe(4)
+    for (const m of metrics) expect(m).toMatchObject({ allowed: false, resource: '' })
+  })
+})
