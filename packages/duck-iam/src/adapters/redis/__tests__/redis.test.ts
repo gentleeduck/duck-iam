@@ -684,11 +684,13 @@ describe('IamRedisAdapter', () => {
       await expect(adapter.getSubjectAttributes('user-1')).rejects.toMatchObject({ code: 'IAM_ATTRIBUTES_CORRUPT' })
     })
 
-    it('setSubjectAttributes recovers from corrupt existing blob', async () => {
-      // Overwriting is the only way to repair a corrupt blob, so the setter reports it and merges into `{}`.
+    it('setSubjectAttributes refuses to merge onto a corrupt blob, and leaves it as it was', async () => {
+      // Merged onto `{}`, the write would drop whatever the blob held; it is repaired by hand.
       await redis.set('attrs:user-1', 'not-json{')
-      await adapter.setSubjectAttributes('user-1', { team: 'A' })
-      expect(await adapter.getSubjectAttributes('user-1')).toEqual({ team: 'A' })
+      await expect(adapter.setSubjectAttributes('user-1', { team: 'A' })).rejects.toMatchObject({
+        code: 'IAM_ATTRIBUTES_CORRUPT',
+      })
+      expect(await redis.get('attrs:user-1')).toBe('not-json{')
     })
 
     it('throws on non-object attributes JSON', async () => {

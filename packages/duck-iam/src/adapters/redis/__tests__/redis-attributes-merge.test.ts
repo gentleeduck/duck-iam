@@ -3,8 +3,8 @@ import { hasIamErrorCode } from '../../../core/errors'
 import type { IamRedis } from '../index'
 import { IamRedisAdapter } from '../index'
 
-// `setSubjectAttributes` must overwrite a corrupt stored blob but refuse to merge after a failed `GET`, which would
-// replace the whole bag. Both halves are tested so fixing one cannot break the other.
+// `setSubjectAttributes` must refuse to merge after a failed `GET`, which would replace the whole bag, and onto a blob
+// it cannot read, which up to 6.0.0 it merged as `{}`, dropping a `suspended` beside the broken key.
 
 /** Only the two commands the attribute path uses, with a breakable `GET`. */
 class Client implements Partial<IamRedis.ILike> {
@@ -57,18 +57,34 @@ describe('redis setSubjectAttributes distinguishes corruption from a failed read
     expect(errors).toEqual([])
   })
 
-  it('a corrupt blob is still recoverable, so the operator is not locked out', async () => {
-    const { adapter, client, key, stored } = await seeded()
-    client.strings.set(key, '["not an object"]')
-    await adapter.setSubjectAttributes('u1', { tier: 'silver' })
-    expect(stored()).toEqual({ tier: 'silver' })
+  it.each([
+    ['a key given twice', '{"suspended":true,"tier":"a","tier":"b"}'],
+    ['text that is not JSON', '{"suspended":true,'],
+    ['JSON that is not an object', '["suspended"]'],
+    ['a value nested too deep, beside suspended', '{"suspended":true,"meta":{"deep":{"x":1}}}'],
+  ])('refuses a partial write onto %s, and leaves the row as it was', async (_what, blob) => {
+    const { adapter, client, key } = await seeded()
+    client.strings.set(key, blob)
+    const err = await adapter.setSubjectAttributes('u1', { tier: 'silver' }).then(
+      () => undefined,
+      (e: unknown) => e,
+    )
+    expect(hasIamErrorCode(err, 'IAM_ATTRIBUTES_CORRUPT')).toBe(true)
+    expect(client.strings.get(key)).toBe(blob)
   })
 
-  it('a corrupt blob still reports through onPolicyError', async () => {
+  it('a refused write onto a corrupt blob still reports through onPolicyError', async () => {
     const { adapter, client, errors, key } = await seeded()
     client.strings.set(key, 'not json at all')
-    await adapter.setSubjectAttributes('u1', { tier: 'silver' })
+    await expect(adapter.setSubjectAttributes('u1', { tier: 'silver' })).rejects.toThrow('IAM_ATTRIBUTES_CORRUPT')
     expect(errors.length).toBeGreaterThan(0)
+  })
+
+  it('repairs a bag when the write names every key that does not read, and keeps the rest', async () => {
+    const { adapter, client, key, stored } = await seeded()
+    client.strings.set(key, '{"suspended":true,"meta":{"deep":{"x":1}}}')
+    await adapter.setSubjectAttributes('u1', { meta: 'flat' })
+    expect(stored()).toEqual({ meta: 'flat', suspended: true })
   })
 
   it('the corruption signal is matched by code, not the wrapped class, so a duplicated package copy still matches', async () => {

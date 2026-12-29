@@ -5,7 +5,7 @@ import type { AccessControl, IamAdapter, IamPrimitives, IamRequest } from '../..
 import { parsePolicyRow, parseRoleRow, validatePolicy, validateRole } from '../../core/validate'
 import { iamAssertNoAssignOptions } from '../../shared/assign-options'
 import { iamAssertRoleExists } from '../../shared/assignment-target'
-import { iamAssertAttributesParam, iamNarrowAttributes } from '../../shared/attributes'
+import { iamAssertAttributesParam, iamNarrowAttributes, iamRepairableAttributes } from '../../shared/attributes'
 import { type IamRowReportKind, iamRowErrorReporter } from '../../shared/row-error-reporter'
 import {
   iamDuplicateJsonKey,
@@ -1284,19 +1284,28 @@ return 1`
     return attrs
   }
 
-  /** Shallow-merges `attrs` into the subject's stored attributes. */
+  /**
+   * Shallow-merges `attrs` into the subject's stored attributes. A corrupt blob is repaired only by a patch that names
+   * each key that does not read; any other patch onto it throws `IAM_ATTRIBUTES_CORRUPT`.
+   */
   async setSubjectAttributes(subjectId: string, attrs: IamPrimitives.Attributes): Promise<void> {
     iamAssertAttributesParam('redis', subjectId, attrs)
-    // SECURITY: only a corrupt blob (`IAM_ATTRIBUTES_CORRUPT`) merges as `{}`, so an operator can overwrite it.
-    // Any other read failure throws, since merging into a bag nobody read would replace it. Matched by code, not
-    // `instanceof`, so a duplicated package copy of IamError still matches.
+    // SECURITY: a read failure throws, since merging into a bag nobody read would replace it. Up to 6.0.0 a corrupt
+    // blob merged as `{}`, so a `suspended` beside a key that did not read was dropped and the subject let in. Now only
+    // a bag that parses, with no key given twice, can be repaired, by a write that names each key that does not read;
+    // the rest of the bag is kept. Any other write onto a corrupt blob is refused, and the row is repaired by hand.
+    // Matched by code, not `instanceof`, so a duplicated package copy of IamError still matches.
+    const raw = await this._latestValue(this._attrsKey(subjectId))
     let existing: IamPrimitives.Attributes
     try {
-      existing = this._parseAttributes(subjectId, await this._latestValue(this._attrsKey(subjectId)))
+      existing = this._parseAttributes(subjectId, raw)
     } catch (err) {
       if (!hasIamErrorCode(err, 'IAM_ATTRIBUTES_CORRUPT')) throw err
-      this._reportPolicyError(err, subjectId)
-      existing = {}
+      // `not-object` comes only after a parse that found no key twice, so `raw` parses here.
+      const kept =
+        err.meta.reason === 'not-object' && raw !== null ? iamRepairableAttributes(JSON.parse(raw), attrs) : null
+      if (kept === null) throw err
+      existing = kept
     }
     const merged = { ...existing, ...attrs }
     await this._client.set(this._attrsKey(subjectId), JSON.stringify(merged))

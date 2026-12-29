@@ -133,10 +133,13 @@ describe('IamFileAdapter malformed assignments/attributes', () => {
     expect(errors.some((e) => e.includes('user-bad'))).toBe(true)
   })
 
-  it('an admin write to a corrupt attributes row recovers it', async () => {
+  // Merged onto `{}`, the write would have dropped whatever the row held; it is repaired by hand.
+  it('refuses an admin write onto an attributes row that is no object', async () => {
     const { adapter } = await makeAdapter({ attributes: { 'user-bad': 'evil' } })
-    await adapter.setSubjectAttributes('user-bad', { tier: 'pro' })
-    expect(await adapter.getSubjectAttributes('user-bad')).toEqual({ tier: 'pro' })
+    expect(
+      await rejectsWithCode(adapter.setSubjectAttributes('user-bad', { tier: 'pro' }), 'IAM_ATTRIBUTES_CORRUPT'),
+    ).toBe(true)
+    expect(await rejectsWithCode(adapter.getSubjectAttributes('user-bad'), 'IAM_ATTRIBUTES_CORRUPT')).toBe(true)
   })
 
   it('accepts well-formed attributes rows', async () => {

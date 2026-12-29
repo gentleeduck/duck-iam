@@ -13,7 +13,12 @@ import {
   iamUnscopedRoleIds,
 } from '../../shared/assignment-entries'
 import { iamAssertRoleExists } from '../../shared/assignment-target'
-import { iamAssertAttributesParam, iamCopyAttributes, iamNarrowAttributes } from '../../shared/attributes'
+import {
+  iamAssertAttributesParam,
+  iamCopyAttributes,
+  iamNarrowAttributes,
+  iamRepairableAttributes,
+} from '../../shared/attributes'
 import { iamRowErrorReporter } from '../../shared/row-error-reporter'
 import {
   iamCloneRow,
@@ -167,7 +172,7 @@ export namespace IamFile {
     assignments: Record<string, Array<{ role: TRole; scope?: TScope }>>
     attributes: Record<string, IamPrimitives.Attributes>
     /**
-     * Ids whose attributes row was corrupt at load, mapped to the raw value; reads throw until a write replaces it.
+     * Ids whose attributes row was corrupt at load, mapped to the raw value; reads throw until a write repairs it.
      * NOTE: the raw value is written back on every flush so the next load still detects it, as redis/http do.
      */
     corruptAttributes?: Map<string, unknown>
@@ -1178,14 +1183,28 @@ export class IamFileAdapter<
     return stored === undefined ? {} : iamCopyAttributes(stored)
   }
 
-  /** Shallow-merges an attribute patch into the subject's bag and flushes; replaces a corrupt row. */
+  /**
+   * Shallow-merges an attribute patch into the subject's bag and flushes. A corrupt row is repaired only by a patch
+   * that names each key that does not read; any other patch onto it throws `IAM_ATTRIBUTES_CORRUPT`.
+   */
   async setSubjectAttributes(id: string, attrs: IamPrimitives.Attributes): Promise<void> {
     iamAssertAttributesParam('file', id, attrs)
     // NOTE: copy the patch too; `Object.assign` is shallow, so nested caller arrays would ride out on a later write.
     const patch = iamCopyAttributes(attrs)
     await this._mutate((s) => {
-      s.corruptAttributes?.delete(id)
-      s.attributes[id] = Object.assign(Object.create(null), s.attributes[id] ?? {}, patch)
+      let base: IamPrimitives.Attributes | undefined = s.attributes[id]
+      if (s.corruptAttributes?.has(id)) {
+        // SECURITY: up to 6.0.0 any write merged onto `{}` here, so a `suspended` beside a key that did not read was
+        // dropped and the subject let in. A write that names each such key repairs the row and keeps the rest; any
+        // other is refused, nothing is written, and the row is repaired by hand.
+        const kept = iamRepairableAttributes(s.corruptAttributes.get(id), patch)
+        if (kept === null) {
+          throwIamError('IAM_ATTRIBUTES_CORRUPT', { adapter: 'file', reason: 'not-object', subjectId: id })
+        }
+        s.corruptAttributes.delete(id)
+        base = kept
+      }
+      s.attributes[id] = Object.assign(Object.create(null), base ?? {}, patch)
       return true
     })
   }

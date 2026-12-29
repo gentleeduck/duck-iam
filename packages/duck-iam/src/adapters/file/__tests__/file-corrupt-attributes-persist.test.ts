@@ -91,16 +91,35 @@ describe('file adapter: a corrupt attributes row survives a flush', () => {
     expect(onDisk.assignments['someone-else']).toEqual([{ role: 'viewer' }, { role: 'editor' }])
   })
 
-  // An admin write is the sanctioned repair: it clears the marker, and the row
-  // must then read back normally in this process and the next.
-  it('an admin write repairs the row for good', async () => {
-    const { fs } = makeFs(CORRUPT)
+  // Up to 6.0.0 any write cleared the marker and merged onto `{}`, so a `suspended` beside the key that did not read
+  // was dropped, and the suspended subject was let in.
+  const NESTED = JSON.stringify({
+    attributes: { bad: { meta: { deep: { x: 1 } }, suspended: true } },
+    policies: {},
+    roles: {},
+  })
+
+  it.each([
+    ['a row that is no object', CORRUPT],
+    ['a row with a value nested too deep, beside suspended', NESTED],
+  ])('refuses a partial write onto %s, and writes nothing', async (_what, store) => {
+    const { fs, read } = makeFs(store)
+    const adapter = adapterOn(fs)
+    expect(await rejectsWithAttributesCorrupt(adapter.setSubjectAttributes('bad', { tier: 'silver' }))).toBe(true)
+    expect(read()).toBe(store)
+    expect(await rejectsWithAttributesCorrupt(adapter.getSubjectAttributes('bad'))).toBe(true)
+  })
+
+  // A write that names every key that does not read is the sanctioned repair: it keeps the keys that do, clears the
+  // marker, and the row then reads back normally in this process and the next.
+  it('a write naming each key that does not read repairs the row for good, and keeps the rest', async () => {
+    const { fs } = makeFs(NESTED)
     const first = adapterOn(fs)
 
-    await first.setSubjectAttributes('bad', { tier: 'silver' })
-    expect(await first.getSubjectAttributes('bad')).toEqual({ tier: 'silver' })
+    await first.setSubjectAttributes('bad', { meta: 'flat' })
+    expect(await first.getSubjectAttributes('bad')).toEqual({ meta: 'flat', suspended: true })
 
     const second = adapterOn(fs)
-    expect(await second.getSubjectAttributes('bad')).toEqual({ tier: 'silver' })
+    expect(await second.getSubjectAttributes('bad')).toEqual({ meta: 'flat', suspended: true })
   })
 })
