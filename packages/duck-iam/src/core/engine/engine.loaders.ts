@@ -207,6 +207,9 @@ async function loadAllCapped<T>(opts: {
       }
       // Rows the checks refuse are not cached. Cached, every check denied for a full `cacheTTL` after the store answered
       // right again, as the table build refused them each time.
+      // NOTE: these are the rows `assertReadableRows` refuses. A row only the evaluation refuses, for an algorithm,
+      // effect, operator, group key or pattern it does not know, is cached with the list, and each check that meets it
+      // denies until `cacheTTL` ends, or `engine.cache.invalidate()`, also once the store answers right.
       if (rowsReadable(opts.refuse, items)) return { value: items }
       refusedLists.set(items, false)
       return { keep: false, value: items }
