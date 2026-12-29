@@ -1686,6 +1686,30 @@ describe('a grant that ends while its subject loads, against a real SQLite engin
     expect(Date.now()).toBe(START + 20)
     expect(await engine.can('alice', 'read', post), 'the grant ended 10 ms ago').toBe(false)
   })
+
+  it('is not cached when it ends in the tick between the clock of the roles read and the boundary read', async () => {
+    const START = Date.UTC(2027, 0, 1)
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(START)
+    const { db } = makeEngine([])
+    const adapter = adapterFor('sqlite', db)
+    await adapter.saveRole(role('editor', 'Editor'))
+    await adapter.assignRole('alice', 'editor', undefined, { expiresAt: new Date(START + 1) })
+    // The engine asks for the attributes between the roles read and the boundary read, each of which reads the clock
+    // as it is called. The clock ticks there.
+    const attributes = adapter.getSubjectAttributes.bind(adapter)
+    let armed = true
+    adapter.getSubjectAttributes = (subjectId, opts) => {
+      if (armed) vi.setSystemTime(START + 1)
+      armed = false
+      return attributes(subjectId, opts)
+    }
+    const engine = new IamEngine({ adapter, cacheTTL: 60_000 })
+    const post = { attributes: {}, id: 'p1', type: 'post' }
+
+    expect(await engine.can('alice', 'read', post), 'the roles read counted the grant live').toBe(true)
+    expect(await engine.can('alice', 'read', post), 'the grant ended at the tick').toBe(false)
+  })
 })
 
 describe('re-assigning a held grant with another window or other attributes, against a real SQLite engine', () => {

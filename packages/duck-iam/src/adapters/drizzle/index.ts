@@ -180,6 +180,29 @@ function epochMs(value: Date | string | number | null | undefined): number | nul
   return value instanceof Date ? value.getTime() : new Date(value).getTime()
 }
 
+/**
+ * {@link epochMs} for a bound a decision rests on: an unreadable one throws `IAM_DRIZZLE_TIMESTAMP_UNREADABLE`.
+ * SECURITY: as `NaN` the row read as inactive, which lifts a ban as well as an allow, and for good. A hand-written
+ * forever does it: `'infinity'` or INT64 max in a SQLite `integer` column, a zone-less text a `datetime` column of your
+ * own cannot place, or a MySQL zero date. Refused, the read fails and the check is denied, on every dialect.
+ */
+function boundMs(value: Date | string | number | null | undefined): number | null {
+  const ms = epochMs(value)
+  if (ms !== null && Number.isNaN(ms)) {
+    const got = typeof value === 'string' ? JSON.stringify(value.slice(0, 64)) : typeof value
+    throwIamError('IAM_DRIZZLE_TIMESTAMP_UNREADABLE', { got })
+  }
+  return ms
+}
+
+/**
+ * How long after a bound passes the grant boundary still names it, in ms.
+ * SECURITY: the engine reads a subject's grants and its boundary in one go, each with its own clock, the grants first.
+ * A grant that ended in the tick between the two was live to the first read and past to the second, so the load was
+ * cached a full TTL. A bound this recent is named, and the engine does not cache a load past its boundary.
+ */
+const BOUNDARY_SLACK_MS = 1000
+
 /** A JSON column's value: parsed when the driver returned it as a string (SQLite, or `'string'` mode); passed through when it arrived native (`jsonb`/`json`). */
 function readJsonColumn(value: unknown): unknown {
   return typeof value === 'string' ? JSON.parse(value) : value
@@ -911,13 +934,14 @@ export class IamDrizzleAdapter<
   async getSubjectGrantBoundary(subjectId: string): Promise<number | null> {
     // SECURITY: the clock is read before the query, as the roles read beside it reads it. Read after, a grant that
     // ended while the rows came back was live to that read and past to this one, so the load was cached a full TTL.
+    // A bound up to `BOUNDARY_SLACK_MS` old is still named, for a grant that ended between that read's clock and this.
     const now = Date.now()
     if (!this._charsetOk) await this._assertCharset()
     const rows = await this._subjectAssignmentRows(subjectId)
     let next: number | null = null
     for (const row of rows) {
-      for (const bound of [epochMs(row.startsAt), epochMs(row.expiresAt)]) {
-        if (bound === null || !Number.isFinite(bound) || bound <= now) continue
+      for (const bound of [boundMs(row.startsAt), boundMs(row.expiresAt)]) {
+        if (bound === null || !Number.isFinite(bound) || bound <= now - BOUNDARY_SLACK_MS) continue
         if (next === null || bound < next) next = bound
       }
     }
@@ -926,15 +950,12 @@ export class IamDrizzleAdapter<
 
   /**
    * True when `now` is inside `[startsAt, expiresAt)`; a missing bound is open.
-   * SECURITY: an unreadable bound makes the row inactive, since `NaN` fails both comparisons and would read as live.
+   * SECURITY: an unreadable bound throws `IAM_DRIZZLE_TIMESTAMP_UNREADABLE`: see {@link boundMs}.
    */
   private _isActive(row: IamDrizzle.AssignmentRow, now: number): boolean {
-    const startsAt = epochMs(row.startsAt)
-    const expiresAt = epochMs(row.expiresAt)
-    // NOTE: `Number.isNaN`, not `!Number.isFinite`: Postgres spells an open-ended bound as `Infinity`,
-    // which must stay active.
-    if (startsAt !== null && Number.isNaN(startsAt)) return false
-    if (expiresAt !== null && Number.isNaN(expiresAt)) return false
+    // `Infinity` is Postgres's open-ended bound, which stays active.
+    const startsAt = boundMs(row.startsAt)
+    const expiresAt = boundMs(row.expiresAt)
     if (startsAt !== null && now < startsAt) return false
     if (expiresAt !== null && now >= expiresAt) return false
     return true

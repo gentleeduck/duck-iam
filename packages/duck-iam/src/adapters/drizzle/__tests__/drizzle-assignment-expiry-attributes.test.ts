@@ -426,22 +426,36 @@ describe('IamDrizzleAdapter assignment attributes', () => {
 })
 
 describe('an unreadable time bound fails closed', () => {
+  // A ban is a grant too: read as an inactive row, a bound nobody can read lifted the ban for good.
   it.each([
     ['garbage string', 'not-a-date'],
     ['empty-ish string', '   '],
     ['invalid Date object', new Date('nope')],
-  ])('an assignment with an unparseable expiresAt (%s) is inactive', async (_label, expiresAt) => {
+    ['a hand-written forever on SQLite', 'infinity'],
+    ['INT64 max, as a hand-written forever on SQLite', 9_223_372_036_854_775_807],
+  ])('refuses the read of an assignment with an unparseable expiresAt (%s)', async (_label, expiresAt) => {
     const mock = makeMock()
-    mock.assignments.push({ id: 'a1', subjectId: 'sub-1', roleId: 'editor', scope: null, expiresAt })
+    mock.assignments.push({ id: 'a1', subjectId: 'sub-1', roleId: 'suspended', scope: null, expiresAt })
+    mock.assignments.push({ id: 'a2', subjectId: 'sub-2', roleId: 'suspended', scope: 'org-1', expiresAt })
     const adapter = new IamDrizzleAdapter<A, R, Ro, S>(mock.config)
-    expect(await adapter.getSubjectRoles('sub-1')).toEqual([])
+    await expect(adapter.getSubjectRoles('sub-1')).rejects.toThrow('IAM_DRIZZLE_TIMESTAMP_UNREADABLE')
+    await expect(adapter.getSubjectScopedRoles('sub-2')).rejects.toThrow('IAM_DRIZZLE_TIMESTAMP_UNREADABLE')
+    await expect(adapter.getSubjectGrantBoundary('sub-2')).rejects.toThrow('IAM_DRIZZLE_TIMESTAMP_UNREADABLE')
   })
 
-  it('an assignment with an unparseable startsAt is inactive', async () => {
+  it('refuses the read of an assignment with an unparseable startsAt', async () => {
     const mock = makeMock()
     mock.assignments.push({ id: 'a1', subjectId: 'sub-1', roleId: 'editor', scope: null, startsAt: 'whenever' })
     const adapter = new IamDrizzleAdapter<A, R, Ro, S>(mock.config)
-    expect(await adapter.getSubjectRoles('sub-1')).toEqual([])
+    await expect(adapter.getSubjectRoles('sub-1')).rejects.toThrow('IAM_DRIZZLE_TIMESTAMP_UNREADABLE')
+  })
+
+  it('refuses a grant over a held one whose bound cannot be read, and writes nothing', async () => {
+    const mock = makeMock()
+    mock.assignments.push({ id: 'a1', subjectId: 'sub-1', roleId: 'editor', scope: null, expiresAt: 'whenever' })
+    const adapter = new IamDrizzleAdapter<A, R, Ro, S>(mock.config)
+    await expect(adapter.assignRole('sub-1', 'editor')).rejects.toThrow('IAM_DRIZZLE_TIMESTAMP_UNREADABLE')
+    expect(mock.assignments).toHaveLength(1)
   })
 
   it('a readable window still grants', async () => {
@@ -521,17 +535,24 @@ describe('IamDrizzleAdapter.getSubjectGrantBoundary', () => {
     expect(await adapter.getSubjectGrantBoundary('sub-1')).toBe(NOW + HOUR)
   })
 
-  it('ignores a bound at exactly now - the window it describes has already turned', async () => {
+  it('names a bound at exactly now, which a roles read a tick earlier counted live', async () => {
     const { adapter } = seed([{ expiresAt: new Date(NOW), roleId: 'editor' }])
-    expect(await adapter.getSubjectGrantBoundary('sub-1')).toBeNull()
+    expect(await adapter.getSubjectGrantBoundary('sub-1')).toBe(NOW)
   })
 
-  it('ignores an unreadable bound, which makes its row inactive on sight anyway', async () => {
+  it('names a grant that ended in the tick between the roles read and its own read', async () => {
+    const { adapter } = seed([{ expiresAt: new Date(NOW + 1), roleId: 'editor' }])
+    expect(await adapter.getSubjectRoles('sub-1')).toEqual(['editor'])
+    vi.setSystemTime(NOW + 2)
+    expect(await adapter.getSubjectGrantBoundary('sub-1')).toBe(NOW + 1)
+  })
+
+  it('refuses an unreadable bound, which no read takes as a row', async () => {
     const { adapter } = seed([
       { expiresAt: 'whenever', roleId: 'editor' },
       { expiresAt: new Date(NOW + HOUR), roleId: 'viewer' },
     ])
-    expect(await adapter.getSubjectGrantBoundary('sub-1')).toBe(NOW + HOUR)
+    await expect(adapter.getSubjectGrantBoundary('sub-1')).rejects.toThrow('IAM_DRIZZLE_TIMESTAMP_UNREADABLE')
   })
 
   it('ignores postgres `infinity`, which is a bound that never arrives', async () => {
@@ -706,11 +727,7 @@ describe('the Postgres schema reads a grant bound as the instant it holds', () =
     ['ISO in Asia/Shanghai', '2027-01-05 08:00:00+08', JAN_5],
     ['ISO in America/St_Johns', '2027-01-04 20:30:00-03:30', JAN_5],
     ['ISO with microseconds, of which the milliseconds are kept', '2027-01-05 00:00:00.123456+00', JAN_5 + 123],
-    ['German, which always prints the day first', '05.01.2027 00:00:00 UTC', JAN_5],
-    ['German in Europe/London in winter', '05.01.2027 00:00:00 GMT', JAN_5],
-    ['Postgres, DMY', 'Tue 05 Jan 00:00:00 2027 UTC', JAN_5],
-    ['Postgres, MDY', 'Tue Jan 05 00:00:00 2027 UTC', JAN_5],
-    ['Postgres in a zone whose abbreviation is its offset', 'Tue Jan 05 04:00:00 2027 +04', JAN_5],
+    ['ISO in a POSIX zone, which still prints the offset it keeps', '2027-01-05 08:00:00+08', JAN_5],
     ['a year from 1 to 99, which new Date reads as another year', '0049-06-01 00:00:00+00', utc(49, 6, 1)],
     ['year 1', '0001-12-31 00:00:00+00', utc(1, 12, 31)],
     [
@@ -720,6 +737,8 @@ describe('the Postgres schema reads a grant bound as the instant it holds', () =
     ],
     ['a year before Christ', '0044-03-15 00:00:00+00 BC', utc(-43, 3, 15)],
     ['a year past 9999', '10000-01-01 00:00:00+00', utc(10000, 1, 1)],
+    // Read as the hours past midnight there, it was past the range a Date holds, and its ban was lifted.
+    ['the last instant a Date holds, as an east-of-UTC session prints it', '275760-09-13 02:00:00+02', 8.64e15],
   ])('reads %s', (_label, text, at) => {
     expect(instant(text)).toBe(at)
   })
@@ -730,6 +749,14 @@ describe('the Postgres schema reads a grant bound as the instant it holds', () =
     ['SQL in Asia/Shanghai, whose CST is also US Central', '01/05/2027 08:00:00 CST'],
     ['Postgres in Asia/Taipei, for the same reason', 'Tue Jan 05 08:00:00 2027 CST'],
     ['German in Europe/Berlin, an abbreviation it cannot place', '05.01.2027 01:00:00 CET'],
+    // A POSIX zone such as `UTC-8` is 8 hours east, and German and Postgres print it as `UTC`: the word is the zone's
+    // name, not its offset. ISO prints the offset itself.
+    ['German in the POSIX zone UTC-8, which it prints as UTC', '05.01.2027 08:00:00 UTC'],
+    ['German in Europe/London in winter', '05.01.2027 00:00:00 GMT'],
+    ['Postgres, DMY', 'Tue 05 Jan 00:00:00 2027 UTC'],
+    ['Postgres, MDY', 'Tue Jan 05 00:00:00 2027 UTC'],
+    ['Postgres in a zone whose abbreviation is an offset', 'Tue Jan 05 04:00:00 2027 +04'],
+    ['a year past the range a Date holds', '275760-09-14 00:00:00+00'],
     ['SQL in America/New_York', '04/01/2027 19:00:00 EST'],
     ['text that is no time', 'whenever'],
     ['a day that does not exist', '2027-02-30 00:00:00+00'],
@@ -752,6 +779,15 @@ describe('the Postgres schema reads a grant bound as the instant it holds', () =
     expect(read(at)).toBe(at)
     expect(read(Number.POSITIVE_INFINITY)).toBe(Number.POSITIVE_INFINITY)
     expect(read(Number.NEGATIVE_INFINITY)).toBe(Number.NEGATIVE_INFINITY)
+  })
+
+  it('refuses an Invalid Date, which bun-sql hands over for a bound past the range a Date holds', () => {
+    try {
+      read(new Date(Number.NaN))
+      expect.unreachable()
+    } catch (err) {
+      expect((err as IamError).code).toBe('IAM_DRIZZLE_TIMESTAMP_UNREADABLE')
+    }
   })
 
   /** A pg-proxy drizzle whose every assignment read answers one grant of `editor` to alice, with `expires` as its end. */
@@ -780,9 +816,14 @@ describe('the Postgres schema reads a grant bound as the instant it holds', () =
       vi.restoreAllMocks()
     })
 
-    it('reads a grant that ended on the 5th of January as ended under DateStyle German', async () => {
+    it('refuses the load under DateStyle German, whose UTC may name a zone 8 hours away', async () => {
       const adapter = adapterReading('05.01.2027 00:00:00 UTC')
-      expect(await adapter.getSubjectRoles('alice')).toEqual([])
+      await expect(adapter.getSubjectRoles('alice')).rejects.toThrow('IAM_DRIZZLE_TIMESTAMP_UNREADABLE')
+    })
+
+    it('refuses the load of a ban that ends past the range a Date holds, rather than lift it', async () => {
+      const adapter = adapterReading('294276-12-31 23:59:59+00')
+      await expect(adapter.getSubjectRoles('alice')).rejects.toThrow('IAM_DRIZZLE_TIMESTAMP_UNREADABLE')
     })
 
     it('refuses the load under DateStyle SQL, DMY, so the check is denied', async () => {
