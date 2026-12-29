@@ -460,7 +460,8 @@ function inheritedPlaces(
 /**
  * Where a grant of `assigned` at `scope` holds each role it inherits: at the role's own declared scope, else at the
  * grant's, and also wherever a permission it passes on reaches through a role above it: its own, or one of a role below
- * it. Each place once, in the order of {@link closureOfOne}, the first ones first.
+ * it. Each place once, in the order of {@link closureOfOne}, the first ones first. A grant at `''`, or at no scope, is
+ * held nowhere, so it holds nothing.
  * SECURITY: `rolesToPolicy` gives a role every permission of the roles below it, each gated at the scope its own role
  * declares. So a permission reaches every scope a role above it is held at, where the roles it passes through were not
  * held, and a deny on one of them missed there: a middle role that declares a scope, a permission scoped `'*'`, or one
@@ -478,6 +479,9 @@ function placesOf(
   scope: string | undefined,
 ): InheritedPlace[] {
   const closure = closureOfOne(deps, allRoles, byId, assigned)
+  // SECURITY: a row the merge never holds, at `''` or at no scope, passed the scope each role it inherits declares on,
+  // and that role was held there, where it lifted a ban under `scopeCombine: 'override'`.
+  if (typeof scope !== 'string' || scope === '') return []
   // PERF: see namesAScope. What the walk below finds then, each role at the grant's scope, in the same order.
   if (!namesAScope(byId, closure)) {
     const atGrant: InheritedPlace[] = []

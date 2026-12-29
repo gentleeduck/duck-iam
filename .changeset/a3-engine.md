@@ -38,3 +38,9 @@ refused.** This is a security weakness that 6.0.0 has. A hook that set the roles
 dropped a ban the engine merged from a grant at the scope, while the grant it left in place still held it, so the
 banned user was allowed. Such a check is now denied with `IAM_VALIDATION_FAILED`, which names the role. Start from
 `req.subject.roles`, or return `subject.scopedRoles` without the grant to drop it.
+
+**A scoped grant at `''` or at no scope holds none of the roles it inherits.** This is a security weakness that 6.0.0
+has for a stored `''` row, and a weakness 6.0.0 does not have for a grant handed to `authorize()` with no scope or a
+`null` one. The engine holds such a row nowhere, yet each role it inherits that declares its own scope was held there,
+and under `scopeCombine: 'override'` that role took a ban held above it away. No app needs to change: such a row
+granted nothing on its own.

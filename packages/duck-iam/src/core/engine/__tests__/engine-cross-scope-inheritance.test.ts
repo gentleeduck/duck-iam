@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
-import type { AccessControl } from '../../types'
+import type { AccessControl, IamRequest } from '../../types'
 import { IamEngine } from '../engine'
 import type { IamEngineTypes } from '../engine.types'
 
@@ -1611,5 +1611,65 @@ describe('the roles are closed again after beforeEvaluate, against the rows the 
     const trace = await engine.explain('nobody', 'delete', post)
     expect(trace.decision.allowed).toBe(true)
     expect(trace.subject.roles).toEqual(['editor', 'admin'])
+  })
+})
+
+// SECURITY: a grant at `''`, at no scope, or at `null` is held nowhere: the merge never holds it. It passed the scope
+// each role it inherits declares on, though, and that role was held there. Under `scopeCombine: 'override'` such a role,
+// held below a ban, took the ban away.
+describe('a grant held nowhere holds nothing it inherits', () => {
+  const roles: AccessControl.IRole[] = [
+    {
+      id: 'tier2',
+      name: 'Tier 2',
+      permissions: [{ action: 'read', resource: 'ticket' }],
+      scope: 'org-2.eu',
+    },
+    { id: 'lead', inherits: ['tier2'], name: 'Lead', permissions: [] },
+    { id: 'banned', name: 'Banned', permissions: [] },
+    { id: 'staff', name: 'Staff', permissions: [{ action: 'read', resource: 'ticket' }] },
+  ]
+  const ban: AccessControl.IPolicy = {
+    algorithm: 'deny-overrides',
+    id: 'ban',
+    name: 'Ban',
+    rules: [{ actions: ['*'], conditions: { all: [] }, effect: 'deny', id: 'd', priority: 0, resources: ['*'] }],
+    targets: { roles: ['banned'] },
+  }
+  const ticket = { attributes: {}, type: 'ticket' }
+
+  // One stored at no scope is refused on load, so only `''` gets this far.
+  it('stored at an empty scope, through the store', async () => {
+    const adapter = new IamMemoryAdapter({ roles })
+    vi.spyOn(adapter, 'getSubjectScopedRoles').mockImplementation(async () => [{ role: 'lead', scope: '' }])
+    const engine = new IamEngine({ adapter, scopeCombine: 'override', scopeMode: 'hierarchical' })
+    expect(await engine.getEffectiveRoles('alice', 'org-2.eu')).toEqual([])
+    expect(await engine.can('alice', 'read', ticket, undefined, 'org-2.eu')).toBe(false)
+  })
+
+  it.each([
+    ['with no scope', { role: 'lead' }],
+    ['with a null scope', { role: 'lead', scope: null }],
+    ['with an empty scope', { role: 'lead', scope: '' }],
+  ] as const)('%s, handed to authorize()', async (_name, grant) => {
+    const adapter = new IamMemoryAdapter({ policies: [ban], roles })
+    for (const scopeCombine of ['union', 'override'] as const) {
+      const engine = new IamEngine({ adapter, scopeCombine, scopeMode: 'hierarchical' })
+      const subject = (more: object[]) => ({
+        attributes: {},
+        id: 'alice',
+        roles: ['staff'],
+        scopedRoles: [{ role: 'banned', scope: 'org-2' }, ...more] as IamRequest.IScopedRole[],
+      })
+      const request = (more: object[]) => ({
+        action: 'read',
+        resource: ticket,
+        scope: 'org-2.eu',
+        subject: subject(more),
+      })
+      // The ban at org-2 holds at org-2.eu, with the grant held nowhere as without it.
+      expect([scopeCombine, await engine.authorize(request([grant]))]).toEqual([scopeCombine, false])
+      expect([scopeCombine, await engine.authorize(request([]))]).toEqual([scopeCombine, false])
+    }
   })
 })
