@@ -8,6 +8,7 @@ import {
   indexEntriesOf,
   isAlgorithm,
   isRuleEffect,
+  policyPatternSteps,
   ranksByPriority,
   storedPolicyProblem,
   targetsProblem,
@@ -56,6 +57,10 @@ function isResidualPolicy(policy: AccessControl.IPolicy): boolean {
   // SECURITY: the flat model never reads `rule.priority`, so a CONST_ALLOW cell answers where the ranked
   // algorithms refuse a non-finite one.
   if (ranksByPriority(policy.algorithm) && policy.rules.some((rule) => !Number.isFinite(rule.priority))) return true
+  // SECURITY: the literal `matches` patterns of the policies one check reads share one budget, which the interpreter
+  // charges in the order of the policies; see `chargePatternSteps`. A cell answers with no order, and ran a stored
+  // policy the budget refuses. The residual policies keep their order, and the fast path hands such a one over.
+  if (policyPatternSteps(policy) > 0) return true
   if (policy.targets?.actions?.some(isWildcard) || policy.targets?.resources?.some(isWildcard)) return true
   for (const rule of policy.rules) {
     for (const a of rule.actions) if (isWildcard(a)) return true

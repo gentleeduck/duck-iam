@@ -15,16 +15,19 @@ import { iamEvaluatePolicyFast } from '../evaluate.public'
 /** Each alone under the step limit of one pattern, two together past it. */
 const NEAR_THE_LIMIT = ['foo.*bar.*baz', 'qux.*bar.*baz', 'foo.*qux.*baz']
 
-/** Allows everything on `post`, and denies a user agent that matches any of `patterns`. */
-function policyWith(id: string, patterns: readonly string[]): AccessControl.IPolicy {
+/**
+ * Allows `read` on `post`, and denies a user agent that matches any of `patterns`. Literal names only, so the table
+ * would hold it in a cell.
+ */
+function policyWith(id: string, patterns: readonly string[], action = 'read'): AccessControl.IPolicy {
   return {
     algorithm: 'deny-overrides',
     id,
     name: id,
     rules: [
-      { actions: ['*'], conditions: { all: [] }, effect: 'allow', id: 'allow', priority: 1, resources: ['post'] },
+      { actions: [action], conditions: { all: [] }, effect: 'allow', id: 'allow', priority: 1, resources: ['post'] },
       {
-        actions: ['*'],
+        actions: [action],
         conditions: {
           any: patterns.map((value) => ({ field: 'environment.userAgent', operator: 'matches' as const, value })),
         },
@@ -42,7 +45,7 @@ const OPEN_DOC: AccessControl.IPolicy = {
   algorithm: 'deny-overrides',
   id: 'docs',
   name: 'docs',
-  rules: [{ actions: ['*'], conditions: { all: [] }, effect: 'allow', id: 'r', priority: 1, resources: ['doc'] }],
+  rules: [{ actions: ['read'], conditions: { all: [] }, effect: 'allow', id: 'r', priority: 1, resources: ['doc'] }],
   targets: { resources: ['doc'] },
 }
 
@@ -152,5 +155,82 @@ describe('the patterns of the policies one check reads', () => {
     const adapter = new IamMemoryAdapter({ policies: [first, second] })
     const engine = new IamEngine({ adapter, cacheTTL: 0, hooks: { onPolicyError: () => {} }, mode: 'development' })
     expect((await engine.check('u1', 'read', { attributes: {}, type: 'post' })).allowed).toBe(false)
+  })
+
+  it.each(['and', 'allow-overrides'] as const)(
+    'share one budget in production, as in development, under %s',
+    async (policyCombine) => {
+      const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        const verdicts = []
+        for (const mode of ['production', 'development'] as const) {
+          const adapter = new IamMemoryAdapter({ policies: [first, second, OPEN_DOC] })
+          const engine = new IamEngine({
+            adapter,
+            cacheTTL: 0,
+            hooks: { onPolicyError: () => {} },
+            mode,
+            policyCombine,
+          })
+          verdicts.push(await engine.can('u1', 'read', { attributes: {}, type: 'post' }))
+          verdicts.push(await engine.can('u1', 'read', { attributes: {}, type: 'doc' }))
+        }
+        const post = policyCombine === 'and' ? false : true
+        expect(verdicts).toEqual([post, true, post, true])
+        expect(errors.mock.calls.some(([message]) => String(message).includes('disagree'))).toBe(false)
+      } finally {
+        errors.mockRestore()
+      }
+    },
+  )
+})
+
+describe('a stored policy past the budget, in production', () => {
+  const overBudget = policyWith('bots', NEAR_THE_LIMIT.slice(0, 2))
+
+  it('fails closed for that policy alone, in both modes and with no disagreement', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      for (const mode of ['production', 'development'] as const) {
+        const onPolicyError = vi.fn()
+        const adapter = new IamMemoryAdapter({ policies: [overBudget, OPEN_DOC] })
+        const engine = new IamEngine({ adapter, cacheTTL: 0, hooks: { onPolicyError }, mode })
+        expect(await engine.can('u1', 'read', { attributes: {}, type: 'post' })).toBe(false)
+        expect(await engine.can('u1', 'read', { attributes: {}, type: 'doc' })).toBe(true)
+        expect(onPolicyError.mock.calls.some(([err]) => hasIamErrorCode(err, 'IAM_POLICY_COMPILE_FAILED'))).toBe(true)
+      }
+      expect(errors.mock.calls.some(([message]) => String(message).includes('disagree'))).toBe(false)
+    } finally {
+      errors.mockRestore()
+    }
+  })
+})
+
+describe('explain() and a policy past the budget that casts no vote', () => {
+  // About `write` only, so a `read` reaches none of its rules.
+  const elsewhere = policyWith('bots-on-write', NEAR_THE_LIMIT.slice(0, 2), 'write')
+
+  it('runs none of its patterns, and leaves its rules out', () => {
+    const regex = new Map<string, RegExp>()
+    const explained = explainEvaluation([elsewhere, OPEN_DOC], requestOn('post'), 'deny', subjectInfo, 'and', false, {
+      regex,
+    })
+    expect(explained.policies[0]).toMatchObject({ applicable: false, rules: [] })
+    expect([...regex.keys()]).toEqual([])
+  })
+
+  it('CONTROL: traces the rules of one within the budget, as before', () => {
+    const regex = new Map<string, RegExp>()
+    const within = policyWith('bot-on-write', [NEAR_THE_LIMIT[0]!], 'write')
+    const explained = explainEvaluation([within], requestOn('post'), 'deny', subjectInfo, 'and', false, { regex })
+    expect(explained.policies[0]?.applicable).toBe(false)
+    expect(explained.policies[0]?.rules).toHaveLength(2)
+  })
+
+  it('runs none of the patterns of an applicable one either', () => {
+    const regex = new Map<string, RegExp>()
+    const overBudget = policyWith('bots', NEAR_THE_LIMIT.slice(0, 2))
+    explainEvaluation([overBudget], requestOn('post'), 'deny', subjectInfo, 'and', false, { regex })
+    expect([...regex.keys()]).toEqual([])
   })
 })

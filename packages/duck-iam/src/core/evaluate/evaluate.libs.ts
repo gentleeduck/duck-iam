@@ -743,7 +743,7 @@ export function isRuleEffect(value: unknown): value is AccessControl.Effect {
 const patternStepsCache = new WeakMap<object, { readonly length: number; readonly steps: number }>()
 
 /** The steps the literal `matches` patterns of `policy` take together on one value; see `rulesPatternSteps`. */
-function patternStepsOf(policy: AccessControl.IPolicy): number {
+export function policyPatternSteps(policy: AccessControl.IPolicy): number {
   const rules: unknown = policy.rules
   if (!Array.isArray(rules)) return 0
   const held = patternStepsCache.get(rules)
@@ -793,7 +793,7 @@ export function chargePatternSteps(policy: AccessControl.IPolicy): void {
 
 /** {@link chargePatternSteps}, answering why it refuses `policy` instead of throwing; it charges the check when not. */
 export function patternStepsRefusal(policy: AccessControl.IPolicy): string | undefined {
-  const steps = patternStepsOf(policy)
+  const steps = policyPatternSteps(policy)
   if (steps === 0 || isRbacPolicyToOrderLast(policy.id, policy.rules)) return undefined
   const spent = checkPatternSteps ?? 0
   if (spent + steps > MAX_REGEX_STEPS) {
@@ -810,7 +810,7 @@ export function patternStepsRefusal(policy: AccessControl.IPolicy): string | und
  * for it, or a check over many policies is under way, whose budget the interpreter charges.
  */
 export function patternsNeedInterpreter(policy: AccessControl.IPolicy): boolean {
-  const steps = patternStepsOf(policy)
+  const steps = policyPatternSteps(policy)
   return steps > 0 && (checkPatternSteps !== undefined || steps > MAX_REGEX_STEPS)
 }
 

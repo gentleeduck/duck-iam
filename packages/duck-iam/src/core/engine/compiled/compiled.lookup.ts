@@ -2,7 +2,13 @@
 import { evalConditionGroup } from '../../conditions/conditions'
 import { withIamErrorMeta } from '../../errors/errors'
 import { evaluatePolicyFast, type IVoteSource } from '../../evaluate/evaluate'
-import { combiners, policyHasDenyRule, safeErrorReport } from '../../evaluate/evaluate.libs'
+import {
+  closePatternBudget,
+  combiners,
+  openPatternBudget,
+  policyHasDenyRule,
+  safeErrorReport,
+} from '../../evaluate/evaluate.libs'
 import { IAM_RBAC_CONDITION_DEPTH, rolesToPolicy } from '../../rbac/rbac'
 import type { AccessControl, IamRequest } from '../../types'
 import { scopeCovers } from '../engine.libs'
@@ -208,7 +214,14 @@ export function lookup(
 
   let votes = idx === -1 ? 0 : flatVotes(table, idx, req, defaultEffect, caches, onPolicyError)
   votes |= rbacVote(table, idx, action, resource, req, caches, onPolicyError)
-  votes |= residualVotes(table.residualPolicies, req, defaultEffect, caches, onPolicyError)
+  // SECURITY: the patterns of the policies one check reads share one budget, as in `evaluate`. Every policy that holds
+  // one is residual, and is charged here in the order the interpreter charges it.
+  const outer = openPatternBudget()
+  try {
+    votes |= residualVotes(table.residualPolicies, req, defaultEffect, caches, onPolicyError)
+  } finally {
+    closePatternBudget(outer)
+  }
 
   const onDefault = votes === 0 || (votes & UNDECIDED) !== 0
   // Under allow-overrides an allow by a rule decides whatever the fallback says, so the verdict does not rest on it.

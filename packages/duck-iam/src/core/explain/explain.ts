@@ -12,7 +12,7 @@ import {
   openPatternBudget,
 } from '../evaluate/evaluate.libs'
 import type { AccessControl, IamRequest } from '../types'
-import { tracePolicy } from './explain.libs'
+import { closeTraceBudget, openTraceBudget, tracePolicy } from './explain.libs'
 import type { Explain } from './explain.types'
 /**
  * Produce a detailed evaluation trace for debugging authorization decisions.
@@ -49,12 +49,15 @@ export function explainEvaluation(
 
   // As the engine and `iamEvaluate` read it: a request with no clock gets the current time.
   const evaluated = ensureEnvNow(request)
-  // The patterns of the policies one check reads share one budget, as in `evaluate`.
+  // The patterns of the policies one check reads share one budget, as in `evaluate`, and so do those of the policies
+  // traced with no vote, on a budget of their own.
   const outer = openPatternBudget()
+  const outerTrace = openTraceBudget()
   let policyTraces: Explain.IPolicyTrace[]
   try {
     policyTraces = policies.map((p) => tracePolicy(p, evaluated, defaultEffect, caches))
   } finally {
+    closeTraceBudget(outerTrace)
     closePatternBudget(outer)
   }
 

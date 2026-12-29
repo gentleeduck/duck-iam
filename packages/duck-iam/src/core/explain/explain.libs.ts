@@ -1,5 +1,11 @@
 import { evalConditionGroup } from '../conditions/conditions'
-import { evalCondition, isCondition, operandOf, refuseConditionItem } from '../conditions/conditions.libs'
+import {
+  evalCondition,
+  isCondition,
+  MAX_REGEX_STEPS,
+  operandOf,
+  refuseConditionItem,
+} from '../conditions/conditions.libs'
 import { toErrorMessage, toErrorText } from '../errors/normalize'
 import {
   combiners,
@@ -8,6 +14,7 @@ import {
   patternStepsRefusal,
   policyApplies,
   policyHasDenyRule,
+  policyPatternSteps,
   ranksByPriority,
   ruleTargetsMatch,
   targetsProblem,
@@ -159,6 +166,37 @@ function policyRefusal(policy: AccessControl.IPolicy, matched: readonly AccessCo
   return badEffect === undefined ? undefined : `unknown effect on rule "${badEffect.id}"`
 }
 
+/**
+ * The steps the patterns of the policies an explanation traces with no vote have taken; `undefined` outside one, as
+ * for a policy traced alone. See {@link openTraceBudget}.
+ */
+let traceSteps: number | undefined
+
+/** Starts the trace budget of one explanation; returns the one it replaces, for {@link closeTraceBudget}. */
+export function openTraceBudget(): number | undefined {
+  const outer = traceSteps
+  traceSteps = 0
+  return outer
+}
+
+/** Ends the trace budget {@link openTraceBudget} started, putting back the one it replaced. */
+export function closeTraceBudget(outer: number | undefined): void {
+  traceSteps = outer
+}
+
+/**
+ * Whether the rules of a policy that casts no vote may be traced, which runs its literal `matches` patterns: while
+ * they and those traced before them stay under {@link MAX_REGEX_STEPS} together. Charges them when they do.
+ */
+function fitsTraceBudget(policy: AccessControl.IPolicy): boolean {
+  const steps = policyPatternSteps(policy)
+  if (steps === 0) return true
+  const spent = traceSteps ?? 0
+  if (spent + steps > MAX_REGEX_STEPS) return false
+  if (traceSteps !== undefined) traceSteps = spent + steps
+  return true
+}
+
 /** The 3 fields every {@link Explain.IPolicyTrace} carries regardless of outcome. */
 function policyTraceHeader(
   policy: AccessControl.IPolicy,
@@ -196,7 +234,20 @@ export function tracePolicy(
 
   // SECURITY: charged where `evaluatePolicy` charges it, after both NotApplicable tests and before any pattern runs, so
   // the two refuse the same policies. Refused, no rule is traced, since tracing runs the patterns.
-  if (policy.rules.some((rule) => ruleTargetsMatch(rule, req))) {
+  if (!policy.rules.some((rule) => ruleTargetsMatch(rule, req))) {
+    // No rule is about this request, so the policy casts no vote and the check's budget is not charged. Its rules are
+    // still traced, against a budget of the explanation's own, and left out past it.
+    if (!fitsTraceBudget(policy)) {
+      return {
+        ...policyTraceHeader(policy),
+        targetMatch: true,
+        applicable: false,
+        rules: [],
+        result: defaultEffect,
+        reason: `Policy "${policy.id}" has no rule for this action/resource. Not applicable.`,
+      }
+    }
+  } else {
     const refused = patternStepsRefusal(policy)
     if (refused !== undefined) {
       const hasDeny = policyHasDenyRule(policy)
