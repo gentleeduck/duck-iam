@@ -2,9 +2,13 @@ import { describe, expect, it } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
 import { MAX_REGEX_STEPS } from '../../conditions/conditions.libs'
 import { hasIamErrorCode } from '../../errors'
+import { evaluate } from '../../evaluate/evaluate'
+import { rolesToPolicy } from '../../rbac'
 import { IAM_RBAC_POLICY_ID } from '../../rbac/rbac.libs'
 import type { AccessControl } from '../../types'
 import { rulesPatternSteps } from '../../validate/validate.libs'
+import { compileTable } from '../compiled/compiled.compile'
+import { lookup } from '../compiled/compiled.lookup'
 import { IamEngine } from '../engine'
 
 // SECURITY: the literal `matches` patterns of the policies one check reads share one budget, and a policy that would go
@@ -29,8 +33,13 @@ const grant = (key: string, pattern: string, action = 'read', resource = 'doc'):
   resource,
 })
 
+/** One conditions object, which two permissions of two roles share. */
+const SHARED = matches('x', SLOW)
+
 const roles: AccessControl.IRole[] = [
   { id: 'a', name: 'A', permissions: [grant('x', SLOW)] },
+  { id: 'twin1', name: 'Twin 1', permissions: [{ action: 'read', conditions: SHARED, resource: 'doc' }] },
+  { id: 'twin2', name: 'Twin 2', permissions: [{ action: 'read', conditions: SHARED, resource: 'doc' }] },
   { id: 'b', name: 'B', permissions: [grant('y', SLOW)] },
   { id: 'plain', name: 'Plain', permissions: [{ action: 'read', resource: 'doc' }] },
   { id: 'heir', inherits: ['a'], name: 'Heir', permissions: [] },
@@ -64,24 +73,31 @@ const slowDeny: AccessControl.IPolicy = {
 
 type Mode = 'production' | 'development'
 
-/** An engine of each mode over `policies`, and the policies each reported, by id and code. */
-function engines(policies: AccessControl.IPolicy[] = []) {
+/**
+ * An engine of each mode over `policies`, with `u` assigned `held`, and the policies each reported, by id and code.
+ * A refused rule of the roles' policy is reported with its own error, named by its message.
+ */
+function engines(policies: AccessControl.IPolicy[] = [], held: string[] = []) {
   const reported: [string, string][] = []
   const onPolicyError = (error: Error, policyId: string) => {
     reported.push([policyId, hasIamErrorCode(error, 'IAM_POLICY_COMPILE_FAILED') ? 'budget' : error.message])
   }
-  const adapter = new IamMemoryAdapter({ policies, roles })
+  const adapter = new IamMemoryAdapter({ assignments: { u: held }, policies, roles })
   const make = (mode: Mode) =>
     new IamEngine<string, string, string, string, Mode>({ adapter, hooks: { onPolicyError }, mode })
   return { development: make('development'), production: make('production'), reported }
 }
 
-/** What `can()` and `authorize()` answer in each mode for a subject holding `held`, and what was reported. */
+/**
+ * What `authorize()` and `can()` answer in each mode, and `explain()` in development, for a subject holding `held`,
+ * and what `authorize()` reported.
+ */
 async function answers(held: string[], scope?: string, policies: AccessControl.IPolicy[] = []) {
-  const { development, production, reported } = engines(policies)
+  const { development, production, reported } = engines(policies, held)
   const subject = { attributes: {}, id: 'u', roles: held }
   const request = { action: 'read', resource: doc, scope, subject }
   const out: Record<string, boolean> = {}
+  const can: Record<string, boolean> = {}
   for (const [mode, engine] of [
     ['production', production],
     ['development', development],
@@ -89,7 +105,77 @@ async function answers(held: string[], scope?: string, policies: AccessControl.I
     const decision = await engine.authorize(request)
     out[mode] = typeof decision === 'boolean' ? decision : decision.allowed
   }
-  return { answers: out, reported }
+  const authorized = [...reported]
+  for (const [mode, engine] of [
+    ['production', production],
+    ['development', development],
+  ] as const) {
+    can[mode] = await engine.can('u', 'read', doc, undefined, scope)
+  }
+  const explained = await (development as IamEngine<string, string, string, string, 'development'>).explain(
+    'u',
+    'read',
+    doc,
+    undefined,
+    scope,
+  )
+  return { answers: out, can, explained, reported: authorized }
+}
+
+/** How many times `pattern` ran against `value` while `run` ran. */
+function regexRuns(pattern: string, value: string, run: () => unknown): number | Promise<number> {
+  const test = RegExp.prototype.test
+  let runs = 0
+  RegExp.prototype.test = function (this: RegExp, input: string): boolean {
+    if (this.source === pattern && input === value) runs++
+    return test.call(this, input)
+  }
+  let ran: unknown
+  try {
+    ran = run()
+  } catch (error) {
+    RegExp.prototype.test = test
+    throw error
+  }
+  if (!(ran instanceof Promise)) {
+    RegExp.prototype.test = test
+    return runs
+  }
+  return ran.then(
+    () => {
+      RegExp.prototype.test = test
+      return runs
+    },
+    (error: unknown) => {
+      RegExp.prototype.test = test
+      throw error
+    },
+  )
+}
+
+/** A value of `x` that {@link SLOW} does not match. */
+const MISS = 'no match here'
+const miss = { ...doc, attributes: { ...doc.attributes, x: MISS } }
+
+/**
+ * What the compiled table and the interpreter, handed `roles` as they are, answer for a subject holding `held` and
+ * `resource`, and how many times each ran {@link SLOW} on {@link MISS}, once warmed.
+ */
+function direct(held: string[], resource: typeof doc, onError?: (error: Error) => void) {
+  const request = {
+    action: 'read',
+    environment: { now: 1 },
+    resource,
+    subject: { attributes: {}, id: 'u', roles: held },
+  }
+  const table = compileTable(roles, [], 'and', 'flat')
+  const rbac = rolesToPolicy(roles, 'flat')
+  const looked = lookup(table, 'read', 'doc', request, 'deny', onError)
+  const evaluated = evaluate([rbac], request, 'deny', 'and', onError).allowed
+  return {
+    interpreted: [evaluated, regexRuns(SLOW, MISS, () => evaluate([rbac], request, 'deny', 'and', onError))],
+    table: [looked, regexRuns(SLOW, MISS, () => lookup(table, 'read', 'doc', request, 'deny', onError))],
+  }
 }
 
 describe('the pattern budget of a check counts the role permissions it holds', () => {
@@ -113,8 +199,13 @@ describe('the pattern budget of a check counts the role permissions it holds', (
     ['two past it, beside a grant without conditions, which still allows', ['a', 'b', 'plain'], true],
     ['a role listed twice, counted once', ['a', 'a'], true],
   ])('%s: the table and the interpreter answer alike', async (_name, held, allowed) => {
-    const { answers: out, reported } = await answers(held)
+    const { answers: out, can, explained, reported } = await answers(held)
     expect(out).toEqual({ development: allowed, production: allowed })
+    // explain() refuses what authorize() and can() refuse, and names why on each rule it leaves out.
+    expect(can).toEqual({ development: allowed, production: allowed })
+    expect(explained.decision.allowed).toBe(allowed)
+    const traced = explained.policies.find((policy) => policy.policyId === IAM_RBAC_POLICY_ID)
+    const refused = (traced?.rules ?? []).filter((rule) => rule.conditionError?.includes('most one check may spend'))
     // Past the budget the roles' policy is reported, once a check, in each mode.
     const overBudget = !allowed || held.includes('plain')
     expect(reported).toEqual(
@@ -125,17 +216,92 @@ describe('the pattern budget of a check counts the role permissions it holds', (
           ]
         : [],
     )
+    expect(refused.length > 0).toBe(overBudget)
+    for (const rule of refused) expect(rule.matched).toBe(false)
+  })
+
+  it('runs the pattern of a grant that roles held pass on once a check, as it charges it once', async () => {
+    const { development, production } = engines([], ['heir', 'heir2', 'a'])
+    // Warmed first, so the pattern is compiled before it is counted. Development runs the table beside the
+    // interpreter, so each runs it once.
+    expect(await production.can('u', 'read', miss)).toBe(false)
+    expect(await regexRuns(SLOW, MISS, () => production.can('u', 'read', miss))).toBe(1)
+    expect(await development.can('u', 'read', miss)).toBe(false)
+    expect(await regexRuns(SLOW, MISS, () => development.can('u', 'read', miss))).toBe(2)
+    expect(direct(['heir', 'heir2', 'a'], miss)).toEqual({ interpreted: [false, 1], table: [false, 1] })
+    expect(direct(['heir', 'heir2', 'a'], doc).interpreted[0]).toBe(true)
+  })
+
+  it('runs one conditions object that two permissions share once a check, as it charges it once', () => {
+    // The engine gives each permission a copy of its own when it loads the roles, each charged and run once; the
+    // table and the interpreter, handed the roles, keep one object.
+    const reported: string[] = []
+    const onError = (error: Error) => {
+      reported.push(hasIamErrorCode(error, 'IAM_POLICY_COMPILE_FAILED') ? 'budget' : error.message)
+    }
+    expect(direct(['twin1', 'twin2'], miss, onError)).toEqual({ interpreted: [false, 1], table: [false, 1] })
+    expect(direct(['twin1', 'twin2'], doc, onError)).toEqual({ interpreted: [true, 0], table: [true, 0] })
+    expect(reported).toEqual([])
+  })
+
+  it('throws again for every grant that shares conditions that threw, without running them again', () => {
+    const throwing: AccessControl.IConditionGroup = {
+      all: [
+        { field: 'resource.attributes.q', operator: 'matches', value: QUICK },
+        { field: 'subject.attributes.lvl', operator: 'gte', value: '$resource.attributes.min' },
+      ],
+    }
+    const both: AccessControl.IRole[] = [
+      { id: 'one', name: 'One', permissions: [{ action: 'read', conditions: throwing, resource: 'doc' }] },
+      { id: 'two', name: 'Two', permissions: [{ action: 'read', conditions: throwing, resource: 'doc' }] },
+    ]
+    const request = {
+      action: 'read',
+      environment: { now: 1 },
+      resource: { attributes: { min: 'text', q: 'a-b-c' }, id: 'd1', type: 'doc' },
+      subject: { attributes: { lvl: 9 }, id: 'u', roles: ['one', 'two'] },
+    }
+    const codes: string[] = []
+    const onError = (error: Error) => {
+      codes.push(hasIamErrorCode(error, 'IAM_CONDITION_OPERAND_TYPE') ? 'operand' : error.message)
+    }
+    const table = compileTable(both, [], 'and', 'flat')
+    expect(lookup(table, 'read', 'doc', request, 'deny', onError)).toBe(false)
+    expect(regexRuns(QUICK, 'a-b-c', () => lookup(table, 'read', 'doc', request, 'deny', onError))).toBe(1)
+    const rbac = rolesToPolicy(both, 'flat')
+    expect(evaluate([rbac], request, 'deny', 'and', onError).allowed).toBe(false)
+    expect(regexRuns(QUICK, 'a-b-c', () => evaluate([rbac], request, 'deny', 'and', onError))).toBe(1)
+    // Each grant reports what it threw, in the table and in the interpreter, as when each ran.
+    expect(codes).toEqual(Array(8).fill('operand'))
+  })
+
+  it('lets explain() trace a grant within the budget, as authorize() reads it', async () => {
+    const { explained } = await answers(['a', 'quick'])
+    const traced = explained.policies.find((policy) => policy.policyId === IAM_RBAC_POLICY_ID)
+    expect(traced?.rules.filter((rule) => rule.matched).length).toBeGreaterThan(0)
+    expect(traced?.rules.some((rule) => rule.conditionError !== undefined)).toBe(false)
   })
 
   it('counts a grant of a role scoped elsewhere only where it is held', async () => {
-    expect((await answers(['a', 'scoped'], 'globex')).answers).toEqual({ development: true, production: true })
-    expect((await answers(['a', 'scoped'], 'acme')).answers).toEqual({ development: false, production: false })
+    const globex = await answers(['a', 'scoped'], 'globex')
+    expect([globex.answers, globex.can, globex.explained.decision.allowed]).toEqual([
+      { development: true, production: true },
+      { development: true, production: true },
+      true,
+    ])
+    const acme = await answers(['a', 'scoped'], 'acme')
+    expect([acme.answers, acme.can, acme.explained.decision.allowed]).toEqual([
+      { development: false, production: false },
+      { development: false, production: false },
+      false,
+    ])
   })
 
   it('charges the grants it holds before the policies, as the interpreter reads the roles first', async () => {
     // The grant and the deny's pattern go past the budget together, so the policy is Indeterminate: it holds a deny.
     const both = await answers(['a'], undefined, [slowDeny])
     expect(both.answers).toEqual({ development: false, production: false })
+    expect([both.can, both.explained.decision.allowed]).toEqual([{ development: false, production: false }, false])
     expect(both.reported).toEqual([
       ['slow-deny', 'budget'],
       ['slow-deny', 'budget'],

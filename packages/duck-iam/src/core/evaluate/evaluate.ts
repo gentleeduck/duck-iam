@@ -16,9 +16,12 @@ import {
   closePatternBudget,
   combiners,
   firstApplicableOrder,
-  heldGrantHasPattern,
+  heldGrantRefused,
+  heldGrantShareOf,
   heldGrantsBudgetError,
-  heldGrantsRefusal,
+  heldGrantsCount,
+  heldGrantsGate,
+  heldRuleApplies,
   indexedPolicy,
   isAlgorithm,
   isRbacPolicyToOrderLast,
@@ -27,7 +30,6 @@ import {
   patternsNeedInterpreter,
   policyApplies,
   policyHasDenyRule,
-  policyPatternSteps,
   ranksByPriority,
   refuseUnreadableTargets,
   ruleApplies,
@@ -115,8 +117,10 @@ export function evaluatePolicy(
   // `evaluate` charges, in the same order.
   chargePatternSteps(policy)
   // SECURITY: the roles' policy is charged for the grants the check holds, as the compiled table charges them. Past the
-  // budget each of its rules with a pattern abstains, which can only lose access; see `heldGrantsRefusal`.
-  const heldOverBudget = heldGrantsOverBudget(policy, request, caches, onRuleError)
+  // budget each of its rules with a pattern abstains, which can only lose access; see `heldGrantsGate`.
+  const held = heldGrantsCount(policy)
+  const heldRefused = heldGrantsGate(policy, held, request, caches)
+  if (heldRefused !== undefined) safeErrorReport(onRuleError, heldGrantsBudgetError(heldRefused), policy)
 
   // SECURITY: targets it cannot read are Indeterminate, after the NotApplicable tests; see `targetsProblem`.
   refuseUnreadableTargets(policy)
@@ -138,10 +142,13 @@ export function evaluatePolicy(
   const rules = policy.rules
   for (let i = 0; i < rules.length; i++) {
     const rule = rules[i]!
-    if (heldOverBudget && heldGrantHasPattern(policy, i)) continue
+    if (heldGrantRefused(policy, i, heldRefused)) continue
+    // A permission that several held roles pass on runs once; see `heldRuleApplies`.
+    const share = held === 0 ? undefined : heldGrantShareOf(policy, i)
     let applies: boolean
     try {
-      applies = ruleApplies(rule, request, caches)
+      applies =
+        share === undefined ? ruleApplies(rule, request, caches) : heldRuleApplies(rule, share, held, request, caches)
     } catch (err) {
       if (!rulesAbstainOnThrow) throw err
       // The role is named, as the table names it, so the permission to fix can be found among many roles.
@@ -174,25 +181,6 @@ export function evaluatePolicy(
     duration: iamSteadyNow() - start,
     timestamp: Date.now(),
   }
-}
-
-/**
- * Whether `policy` is the roles' policy and the patterns of the grants the check holds would take it past the budget,
- * reported once to `onRuleError` when they would. Charges them when not. See `heldGrantsRefusal`.
- * PERF: a policy with no pattern, or another policy, costs a comparison or two.
- */
-function heldGrantsOverBudget(
-  policy: AccessControl.IPolicy,
-  request: IamRequest.IAccessRequest,
-  caches: { regex?: Map<string, RegExp>; path?: Map<string, string[] | null> } | undefined,
-  onRuleError: AccessControl.PolicyErrorHandler | undefined,
-): boolean {
-  if (policy.id !== IAM_RBAC_POLICY_ID || policyPatternSteps(policy) === 0) return false
-  if (!isRbacPolicyToOrderLast(policy.id, policy.rules)) return false
-  const refused = heldGrantsRefusal(policy, request, caches)
-  if (refused === undefined) return false
-  safeErrorReport(onRuleError, heldGrantsBudgetError(refused), policy)
-  return true
 }
 
 /**

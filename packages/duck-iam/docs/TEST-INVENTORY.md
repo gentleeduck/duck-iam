@@ -237,7 +237,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/request-made-of-classes.test.ts` | 113 | what beforeEvaluate writes to the request stays in its check |
 | `core/engine/__tests__/role-chain-too-deep.test.ts` | 29 | a scoped grant whose roles reach one another past the limit |
 | `core/engine/__tests__/role-created-after-subject-cached.test.ts` | 5 | a role created after a subject was cached |
-| `core/engine/__tests__/role-pattern-budget.test.ts` | 14 | the pattern budget of a check counts the role permissions it holds |
+| `core/engine/__tests__/role-pattern-budget.test.ts` | 18 | the pattern budget of a check counts the role permissions it holds |
 | `core/engine/__tests__/rule-excluded-by-its-own-policy.test.ts` | 10 | a rule its own policy’s targets never admit is reported |
 | `core/engine/__tests__/rule-unreachable-from-its-own-contents.test.ts` | 14 | a rule no request can reach, for reasons wholly inside the rule |
 | `core/engine/__tests__/scope-config-guards.test.ts` | 14 | scopeMode and scopeCombine are checked at boot, like policyCombine |
@@ -340,7 +340,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/validate/__tests__/validate-unreachable-target.test.ts` | 18 | validatePolicy() - unreachable targets |
 | `core/validate/__tests__/validate-value-length.test.ts` | 8 | validatePolicy condition value length cap |
 | `core/validate/__tests__/validate.test.ts` | 91 | validateRoles() |
-| **Subtotal** | **6209** | |
+| **Subtotal** | **6213** | |
 
 ---
 
@@ -503,7 +503,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Core / compiled engine | 13 | 290 |
 | Adapters | 61 | 3821 |
 | Clients | 12 | 186 |
-| Core | 211 | 6209 |
+| Core | 211 | 6213 |
 | Devtools | 16 | 337 |
 | Invalidators | 16 | 228 |
 | Observability | 3 | 24 |
@@ -511,4 +511,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 12 | 220 |
 | Package surface | 14 | 233 |
 | Other | 1 | 4 |
-| **Total** | **393** | **13954** |
+| **Total** | **393** | **13958** |

@@ -42,5 +42,8 @@ interpreter both count the patterns of the role permissions the request holds, f
 roles the subject holds, at a scope where they hold, each once however many held roles pass it on, before the policies.
 Past the budget, every held role permission whose conditions hold a pattern abstains, which can only lose access, and
 `onPolicyError` is told once with `IAM_POLICY_COMPILE_FAILED` for `__rbac__`. A grant without a pattern still allows.
+`explain()` leaves those permissions out too, each with the refusal as its `conditionError`, where it showed them
+matching. A permission charged once also runs once a check: the interpreter ran an inherited permission's patterns
+once for each held role that passes it on, and the table ran a conditions object two permissions share once for each.
 Only roles whose patterns come near the limit together see a change; an app that sees the error should give such a
 permission a narrower pattern.

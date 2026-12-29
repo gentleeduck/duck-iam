@@ -9,6 +9,9 @@ import {
 import { toErrorMessage, toErrorText } from '../errors/normalize'
 import {
   combiners,
+  heldGrantRefused,
+  heldGrantsCount,
+  heldGrantsGate,
   isAlgorithm,
   isRuleEffect,
   patternStepsRefusal,
@@ -149,6 +152,29 @@ function traceRule(rule: AccessControl.IRule, req: IamRequest.IAccessRequest, ca
 }
 
 /**
+ * The trace of `rule`, a rule of the roles' policy that abstains past the pattern budget of the check, as
+ * `heldGrantsGate` answered `refused`: unmatched, its conditions not run, and the refusal as its `conditionError`.
+ */
+function refusedRuleTrace(
+  rule: AccessControl.IRule,
+  req: IamRequest.IAccessRequest,
+  refused: string,
+): Explain.IRuleTrace {
+  return {
+    ruleId: rule.id,
+    description: rule.description,
+    effect: rule.effect,
+    priority: rule.priority,
+    actionMatch: rule.actions.some((a) => matchesAction(a, req.action)),
+    resourceMatch: rule.resources.some((r) => matchesResource(r, req.resource.type)),
+    conditionsMet: false,
+    conditions: { type: 'group', logic: 'all', result: false, children: [] },
+    matched: false,
+    conditionError: refused,
+  }
+}
+
+/**
  * The decision path's policy-level refusals, in the order `evaluate` applies them; `undefined` when it would answer.
  * SECURITY: without these the trace reports an allow for a policy the engine refuses, which is what `explain()` is
  * read to understand. Like both evaluators, only for a policy with a rule about this request.
@@ -218,6 +244,7 @@ export function tracePolicy(
   caches?: Caches,
 ): Explain.IPolicyTrace {
   const targetMatch = policyApplies(policy, req)
+  let heldRefused: string | undefined
 
   // SECURITY: NotApplicable, with `evaluatePolicy`'s own reasons. Reported as a vote of the default effect, the roles'
   // policy read "deny" on a request it let another policy allow.
@@ -261,9 +288,17 @@ export function tracePolicy(
           : `Policy evaluation error: ${refused} - defaulted to ${defaultEffect} (indeterminate)`,
       }
     }
+    // SECURITY: the roles' policy is charged for the grants the check holds where `evaluatePolicy` charges it, through
+    // the same gate. Past the budget each of its rules with a pattern abstains there, so it is not traced here, which
+    // would run the patterns, and would show a grant matching that `authorize()` refused.
+    heldRefused = heldGrantsGate(policy, heldGrantsCount(policy), req, caches)
   }
 
-  const ruleTraces = policy.rules.map((rule) => traceRule(rule, req, caches))
+  const ruleTraces = policy.rules.map((rule, i) =>
+    heldRefused !== undefined && heldGrantRefused(policy, i, heldRefused)
+      ? refusedRuleTrace(rule, req, heldRefused)
+      : traceRule(rule, req, caches),
+  )
   // No rule is about this request, so the policy has no say in it, and nothing else about it is looked at.
   if (!ruleTraces.some((r) => r.actionMatch && r.resourceMatch)) {
     return {

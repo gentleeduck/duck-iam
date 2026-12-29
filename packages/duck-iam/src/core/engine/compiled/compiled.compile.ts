@@ -5,6 +5,7 @@ import { throwIamError } from '../../errors'
 import {
   addToBucket,
   assertReadableRows,
+  heldGrantShare,
   type IHeldGrantSteps,
   indexEntriesOf,
   isAlgorithm,
@@ -368,7 +369,7 @@ function shareOf(shares: Map<object, IHeldGrantSteps>, own: unknown): IHeldGrant
   if (held !== undefined) return held
   const steps = rulesPatternSteps([{ conditions: { all: [{ all: [] }, own] } }])
   if (steps === 0) return undefined
-  const share: IHeldGrantSteps = { countedBy: 0, steps }
+  const share = heldGrantShare(steps)
   shares.set(own, share)
   return share
 }

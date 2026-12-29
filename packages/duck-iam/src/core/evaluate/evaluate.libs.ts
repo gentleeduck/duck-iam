@@ -10,6 +10,7 @@ import {
 import { evalConditionGroup, matchesUnconditionally } from '../conditions/conditions'
 import {
   groupKeyOf,
+  isCondition,
   isOperator,
   leafHasForeignKey,
   MAX_CONDITION_DEPTH,
@@ -818,12 +819,62 @@ export function patternStepsRefusal(policy: AccessControl.IPolicy): string | und
 /**
  * The share of the pattern budget of one role permission: the steps the literal `matches` patterns of its conditions
  * take, counted once a check however many of the roles held pass the permission on. The compiled table and the roles'
- * policy each keep one for each permission's conditions; see {@link heldGrantsRefusal}.
+ * policy each keep one for each permission's conditions; see {@link heldGrantsRefusal}. What the conditions answered
+ * is kept too, so they run once a check as they are charged once; see {@link sharedConditionsHold}.
  */
 export interface IHeldGrantSteps {
   readonly steps: number
   /** The last count of {@link nextHeldGrantCount} that counted it. */
   countedBy: number
+  /** The last count of {@link nextHeldGrantCount} whose check ran the conditions; `held` and `error` are its answer. */
+  ranBy: number
+  /** Whether the conditions held, when they answered. */
+  held: boolean
+  /** Whether the conditions threw `error` rather than answer. */
+  failed: boolean
+  error: unknown
+}
+
+/** A new {@link IHeldGrantSteps} of `steps`, of one shape for all. */
+export function heldGrantShare(steps: number): IHeldGrantSteps {
+  return { countedBy: 0, error: undefined, failed: false, held: false, ranBy: 0, steps }
+}
+
+/**
+ * What `group`, the conditions of a role permission whose share is `share`, answer for the check counted `count`, at
+ * `depth`: run once that check, and the answer, or the error, kept for every other grant or rule that shares them.
+ * SECURITY: the share is charged once a check, however many held roles pass the permission on, so it must run once.
+ * Unshared, an inherited role ran its patterns once for each role held that passes it on, and a conditions object two
+ * permissions share once for each. A kept `false` or a kept error can only lose access, as role permissions are
+ * allow-only, and a kept `true` allowed already.
+ * PERF: no allocation; a share is made when the roles are compiled.
+ */
+export function sharedConditionsHold(
+  share: IHeldGrantSteps,
+  count: number,
+  request: IamRequest.IAccessRequest,
+  group: AccessControl.IConditionGroup,
+  depth: number,
+  caches: { regex?: Map<string, RegExp>; path?: Map<string, string[] | null> } | undefined,
+): boolean {
+  if (count !== 0 && share.ranBy === count) {
+    if (share.failed) throw share.error
+    return share.held
+  }
+  let held: boolean
+  try {
+    held = evalConditionGroup(request, group, depth, caches)
+  } catch (err) {
+    share.ranBy = count
+    share.failed = true
+    share.error = err
+    throw err
+  }
+  share.ranBy = count
+  share.failed = false
+  share.error = undefined
+  share.held = held
+  return held
 }
 
 /** Numbers the counts of the grants a check holds, for {@link IHeldGrantSteps.countedBy}. */
@@ -879,7 +930,7 @@ function sharesOf(rules: readonly AccessControl.IRule[]): readonly (IHeldGrantSt
     const key = heldGrantKeys.get(rule) ?? permissionConditionsOf(rule) ?? rule
     let share = byKey.get(key)
     if (share === undefined) {
-      share = { countedBy: 0, steps }
+      share = heldGrantShare(steps)
       byKey.set(key, share)
     }
     shares.push(share)
@@ -914,23 +965,91 @@ function baseHolds(
 }
 
 /**
+ * A count of {@link nextHeldGrantCount} for one read of `policy` when it is the roles' policy and holds a pattern,
+ * which {@link heldGrantsGate} and {@link heldRuleApplies} are handed; `0` for any other policy.
+ * PERF: another policy costs a comparison; the roles' policy without a pattern, a cached lookup.
+ */
+export function heldGrantsCount(policy: AccessControl.IPolicy): number {
+  if (policy.id !== IAM_RBAC_POLICY_ID || policyPatternSteps(policy) === 0) return 0
+  return isRbacPolicyToOrderLast(policy.id, policy.rules) ? nextHeldGrantCount() : 0
+}
+
+/**
+ * Why the rules of `policy`, the roles' policy read under `count` of {@link heldGrantsCount}, that hold a pattern
+ * abstain, or `undefined` when they do not, the grants charged then; see {@link heldGrantsRefusal}. `evaluatePolicy`
+ * and `explain()`'s trace both ask here, and skip the rules {@link heldGrantRefused} names, so the two cannot drift.
+ */
+export function heldGrantsGate(
+  policy: AccessControl.IPolicy,
+  count: number,
+  request: IamRequest.IAccessRequest,
+  caches?: { regex?: Map<string, RegExp>; path?: Map<string, string[] | null> },
+): string | undefined {
+  return count === 0 ? undefined : heldGrantsRefusal(policy, count, request, caches)
+}
+
+/** Whether rule `i` of `policy` abstains, as {@link heldGrantsGate} answered `refused`: it holds a pattern. */
+export function heldGrantRefused(policy: AccessControl.IPolicy, i: number, refused: string | undefined): boolean {
+  return refused !== undefined && sharesOf(policy.rules)[i] !== undefined
+}
+
+/** The {@link IHeldGrantSteps} of rule `i` of `policy`, the roles' policy, or `undefined` for one with no pattern. */
+export function heldGrantShareOf(policy: AccessControl.IPolicy, i: number): IHeldGrantSteps | undefined {
+  return sharesOf(policy.rules)[i]
+}
+
+/**
+ * {@link ruleApplies} for `rule`, a rule of the roles' policy whose share is `share`, read under `count` of
+ * {@link heldGrantsCount}: the role and scope tests `rolesToPolicy` puts first, then the permission's own conditions
+ * through {@link sharedConditionsHold}, so a permission that several held roles pass on runs once. A rule of another
+ * shape is read whole, as `ruleApplies` reads it.
+ * NOTE: `evalConditionGroup` reads `{ all: [base, own] }` at depth `0` so: the key, each item by index, each a group at
+ * depth `1`, stopping at the first that does not hold. This reads it the same way.
+ */
+export function heldRuleApplies(
+  rule: AccessControl.IRule,
+  share: IHeldGrantSteps,
+  count: number,
+  request: IamRequest.IAccessRequest,
+  caches?: { regex?: Map<string, RegExp>; path?: Map<string, string[] | null> },
+): boolean {
+  if (!ruleTargetsMatch(rule, request)) return false
+  const group: unknown = rule.conditions
+  if (typeof group !== 'object' || group === null || groupKeyOf(group) !== 'all') {
+    return evalConditionGroup(request, rule.conditions, 0, caches)
+  }
+  const all: unknown = (group as { all?: unknown }).all
+  if (!Array.isArray(all) || all.length !== 2) return evalConditionGroup(request, rule.conditions, 0, caches)
+  const base: unknown = all[0]
+  const own: unknown = all[1]
+  if (!isGroupItem(base) || !isGroupItem(own)) return evalConditionGroup(request, rule.conditions, 0, caches)
+  if (!evalConditionGroup(request, base, 1, caches)) return false
+  return sharedConditionsHold(share, count, request, own, 1, caches)
+}
+
+/** Whether `item`, an item of a condition list, is a group, as `evalConditionGroup` tells one from a leaf. */
+function isGroupItem(item: unknown): item is AccessControl.IConditionGroup {
+  return typeof item === 'object' && item !== null && !isCondition(item as AccessControl.IConditionGroup)
+}
+
+/**
  * Charges the patterns of the role permissions the check holds, of `policy`, the roles' policy, to the check under
  * way, and answers why it refuses them when they would take it past {@link MAX_REGEX_STEPS}; nothing is charged then.
  * A permission counts when the request is its action and resource, a role the subject holds has it or inherits it, and
- * the scope is one where it holds; each counts once, however many of those roles pass it on.
+ * the scope is one where it holds; each counts once, however many of those roles pass it on, as it runs once.
  * SECURITY: each role is held to the limit when it is saved, but a subject that holds many ran the patterns of all of
  * them, so two roles each just under it cost twice what one check may spend. Past the budget, each rule of the policy
  * whose conditions hold a pattern abstains, which can only lose access, as role permissions are allow-only. The
  * compiled table counts the same grants, at the same place, as `heldGrantsStepsRefusal`.
  */
-export function heldGrantsRefusal(
+function heldGrantsRefusal(
   policy: AccessControl.IPolicy,
+  count: number,
   request: IamRequest.IAccessRequest,
-  caches?: { regex?: Map<string, RegExp>; path?: Map<string, string[] | null> },
+  caches: { regex?: Map<string, RegExp>; path?: Map<string, string[] | null> } | undefined,
 ): string | undefined {
   const rules = policy.rules
   const shares = sharesOf(rules)
-  const count = nextHeldGrantCount()
   let steps = 0
   for (let i = 0; i < rules.length; i++) {
     const share = shares[i]
@@ -941,11 +1060,6 @@ export function heldGrantsRefusal(
     steps += share.steps
   }
   return heldGrantsStepsRefusal(steps)
-}
-
-/** Whether rule `i` of `policy`, the roles' policy, has a pattern, so it abstains once {@link heldGrantsRefusal} refuses. */
-export function heldGrantHasPattern(policy: AccessControl.IPolicy, i: number): boolean {
-  return sharesOf(policy.rules)[i] !== undefined
 }
 
 /**
