@@ -299,8 +299,8 @@ environment, which carries the IP address and the user agent. Copy out the ids y
 hook set above does, rather than writing the whole request to a log or an error tracker. `onError` is
 needed for the checks of `can()`, `check()` and `authorize()` denied because the policies could not
 be loaded or a `beforeEvaluate` hook threw: those never reach `onDeny`. A `permissions()` batch
-reports each such check to `afterEvaluate` and `onDeny` as well, with `failure` set, and so do the
-three methods when the subject could not be loaded. The hook set above writes `failure` into the
+reports each such check to `afterEvaluate` and `onDeny` as well, with `failure` set, and so do
+`can()` and `check()` when the subject could not be loaded. The hook set above writes `failure` into the
 row, so an outage does not read as a run of refusals. A request with no resource reaches the hooks
 too, which is why it reads `req.resource?.type`. `operatorId` is the operator behind an
 impersonation, which the [auth bridge](/duck-iam/guides/auth-bridge#impersonation) projects. Add `onMetrics` if you also want
