@@ -3,6 +3,7 @@ import { ensureEnvNow } from '../engine/engine.libs'
 import {
   assertFailOpenOptIn,
   assertPolicyAsTheEngine,
+  assertPolicyCombine,
   assertReadableRequest,
   firstApplicableOrder,
 } from '../evaluate/evaluate.libs'
@@ -12,6 +13,7 @@ import type { Explain } from './explain.types'
 /**
  * Produce a detailed evaluation trace for debugging authorization decisions.
  * NOTE: every policy is traced without short-circuiting; `combine` only decides which trace yields the final decision.
+ * WARN: reads `subject.roles` as given, as `iamEvaluate` does: see there.
  *
  * @param defaultEffect Effect when no rule fires inside any policy.
  * @param subjectInfo   Subject metadata (id, roles, scoped roles applied).
@@ -19,9 +21,10 @@ import type { Explain } from './explain.types'
  * @param allowFailOpen The engine's opt-in to `defaultEffect: 'allow'`, the boolean `true`; the engine passes its own.
  * @returns A full {@link Explain.IResult} describing every policy trace and the final decision.
  * @throws `IAM_ENGINE_FAIL_OPEN_NOT_CONFIRMED` for `defaultEffect: 'allow'` without the opt-in, as the engine and
- *   `iamEvaluate` throw, `IAM_ENGINE_INVALID_CONFIG` for an opt-in that is no boolean or another `defaultEffect`,
- *   `IAM_VALIDATION_FAILED` for a request that a check refuses, and `IAM_POLICY_COMPILE_FAILED` for a policy that
- *   cannot be read or holds text that is not well-formed, as `iamEvaluate` throws.
+ *   `iamEvaluate` throw, `IAM_ENGINE_INVALID_CONFIG` for an opt-in that is no boolean, another `defaultEffect` or a
+ *   `combine` that is not one of the three, `null` included, `IAM_VALIDATION_FAILED` for a request that a check
+ *   refuses, and `IAM_POLICY_COMPILE_FAILED` for a policy that cannot be read or holds text that is not well-formed, as
+ *   `iamEvaluate` throws.
  */
 export function explainEvaluation(
   policies: AccessControl.IPolicy[],
@@ -32,6 +35,7 @@ export function explainEvaluation(
   allowFailOpen = false,
 ): Explain.IResult {
   assertFailOpenOptIn(defaultEffect, allowFailOpen)
+  assertPolicyCombine(combine)
   assertReadableRequest(request)
   policies.forEach(assertPolicyAsTheEngine)
   const start = performance.now()

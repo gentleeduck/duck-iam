@@ -2,7 +2,14 @@ import { IAM_RESERVED_REFUSAL_REASON, iamIsReservedRefusal } from '../../shared/
 import { ensureEnvNow } from '../engine/engine.libs'
 import type { AccessControl, IamRequest } from '../types'
 import { evaluate, evaluatePolicy, evaluatePolicyFast, type IEvalSignals, type IVoteSource } from './evaluate'
-import { assertFailOpenOptIn, assertPolicyAsTheEngine, assertReadableRequest, buildPolicyIndex } from './evaluate.libs'
+import {
+  assertErrorHook,
+  assertFailOpenOptIn,
+  assertPolicyAsTheEngine,
+  assertPolicyCombine,
+  assertReadableRequest,
+  buildPolicyIndex,
+} from './evaluate.libs'
 import type { Evaluate } from './evaluate.types'
 
 type Caches = { regex?: Map<string, RegExp>; path?: Map<string, string[] | null> }
@@ -40,7 +47,13 @@ function reservedRefusal(): AccessControl.IDecision {
 
 /**
  * {@link evaluate} with the `defaultEffect: 'allow'` opt-in the engine also requires.
- * Throws for a policy or a request that cannot be read, where the engine would deny.
+ * Throws for a policy or a request that cannot be read, where the engine would deny, and `IAM_ENGINE_INVALID_CONFIG`
+ * for a `combine` the engine's constructor refuses, `null` included, or an `onPolicyError` that is no function.
+ * WARN: reads `subject.roles` as given and ignores `subject.scopedRoles`. It neither walks `inherits` nor merges the
+ * roles held at the request's scope, as the engine does before it evaluates, so a deny that targets a role held only
+ * at a scope, or only inherited, is not seen. Pass the roles the subject holds for that scope, as
+ * `engine.getEffectiveRoles(id, scope)` gives them. The same goes for {@link iamEvaluatePolicy} and
+ * {@link iamEvaluatePolicyFast}.
  */
 export function iamEvaluate(
   policies: AccessControl.IPolicy[],
@@ -52,13 +65,15 @@ export function iamEvaluate(
   caches?: Caches,
   allowFailOpen = false,
 ): AccessControl.IDecision {
+  assertPolicyCombine(combine)
+  assertErrorHook('onPolicyError', onPolicyError)
   const req = asTheEngine(request, defaultEffect, allowFailOpen)
   if (req === undefined) return reservedRefusal()
   policies.forEach(assertPolicyAsTheEngine)
   return evaluate(policies, req, defaultEffect, combine, onPolicyError, signals, caches)
 }
 
-/** {@link evaluatePolicy} with the opt-in and the checks of {@link iamEvaluate}. */
+/** {@link evaluatePolicy} with the opt-in and the checks of {@link iamEvaluate}, and the roles read as it reads them. */
 export function iamEvaluatePolicy(
   policy: AccessControl.IPolicy,
   request: IamRequest.IAccessRequest,
@@ -67,13 +82,17 @@ export function iamEvaluatePolicy(
   onRuleError?: AccessControl.PolicyErrorHandler,
   allowFailOpen = false,
 ): AccessControl.IDecision {
+  assertErrorHook('onRuleError', onRuleError)
   const req = asTheEngine(request, defaultEffect, allowFailOpen)
   if (req === undefined) return reservedRefusal()
   assertPolicyAsTheEngine(policy)
   return evaluatePolicy(policy, req, defaultEffect, caches, onRuleError)
 }
 
-/** {@link evaluatePolicyFast} with the opt-in and the checks of {@link iamEvaluate}. The reserved token is `false`. */
+/**
+ * {@link evaluatePolicyFast} with the opt-in and the checks of {@link iamEvaluate}, and the roles read as it reads them.
+ * The reserved token is `false`.
+ */
 export function iamEvaluatePolicyFast(
   policy: AccessControl.IPolicy,
   request: IamRequest.IAccessRequest,
@@ -83,6 +102,7 @@ export function iamEvaluatePolicyFast(
   onRuleError?: AccessControl.PolicyErrorHandler,
   allowFailOpen = false,
 ): boolean | null {
+  assertErrorHook('onRuleError', onRuleError)
   const req = asTheEngine(request, defaultEffect, allowFailOpen)
   if (req === undefined) {
     if (voteSource) voteSource.fromDefault = false

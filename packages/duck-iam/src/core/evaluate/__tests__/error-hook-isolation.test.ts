@@ -7,6 +7,7 @@ import { IamEngine } from '../../engine/engine'
 import { IAM_RBAC_POLICY_ID } from '../../rbac/rbac'
 import type { AccessControl, IamRequest } from '../../types'
 import { evaluate } from '../evaluate'
+import { iamEvaluate, iamEvaluatePolicy, iamEvaluatePolicyFast } from '../evaluate.public'
 
 // Error hooks run inside the catch that casts the Indeterminate vote; a throwing hook (say, a metrics backend
 // that is down) must not unwind that vote.
@@ -152,5 +153,44 @@ describe('the broken-hook report is latched per hook, not per process', () => {
   it('does not build an Error when no hook is wired', () => {
     // With no reporter `safeErrorReport` returns early; observable only as the decision staying the Indeterminate deny.
     expect(evaluate([allowAll, denyBots], request(OVERSIZED), 'deny', 'and').allowed).toBe(false)
+  })
+})
+
+describe('a hook that is no function is refused before any policy is read', () => {
+  const thrownCode = (fn: () => unknown) => {
+    try {
+      fn()
+      return undefined
+    } catch (err) {
+      return (err as { code?: unknown }).code
+    }
+  }
+
+  it.each([
+    ['text', 'log'],
+    ['an object', { report: () => {} }],
+    ['true', true],
+  ])('as %s', (_, hook) => {
+    const req = request(OVERSIZED)
+    expect(thrownCode(() => iamEvaluate([allowAll, denyBots], req, 'deny', 'and', hook as never))).toBe(
+      'IAM_ENGINE_INVALID_CONFIG',
+    )
+    expect(thrownCode(() => iamEvaluatePolicy(denyBots, req, 'deny', undefined, hook as never))).toBe(
+      'IAM_ENGINE_INVALID_CONFIG',
+    )
+    expect(thrownCode(() => iamEvaluatePolicyFast(denyBots, req, 'deny', undefined, undefined, hook as never))).toBe(
+      'IAM_ENGINE_INVALID_CONFIG',
+    )
+  })
+
+  it('takes null and no hook as none', () => {
+    expect(iamEvaluate([allowAll, denyBots], request(OVERSIZED), 'deny', 'and', null as never).allowed).toBe(false)
+    expect(iamEvaluatePolicyFast(allowAll, request('curl'), 'deny', undefined, undefined, null as never)).toBe(true)
+  })
+
+  it('a non-function hook that reaches the reporter is skipped, not called', () => {
+    // The raw evaluator has no gate; a hook of text there must not turn the Indeterminate deny into a TypeError.
+    const req = request(OVERSIZED)
+    expect(evaluate([allowAll, denyBots], req, 'deny', 'and', 'log' as never).allowed).toBe(false)
   })
 })

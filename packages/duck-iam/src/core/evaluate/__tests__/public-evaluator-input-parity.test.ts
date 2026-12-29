@@ -319,3 +319,34 @@ describe('a policy whose targets cannot be read grants nothing, in every evaluat
     expect(iamEvaluate([p, other], request()).allowed).toBe(false)
   })
 })
+
+// The engine refuses an unknown `policyCombine` at construction. Read by `iamEvaluate` and `explainEvaluation`, it fell
+// to first-applicable, where an allow-all ahead of a deny decided.
+describe('iamEvaluate and explainEvaluation refuse a combine that is none of the three', () => {
+  const lock = policy([{ ...ALLOW_ALL, effect: 'deny', id: 'deny-all' }])
+  const open = { ...policy([ALLOW_ALL]), id: 'open' }
+  const code = (fn: () => unknown) => {
+    try {
+      fn()
+      return undefined
+    } catch (err) {
+      return hasIamErrorCode(err, 'IAM_ENGINE_INVALID_CONFIG') ? err.meta : err
+    }
+  }
+
+  it.each([['and '], ['AND'], ['deny-overrides'], [null], [7]])('%j', (combine) => {
+    const expected = expect.objectContaining({ field: 'combine' })
+    expect(code(() => iamEvaluate([open, lock], request(), 'deny', combine as never))).toEqual(expected)
+    expect(code(() => explainEvaluation([open, lock], request(), 'deny', SUBJECT_INFO, combine as never))).toEqual(
+      expected,
+    )
+  })
+
+  it('reads each of the three, and a combine left out as and', () => {
+    expect(iamEvaluate([open, lock], request()).allowed).toBe(false)
+    expect(iamEvaluate([open, lock], request(), 'deny', undefined).allowed).toBe(false)
+    expect(iamEvaluate([open, lock], request(), 'deny', 'allow-overrides').allowed).toBe(true)
+    expect(iamEvaluate([open, lock], request(), 'deny', 'first-applicable').allowed).toBe(true)
+    expect(explainEvaluation([open, lock], request(), 'deny', SUBJECT_INFO, undefined).decision.allowed).toBe(false)
+  })
+})

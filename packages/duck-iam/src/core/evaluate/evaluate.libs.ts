@@ -208,6 +208,38 @@ export function assertFailOpenOptIn(defaultEffect: unknown, allowFailOpen: unkno
   if (defaultEffect === 'allow' && allowFailOpen !== true) throwIamError('IAM_ENGINE_FAIL_OPEN_NOT_CONFIRMED')
 }
 
+/** How a refusal of an option names what it was given: text as it is, anything else by its type. */
+function optionText(value: unknown): string {
+  if (typeof value === 'string') return value
+  return value === null ? 'null' : typeof value
+}
+
+/**
+ * Throws `IAM_ENGINE_INVALID_CONFIG` for a `combine` that is not one of {@link VALID_POLICY_COMBINES}, `null` included,
+ * as the engine's constructor throws for its `policyCombine`.
+ * SECURITY: `evaluate` reads any other value as `first-applicable` and `explainEvaluation` as `allow-overrides`, where
+ * an allow that comes first, or any allow, beats a deny.
+ */
+export function assertPolicyCombine(combine: unknown): void {
+  if (VALID_POLICY_COMBINES.includes(combine as AccessControl.PolicyCombine)) return
+  throwIamError('IAM_ENGINE_INVALID_CONFIG', {
+    allowed: VALID_POLICY_COMBINES,
+    field: 'combine',
+    got: optionText(combine),
+  })
+}
+
+/**
+ * Throws `IAM_ENGINE_INVALID_CONFIG` for an error-reporting hook that is neither a function nor left out. `null` is
+ * none, as the engine reads it.
+ * SECURITY: such a hook was called when a policy threw, inside the catch that turns the throw into the policy's deny, so
+ * the `TypeError` it raised escaped instead.
+ */
+export function assertErrorHook(field: 'onPolicyError' | 'onRuleError', hook: unknown): void {
+  if (hook == null || typeof hook === 'function') return
+  throwIamError('IAM_ENGINE_INVALID_CONFIG', { allowed: ['a function'], field, got: optionText(hook) })
+}
+
 /** What stops a stored rule from being read, if anything. Worded to follow the name of the rule. */
 function ruleProblem(rule: AccessControl.IRule | undefined): string | undefined {
   if (rule == null || typeof rule !== 'object') return ' is not an object'
@@ -934,7 +966,8 @@ const _ERROR_HOOK_THREW = new WeakSet<object>()
 
 /**
  * Runs an error-reporting hook so a throw inside it cannot escape; the hook itself keys the warn-once latch.
- * SECURITY: callers sit inside the Indeterminate catch, so a throwing hook would unwind the vote it reports.
+ * SECURITY: callers sit inside the Indeterminate catch, so a throwing hook would unwind the vote it reports. A hook
+ * that is no function is passed over, so that neither calling it nor latching it can throw there either.
  * @param hook - The operator's reporter, or `undefined` when none is wired.
  * @param err - Whatever was thrown; normalised to an `Error` for the hook.
  * @param policy - The policy the throw came from.
@@ -944,7 +977,7 @@ export function safeErrorReport(
   err: unknown,
   policy: AccessControl.IPolicy,
 ): void {
-  if (!hook) return
+  if (typeof hook !== 'function') return
   try {
     hook(toError(err), policy)
   } catch (hookErr) {
