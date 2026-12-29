@@ -48,8 +48,8 @@ export class IamAdminController {
   constructor(@Inject(IAM_ACCESS_ENGINE_TOKEN) engine: Engine) {
     // SECURITY: a write to the IAM store can grant any role, so it asks for `update` on settings as well as `read`.
     // One gate for every operation, on `read` alone, let a role meant only to look at the setup make itself admin
-    // and revoke the real admin. Each gate answers with the caller's id, so the audit event and the admin write name
-    // who made the change.
+    // and revoke the real admin. Each gate answers with the caller's id, so the record of each admin write names who
+    // made the change.
     const allowedTo = (actions: readonly ('read' | 'update')[]) => async (req: NestRequest) => {
       const userId = req.identity?.id
       if (!userId) return false
