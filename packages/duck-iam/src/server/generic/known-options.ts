@@ -1,4 +1,9 @@
-import { type IamKnownOptions, iamOptionsProblem } from '../../core/config/read-options'
+import {
+  type IamKnownOptions,
+  type IamOptionsProblem,
+  iamOptionsProblem,
+  iamReadOptions,
+} from '../../core/config/read-options'
 import { throwIamError } from '../../core/errors'
 
 export type { IamKnownOptions }
@@ -36,7 +41,27 @@ interface IWhere {
 export function iamAssertKnownOptions(opts: unknown, known: object, where: IWhere): void {
   if (opts === undefined) return
   const problem = iamOptionsProblem(opts, known, { methodsAreOptions: where.methodsAreOptions !== false })
-  if (problem === undefined) return
+  if (problem !== undefined) refuseOptions(problem, where)
+}
+
+/**
+ * The options `opts` holds, each key of `known` read once by name into a new plain object, after the refusals of
+ * {@link iamAssertKnownOptions}, which it shares.
+ * SECURITY: a spread (`{ ...opts }`) sees only own enumerable keys, so options built from a class with getters, or
+ * from `Object.create(defaults)`, lost what a getter or the prototype held, and the default left in place could allow.
+ * Read once, an option a getter changes between reads cannot pass a check with one value and be used with another,
+ * and a change the app makes to `opts` later reaches nothing built from the copy.
+ *
+ * @throws `IAM_SERVER_OPTION_INVALID`, as {@link iamAssertKnownOptions} does; `undefined` options are refused as
+ *   `not-an-object` here, since there is nothing to read.
+ */
+export function iamReadKnownOptions<T extends object>(opts: unknown, known: IamKnownOptions<T>, where: IWhere): T {
+  return iamReadOptions<T>(opts, known, (problem) => refuseOptions(problem, where), {
+    methodsAreOptions: where.methodsAreOptions !== false,
+  })
+}
+
+function refuseOptions(problem: IamOptionsProblem, where: IWhere): never {
   const path = where.path ?? 'opts'
   if (problem.reason === 'not-an-object') {
     throwIamError('IAM_SERVER_OPTION_INVALID', {

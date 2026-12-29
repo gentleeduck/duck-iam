@@ -34,7 +34,12 @@ import {
 } from '../generic'
 import { iamSettledAdminActorOptions } from '../generic/admin-actor'
 import { iamAdminClientErrorOf } from '../generic/admin-client-error'
-import { type IamKnownOptions, iamAssertBooleanOption, iamAssertKnownOptions } from '../generic/known-options'
+import {
+  type IamKnownOptions,
+  iamAssertBooleanOption,
+  iamAssertKnownOptions,
+  iamReadKnownOptions,
+} from '../generic/known-options'
 
 /** Next.js route handler context with params. */
 export type RouteContext = { params: Promise<Record<string, string>> | Record<string, string> }
@@ -101,14 +106,18 @@ export namespace IamNext {
     TResource extends string = string,
     TScope extends string = string,
   > {
-    /** Maps URL patterns to required permissions. */
+    /**
+     * Maps URL patterns to required permissions. Each rule is read once, at setup, by name, so one built from a class
+     * with getters or from `Object.create(defaults)` keeps every field, and a change to a rule later reaches nothing.
+     */
     rules: Array<{
       /**
        * A RegExp, or a plain path prefix: `'/admin'` matches `/admin`, `/admin/users` and `/administrator` too. A
        * prefix that ends in `/`, such as `'/admin/'`, also matches the path without it, beside the rule that matches
        * that path as a prefix, and both must allow. A string in Next's matcher syntax (`'/admin/:path*'`), with a dynamic segment (`'/orgs/[orgId]'`), a glob
        * (`'/admin/*'`) or without a leading `/` is refused at setup with `IAM_SERVER_OPTION_INVALID`, since it would
-       * match no request.
+       * match no request. A RegExp with the `g` or `y` flag is matched through a copy without `g`, so each request is
+       * matched alike; a `y` one matches only where the path starts.
        */
       pattern: string | RegExp
       /** Specifies the required action; inferred from HTTP method when omitted. */
@@ -545,11 +554,20 @@ function patternFault(pattern: unknown): keyof typeof PATTERN_FAULTS | undefined
   return undefined
 }
 
-/** Refuses, at setup, a rule whose pattern could match no request. See {@link patternFault}. */
-function assertRulePatterns(rules: readonly { pattern: unknown }[]): void {
-  for (const [index, rule] of rules.entries()) {
+/**
+ * The rules, each read once by name into a rule of the middleware's own, after refusing at setup a rule whose pattern
+ * could match no request (see {@link patternFault}).
+ * SECURITY: the rules were spread, which sees only a rule's own enumerable keys, so a rule built from a class with
+ * getters, or from `Object.create(defaults)`, lost its action and scope: the action fell back to the one the method
+ * implies, which a reader holds for a `manage` rule, and a user banned at the rule's scope passed. Read once, a pattern
+ * a getter changes cannot pass the check here with one value and be matched with another, and a change the app makes
+ * to a rule later reaches nothing.
+ */
+function readRules<TRule extends IamNext.IMiddlewareOptions['rules'][number]>(rules: readonly TRule[]): TRule[] {
+  const out: TRule[] = []
+  for (const [index, given] of rules.entries()) {
     // SECURITY: a rule with `actions` for `action` fell back to the action the method implies, which a role may hold.
-    iamAssertKnownOptions(rule, RULE_OPTIONS, {
+    const rule = iamReadKnownOptions<TRule>(given, RULE_OPTIONS as IamKnownOptions<TRule>, {
       fn: 'createIamNextMiddleware',
       framework: 'next',
       methodsAreOptions: false,
@@ -558,16 +576,27 @@ function assertRulePatterns(rules: readonly { pattern: unknown }[]): void {
     })
     const pattern: unknown = rule.pattern
     const reason = patternFault(pattern)
-    if (reason === undefined) continue
-    const shown = typeof pattern === 'string' ? JSON.stringify(pattern) : `a ${typeof pattern}`
-    throwIamError('IAM_SERVER_OPTION_INVALID', {
-      detail: `rules[${index}].pattern ${shown}: ${PATTERN_FAULTS[reason]}`,
-      fn: 'createIamNextMiddleware',
-      framework: 'next',
-      option: 'rules',
-      reason,
-    })
+    if (reason !== undefined) {
+      const shown = typeof pattern === 'string' ? JSON.stringify(pattern) : `a ${typeof pattern}`
+      throwIamError('IAM_SERVER_OPTION_INVALID', {
+        detail: `rules[${index}].pattern ${shown}: ${PATTERN_FAULTS[reason]}`,
+        fn: 'createIamNextMiddleware',
+        framework: 'next',
+        option: 'rules',
+        reason,
+      })
+    }
+    // SECURITY: a caller's /g or /y RegExp keeps `lastIndex` between calls, so every second request would match no
+    // rule and pass unchecked. The pattern is matched through a copy of its own, without the `g` flag; a sticky one
+    // keeps `y`, which anchors it where the path starts, and is matched from there each time. See `addRulesFor`.
+    // Dropping `y` too dropped that anchor, so a lax rule listed first matched a path a stricter rule after it was
+    // meant to check. `^` would not stand for it: under `m` it matches after a line break too, which a path decoded
+    // from `%0A` holds.
+    if (pattern instanceof RegExp && (pattern.global || pattern.sticky)) {
+      out.push({ ...rule, pattern: new RegExp(pattern.source, pattern.flags.replace('g', '')) })
+    } else out.push(rule)
   }
+  return out
 }
 
 /**
@@ -640,14 +669,7 @@ export function createIamNextMiddleware<
     errorIsDefault,
   )
 
-  assertRulePatterns(opts.rules)
-  // SECURITY: a caller's /g or /y RegExp keeps `lastIndex` between calls, so every second request would match no
-  // rule and pass unchecked. Strip the stateful flags once, here.
-  const rules = opts.rules.map((r) =>
-    r.pattern instanceof RegExp && (r.pattern.global || r.pattern.sticky)
-      ? { ...r, pattern: new RegExp(r.pattern.source, r.pattern.flags.replace(/[gy]/g, '')) }
-      : r,
-  )
+  const rules = readRules(opts.rules)
 
   // `app`, `/app` and `/app/` all name the basePath `/app`.
   const basePath = opts.basePath?.split('/').filter(Boolean).join('/')
@@ -661,6 +683,7 @@ export function createIamNextMiddleware<
       ? r.pattern.slice(0, -1)
       : undefined,
   )
+  const sticky = rules.map((r) => typeof r.pattern !== 'string' && r.pattern.sticky)
   const addRulesFor = (path: string, into: Set<(typeof rules)[number]>): void => {
     let ordinary = false
     let byBare = false
@@ -668,6 +691,8 @@ export function createIamNextMiddleware<
       const rule = rules[i]
       if (rule === undefined) continue
       const { pattern } = rule
+      // A sticky pattern is the middleware's own copy, so its `lastIndex` is set here alone.
+      if (sticky[i] === true && typeof pattern !== 'string') pattern.lastIndex = 0
       if (!ordinary && (typeof pattern === 'string' ? path.startsWith(pattern) : pattern.test(path))) {
         into.add(rule)
         ordinary = true

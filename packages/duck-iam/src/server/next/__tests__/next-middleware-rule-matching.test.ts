@@ -111,6 +111,127 @@ describe('next middleware: a RegExp rule pattern answers every request the same 
   })
 })
 
+// SECURITY: the `y` flag matches only where the path starts. The copy that drops the flags, so a rule answers every
+// request the same way, dropped that anchor too, and a lax rule listed first then matched a path a stricter rule
+// after it was meant to check.
+describe('next middleware: a sticky RegExp rule still matches only where the path starts', () => {
+  const engine = () =>
+    new IamEngine<Action, ResourceType, RoleId>({
+      adapter: new IamMemoryAdapter<Action, ResourceType, RoleId>({ assignments: { u1: ['reader'] }, roles: [reader] }),
+      cacheTTL: 0,
+    })
+
+  it.each([
+    ['y', /\/public/y],
+    ['gy', /\/public/gy],
+    ['my, past an encoded line break', /\/public/my],
+  ])('a lax `%s` rule listed first does not take a path that only holds its pattern', async (_label, pattern) => {
+    const mw = createIamNextMiddleware<Action, ResourceType, RoleId>(engine(), {
+      getUserId: () => 'u1',
+      rules: [
+        { action: 'read', pattern, resource: 'public' },
+        { action: 'read', pattern: '/admin', resource: 'admin' },
+      ],
+    })
+    for (let i = 0; i < 3; i++) {
+      expect((await mw(new Request('https://example.com/admin/public')))?.status).toBe(403)
+      expect((await mw(new Request('https://example.com/admin%0A/public')))?.status).toBe(403)
+    }
+  })
+
+  it('control: the sticky rule still matches its own path, on every request', async () => {
+    const mw = createIamNextMiddleware<Action, ResourceType, RoleId>(engine(), {
+      getUserId: () => 'u1',
+      rules: [
+        { action: 'read', pattern: /\/public/y, resource: 'public' },
+        { action: 'read', pattern: '/admin', resource: 'admin' },
+      ],
+    })
+    const statuses: Array<number | undefined> = []
+    for (let i = 0; i < 3; i++) statuses.push((await mw(new Request('https://example.com/public/a')))?.status)
+    expect(statuses).toEqual([undefined, undefined, undefined])
+  })
+})
+
+// SECURITY: a rule is read once, by name. The copy that drops a pattern's `g` or `y` flag spread the rule, which sees
+// only its own enumerable keys, so a rule built from a class with getters, or from `Object.create(defaults)`, lost its
+// action and scope: the action fell back to the one the method implies, and the scope to none, which a user banned at
+// the rule's scope then passed.
+describe('next middleware: a rule is read by name, whatever its shape', () => {
+  type ScopedAction = 'read' | 'manage'
+  const editor: AccessControl.IRole<ScopedAction, ResourceType, RoleId> = {
+    id: 'reader',
+    name: 'Reader',
+    permissions: [{ action: 'read', resource: 'admin' }],
+  }
+  function middlewareFor(rule: unknown) {
+    const engine = new IamEngine<ScopedAction, ResourceType, RoleId>({
+      adapter: new IamMemoryAdapter<ScopedAction, ResourceType, RoleId>({
+        assignments: { u1: ['reader'] },
+        roles: [editor],
+      }),
+      cacheTTL: 0,
+    })
+    const can = vi.spyOn(engine, 'can')
+    const mw = createIamNextMiddleware<ScopedAction, ResourceType, RoleId>(engine, {
+      getUserId: () => 'u1',
+      rules: [rule as never],
+    })
+    return { can, mw }
+  }
+  class ManageRule {
+    get action() {
+      return 'manage'
+    }
+    get pattern() {
+      return /^\/admin/g
+    }
+    get resource() {
+      return 'admin'
+    }
+    get scope() {
+      return 'org-1'
+    }
+  }
+
+  it.each([
+    ['a class with getters', () => new ManageRule()],
+    [
+      'Object.create(defaults)',
+      () =>
+        Object.assign(Object.create({ action: 'manage', scope: 'org-1' }), { pattern: /^\/admin/y, resource: 'admin' }),
+    ],
+  ])('%s keeps its action and scope', async (_label, rule) => {
+    const { can, mw } = middlewareFor(rule())
+    expect((await mw(new Request('https://example.com/admin')))?.status).toBe(403)
+    expect(can.mock.calls[0]?.[1]).toBe('manage')
+    expect(can.mock.calls[0]?.[4]).toBe('org-1')
+  })
+
+  it('a rule is read once at setup, so a change to it later reaches nothing', async () => {
+    const rule = { action: 'manage', pattern: '/admin', resource: 'admin' }
+    const { can, mw } = middlewareFor(rule)
+    rule.action = 'read'
+    expect((await mw(new Request('https://example.com/admin')))?.status).toBe(403)
+    expect(can.mock.calls[0]?.[1]).toBe('manage')
+  })
+
+  it('a pattern getter is read once, so the pattern checked at setup is the one matched', async () => {
+    let reads = 0
+    const rule = {
+      action: 'read',
+      get pattern() {
+        reads++
+        return reads === 1 ? '/admin' : '/admin/:path*'
+      },
+      resource: 'admin',
+    }
+    const { mw } = middlewareFor(rule)
+    expect(reads).toBe(1)
+    expect((await mw(new Request('https://example.com/admin/x')))?.status).toBeUndefined()
+  })
+})
+
 // SECURITY: with a `basePath` or the Pages Router's `i18n`, the URL holds `/app/admin` or `/fr/admin` while Next serves
 // the `/admin` page. A `/admin` rule matched on the URL let such a request through unchecked.
 describe('next middleware: rules match the path the app routes on', () => {
