@@ -269,9 +269,9 @@ function nearMissOf(meta: object): readonly [key: string, meant: string] | undef
 const META_KEYS = ['action', 'resource', 'scope', 'infer'] as const
 
 /**
- * The key the guard reads that `key` was most likely meant as: one letter away from it in any case (`actions`,
- * `Action`, `acton`), or a name for the resource type (`type`, `resourceType`). `undefined` for one of the four, and
- * for a key of the app's own, which the docs promise stays allowed.
+ * The key the guard reads that `key` was most likely meant as: one letter away from it or two letters swapped, in any
+ * case (`actions`, `Action`, `acton`, `actoin`), or a name for the resource type (`type`, `resourceType`). `undefined`
+ * for one of the four, and for a key of the app's own, which the docs promise stays allowed.
  * SECURITY: `{ actions: 'approve', resource: 'invoice' }` read as no action, which falls back to the one the method
  * implies, so a user who may create an invoice approved one. Allocation-free, as the guard asks it on every request.
  */
@@ -299,7 +299,12 @@ function sameIgnoringCase(a: string, b: string): boolean {
   return true
 }
 
-/** Whether `a` becomes `b` by at most one inserted, removed or changed letter, in any case. */
+/**
+ * Whether `a` becomes `b` by at most one inserted, removed or changed letter, or by two letters side by side swapped,
+ * in any case.
+ * SECURITY: a swap is as common a slip as one letter off, and `{ actoin: 'approve' }` kept in a constant, which
+ * TypeScript does not refuse, read as no action, so the method's own one applied.
+ */
 function withinOneEdit(a: string, b: string): boolean {
   if (Math.abs(a.length - b.length) > 1) return false
   let i = 0
@@ -314,7 +319,14 @@ function withinOneEdit(a: string, b: string): boolean {
     if (++edits > 1) return false
     if (a.length > b.length) i++
     else if (a.length < b.length) j++
-    else {
+    else if (
+      i + 1 < a.length &&
+      lowerCode(a.charCodeAt(i)) === lowerCode(b.charCodeAt(j + 1)) &&
+      lowerCode(a.charCodeAt(i + 1)) === lowerCode(b.charCodeAt(j))
+    ) {
+      i += 2
+      j += 2
+    } else {
       i++
       j++
     }

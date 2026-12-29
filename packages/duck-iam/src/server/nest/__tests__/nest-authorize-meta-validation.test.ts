@@ -276,12 +276,53 @@ describe('a near miss of a key the guard reads is refused', () => {
     expect((thrown as { meta: { detail: string } }).meta.detail).toContain(`"${meant}"`)
   })
 
+  // SECURITY: two letters swapped is a slip as common as one letter off, and `{ actoin: 'approve' }` kept in a constant,
+  // which TypeScript does not refuse, fell back to the method's action the same way.
+  it.each([
+    ['actoin', 'action', { actoin: 'approve', resource: 'invoice' }],
+    ['cation', 'action', { cation: 'approve', resource: 'invoice' }],
+    ['actino', 'action', { actino: 'approve', resource: 'invoice' }],
+    ['resoruce', 'resource', { action: 'approve', resoruce: 'invoice' }],
+    ['ersource', 'resource', { action: 'approve', ersource: 'invoice' }],
+    ['socpe', 'scope', { action: 'approve', resource: 'invoice', socpe: 'org-1' }],
+    ['ifner', 'infer', { ifner: true }],
+    ['Actoin', 'action', { Actoin: 'approve', resource: 'invoice' }],
+  ])('@IamAuthorize refuses %s, two letters swapped, naming %s', (key, meant, meta) => {
+    let thrown: unknown
+    try {
+      IamAuthorize(meta as never)({}, 'approve', descriptorOf())
+    } catch (err) {
+      thrown = err
+    }
+    expect(thrown).toMatchObject({
+      code: 'IAM_SERVER_OPTION_INVALID',
+      meta: { fn: 'IamAuthorize', framework: 'nest', option: key, reason: 'unknown-option' },
+    })
+    expect((thrown as { meta: { detail: string } }).meta.detail).toContain(`"${meant}"`)
+  })
+
   it('the guard denies such metadata set by hand, through onError', async () => {
     const onError = vi.fn(() => false)
     const guard = iamNestAccessGuard(makeEngine(), { onError })
     // Read as no action, GET falls back to `read`, which the viewer holds.
     expect(await guard(makeCtx(handlerWith({ actions: 'read', resource: 'post' })))).toBe(false)
     expect(onError).toHaveBeenCalledOnce()
+  })
+
+  it('the guard denies a swapped key set by hand, through onError', async () => {
+    const onError = vi.fn(() => false)
+    const guard = iamNestAccessGuard(makeEngine(), { onError })
+    expect(await guard(makeCtx(handlerWith({ actoin: 'read', resource: 'post' })))).toBe(false)
+    expect(onError).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    ['two swaps', 'catoin'],
+    ['a swap and a change', 'actoim'],
+    ['letters swapped that are not side by side', 'tcaion'],
+  ])('control: %s is no near miss, so %s stays a key of the app’s own', async (_label, key) => {
+    const meta = { action: 'read', [key]: 1, resource: 'post' }
+    expect(() => IamAuthorize(meta as never)({}, 'read', descriptorOf())).not.toThrow()
   })
 
   it('control: a key of the app’s own is kept, at decoration and in the guard', async () => {
