@@ -196,8 +196,11 @@ export class IamRedisAdapter<
   private _migrateLegacyAssignments: boolean
   /** Whether this adapter has said that the server refuses `EVAL`; it says so once. */
   private _evalRefusedWarned = false
-  /** Whether this adapter has said that the server refuses the `EVAL` of an attribute merge; it says so once. */
-  private _attributesEvalRefusedWarned = false
+  /**
+   * Whether the server has refused the `EVAL` of an attribute merge: then every later merge is GET and SET, and the
+   * refusal was warned about once. Granting `+eval` takes a new adapter.
+   */
+  private _attributesEvalRefused = false
   /** No grant here has a window: a member holds a role and a scope only, and `assignRole` refuses the rest. */
   readonly storesGrantWindows: boolean = false
 
@@ -1307,12 +1310,41 @@ return 1`
   async setSubjectAttributes(subjectId: string, attrs: IamPrimitives.Attributes): Promise<void> {
     iamAssertAttributesParam('redis', subjectId, attrs)
     const key = this._attrsKey(subjectId)
-    const evalFn = this._client.eval
-    // SECURITY: with `eval`, the merge is written only over the blob it was built on, in one script, and built again
-    // when another write landed between. Up to 6.0.0 it was GET, merge, SET, so a suspension another writer set in
-    // between, atomically as redis.mdx advises, was overwritten by a merge built on the bag from before it.
-    for (let attempt = 1; evalFn !== undefined && attempt <= MAX_ATTRIBUTE_WRITES; attempt++) {
+    const evalFn = this._attributesEvalRefused ? undefined : this._client.eval
+    if (evalFn !== undefined && (await this._setAttributesByScript(evalFn, subjectId, key, attrs))) return
+    // WARN: without `eval`, a write landing between the GET and the SET is overwritten. Read here, just before the
+    // SET, even after a refused script, so the merge is built on the bag as it is now.
+    const raw = await this._latestValue(key)
+    await this._client.set(key, JSON.stringify(this._mergedAttributes(subjectId, raw, attrs)))
+  }
+
+  /**
+   * {@link setSubjectAttributes} with `eval`: the merge is written in one script only over the blob it was built on,
+   * and built again from the new blob when another write landed between. `false` when the server refuses `EVAL`, so
+   * nothing was written and the caller merges by GET and SET.
+   * SECURITY: up to 6.0.0 the merge was GET, merge, SET, so a suspension another writer set in between, atomically as
+   * redis.mdx advises, was overwritten by a merge built on the bag from before it. A blob the script never finds equal
+   * to what this client read, as when its bytes are not UTF-8, is reported and refused, rather than tried forever or
+   * written over blindly.
+   */
+  private async _setAttributesByScript(
+    evalFn: NonNullable<IamRedis.ILike['eval']>,
+    subjectId: string,
+    key: string,
+    attrs: IamPrimitives.Attributes,
+  ): Promise<boolean> {
+    let compared: string | null | undefined
+    for (let attempt = 1; attempt <= MAX_ATTRIBUTE_WRITES; attempt++) {
       const raw = await this._latestValue(key)
+      if (raw === compared) {
+        const error = new Error(
+          `IamRedisAdapter: the attributes of "${subjectId}" do not read back as they are stored, so ` +
+            'setSubjectAttributes cannot tell whether another write landed and wrote nothing. Their bytes are most ' +
+            'likely not UTF-8: repair the row.',
+        )
+        this._reportPolicyError(error, subjectId)
+        throw error
+      }
       const next = JSON.stringify(this._mergedAttributes(subjectId, raw, attrs))
       const held = raw === null ? ['0', ''] : ['1', raw]
       let reply: unknown
@@ -1320,22 +1352,18 @@ return 1`
         reply = await evalFn.call(this._client, IamRedisAdapter._SET_VALUE_IF_HELD_LUA, 1, key, ...held, next)
       } catch (error) {
         if (!isEvalRefused(error)) throw error
-        this._warnAttributesEvalRefused(error)
-        await this._client.set(key, next)
-        return
+        if (!this._attributesEvalRefused) this._warnAttributesEvalRefused(error)
+        this._attributesEvalRefused = true
+        return false
       }
-      if (reply === 1) return
+      if (reply === 1) return true
       if (reply !== 0) throw unreadableReply('EVAL')
+      compared = raw
     }
-    if (evalFn !== undefined) {
-      throw new Error(
-        "IamRedisAdapter: setSubjectAttributes found the subject's attributes changed by another write " +
-          `${MAX_ATTRIBUTE_WRITES} times running, so it wrote nothing; try it again.`,
-      )
-    }
-    // WARN: without `eval`, a write landing between the GET and the SET is overwritten.
-    const raw = await this._latestValue(key)
-    await this._client.set(key, JSON.stringify(this._mergedAttributes(subjectId, raw, attrs)))
+    throw new Error(
+      "IamRedisAdapter: setSubjectAttributes found the subject's attributes changed by another write " +
+        `${MAX_ATTRIBUTE_WRITES} times running, so it wrote nothing; try it again.`,
+    )
   }
 
   /**
@@ -1365,14 +1393,12 @@ return 1`
     return { ...existing, ...attrs }
   }
 
-  /** Says once that the server refused `EVAL`, so attribute merges are GET and SET, with the race that leaves. */
+  /** Says that the server refused `EVAL`, so attribute merges are GET and SET from now on, with the race that leaves. */
   private _warnAttributesEvalRefused(error: unknown): void {
-    if (this._attributesEvalRefusedWarned) return
-    this._attributesEvalRefusedWarned = true
     console.warn(
       `[@gentleduck/iam:redis] the server refused EVAL (${serverWords(error)}), so setSubjectAttributes merges by ` +
         'GET and SET. A write to the same subject that lands between the two is overwritten, a suspension set by ' +
-        'another writer included. Grant the Redis user +eval to close that race.',
+        'another writer included. Grant the Redis user +eval, and restart, to close that race.',
     )
   }
 }

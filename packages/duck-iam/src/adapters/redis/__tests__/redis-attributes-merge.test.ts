@@ -150,7 +150,7 @@ describe('redis setSubjectAttributes with eval merges in one compare-and-set', (
     expect(JSON.parse(client.strings.get('attrs:u2') ?? 'null')).toEqual({ suspended: true, tier: 'silver' })
   })
 
-  it('falls back to GET and SET when the server refuses EVAL', async () => {
+  it('falls back to GET and SET when the server refuses EVAL, and stops sending it', async () => {
     const { adapter, client, stored } = await setup()
     client.refuse = true
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -159,8 +159,63 @@ describe('redis setSubjectAttributes with eval merges in one compare-and-set', (
       await adapter.setSubjectAttributes('u1', { seats: 3 })
       expect(stored()).toEqual({ seats: 3, tier: 'silver' })
       expect(warn).toHaveBeenCalledTimes(1)
+      // One for the setup, one refused; the second merge sends none.
+      expect(client.evals).toBe(2)
     } finally {
       warn.mockRestore()
     }
+  })
+
+  // The fallback SET was of a merge built before the refused script, so a suspension written in between was lost.
+  it('keeps a write that landed between its read and the refused EVAL', async () => {
+    const { adapter, client, key, stored } = await setup()
+    client.refuse = true
+    client.afterGet = () => client.strings.set(key, JSON.stringify({ suspended: true, tier: 'gold' }))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      await adapter.setSubjectAttributes('u1', { tier: 'silver' })
+    } finally {
+      warn.mockRestore()
+    }
+    expect(stored()).toEqual({ suspended: true, tier: 'silver' })
+  })
+
+  // A blob whose bytes this client reads as other text never compares equal in the script, so every try failed the
+  // same way: the write, a suspension perhaps, must end in a named error, not a loop or a silent drop.
+  it('refuses, and reports, a blob that never reads back as stored', async () => {
+    const client = new ScriptClient()
+    const errors: string[] = []
+    const adapter = new IamRedisAdapter({
+      client: client as never,
+      onPolicyError: (err) => {
+        errors.push(err.message)
+      },
+    })
+    client.strings.set('attrs:u3', '{"tier":"gold"}')
+    // The script sees bytes the client never hands back as they are.
+    client.eval = async () => {
+      client.evals++
+      return 0
+    }
+    await expect(adapter.setSubjectAttributes('u3', { suspended: true })).rejects.toThrow(
+      'do not read back as they are stored',
+    )
+    expect(client.evals).toBe(1)
+    expect(errors.join('\n')).toContain('do not read back as they are stored')
+    expect(client.strings.get('attrs:u3')).toBe('{"tier":"gold"}')
+  })
+
+  it('gives up with nothing written when the bag keeps changing under it', async () => {
+    const client = new ScriptClient()
+    const adapter = new IamRedisAdapter({ client: client as never })
+    let n = 0
+    const realGet = client.get.bind(client)
+    client.get = async (key: string) => {
+      const held = await realGet(key)
+      client.strings.set(key, JSON.stringify({ n: n++ }))
+      return held
+    }
+    await expect(adapter.setSubjectAttributes('u4', { suspended: true })).rejects.toThrow('5 times running')
+    expect(client.evals).toBe(5)
   })
 })
