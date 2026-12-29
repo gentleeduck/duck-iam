@@ -49,13 +49,13 @@ Every change to who a session is, or how strongly it was proven, mints a new row
 | Purpose | Raised by | The previous session |
 | --- | --- | --- |
 | `signin`, `re-auth`, `sign-up` | `flows.signIn`, `flows.completeSignUp` | revoked |
-| `step-up` | `flows.completeStepUp` | kept, marked not fresh |
+| `step-up` | `flows.completeStepUp`, refused for an impersonation (`AUTH_IMPERSONATE_FORBIDDEN`) | kept, marked not fresh |
 | `step-down`, `drift` | your code, the hijack `'rotate'` reaction | revoked |
 | `credential-change` | a password reset or change | every session of the identity revoked, and every impersonation it holds as an operator ended |
 | `guest-promotion` | `sessions.promoteGuest` | revoked |
 | `impersonate-start`, `impersonate-release` | `flows.impersonate`, `flows.releaseImpersonation` | revoked |
 
-A step-up keeps the old row so a second tab holding it still works, at its old level and never fresh.
+A step-up keeps the old row so a second tab holding it still works, at its old level and never fresh. An impersonation is never stepped up.
 
 ## Reading and revoking
 

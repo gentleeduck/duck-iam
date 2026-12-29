@@ -97,7 +97,7 @@ errorToHttp(new AuthError('AUTH_RATE_LIMITED', { retryAfter: 30 }))
 | `AUTH_EMAIL_TAKEN` | 409 | The email belongs to another identity. |
 | `AUTH_USERNAME_TAKEN` | 409 | The username belongs to another identity. |
 | `AUTH_ALREADY_EXISTS` | 409 | A store refused a duplicate row. |
-| `AUTH_IMPERSONATE_FORBIDDEN` | 403 | `authorize` refused, or the impersonation request was invalid. `meta.reason`. |
+| `AUTH_IMPERSONATE_FORBIDDEN` | 403 | `authorize` refused, the impersonation request was invalid, or an acting session tried to change the account's factors or credentials, or to step up. `meta.reason`. |
 | `AUTH_IMPERSONATE_EXPIRED` | 401 | `releaseImpersonation` on a session that is not impersonating. |
 | `AUTH_IMPERSONATE_WINDOW_CLOSED` | 401 | An impersonation session past its window. `meta.closedAt`. |
 | `AUTH_APIKEY_INVALID` | 401 | An API key that does not verify. |

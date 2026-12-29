@@ -47,6 +47,7 @@ const stepped = await auth.flows.completeStepUp({ currentSid: sid, method: 'totp
 - It takes `'totp'`, `'backup-code'`, `'webauthn'` with a `webauthn` response, or `'passkey'` with a `passkey` assertion begun by `beginProvider('passkey', { sessionId })`, is rate limited per identity, and rotates to an AAL 2 session. A wrong code throws `AUTH_INVALID_CREDENTIALS`.
 - A challenge lasts five minutes and survives a wrong code. The answer that opens its session spends it, revokes `previousSid` and emits `signin.success`. A spent, expired or retired challenge, and a token no sign-in issued, throw `AUTH_UNAUTHENTICATED`. A newer challenge for the identity retires it, and so does a password reset.
 - A live session's step-up leaves the old session valid, for another tab still holding it.
+- An [impersonation](#impersonation) cannot step up: `completeStepUp` throws `AUTH_IMPERSONATE_FORBIDDEN` before it reads the code, so the code stays unspent, and `checkStepUp` answers `satisfied: false` with no methods.
 
 See [Adding MFA](/duck-auth/guides/mfa).
 
@@ -64,6 +65,7 @@ await auth.flows.completePasswordReset({ token, newPassword })
 - The request answers `{ ok: true }` whether or not the address exists, and mails a `password-reset` link through [Delivery](/duck-auth/core/delivery) when it does.
 - Completing it spends the token, revokes every session of the account, then sets the password. A bad token throws `AUTH_RECOVERY_TOKEN_INVALID`, an old one `AUTH_RECOVERY_TOKEN_EXPIRED`.
 - When the account has any factor beside the password (a TOTP, backup codes, a WebAuthn-MFA key or a passkey), a mailed link alone is not enough: it throws `AUTH_RECOVERY_REQUIRES_MFA` with the `methods`, until the call carries `currentSid` of a fresh AAL 2 session of the same account. That session is rotated rather than revoked, and its replacement comes back in `intents`.
+- Completed with a `currentSid` that is an impersonation of the account, it throws `AUTH_IMPERSONATE_FORBIDDEN` before the link is spent or any session is signed out.
 - The link proves the address, so an account whose address was not verified is marked `emailVerified`. Unless the call carries a session of that account, whatever else is attached to it is removed first: its linked providers and its credentials, in every tenant. Until then, anyone could have signed up with that address.
 
 ## Email verification
@@ -135,7 +137,8 @@ const back = await auth.flows.releaseImpersonation(acting.sid)
 - The session lives at most an hour, emits `identity.impersonated`, and cannot impersonate again or target the operator.
 - It is in the tenant of the operator's session, and so is the session `releaseImpersonation` hands back. Name that tenant with `tenantId`: naming another, or none for an operator session in one, throws `AUTH_UNAUTHENTICATED`.
 - Signing the operator out ends it: `sessions.revokeAllForIdentity`, `revokeAllForIdentities` and `revokeAllExcept` of the operator end every impersonation they hold, and so does a change of their password. `resolveSession` answers null for one whose operator is soft-deleted or erased, and `impersonate` refuses such an operator with `AUTH_UNAUTHENTICATED`. A session store of your own needs [`listActingBy`](/duck-auth/adapters#writing-your-own) for this: without it `impersonate` throws `AUTH_MISCONFIGURED`.
-- `releaseImpersonation` ends it and mints the operator a session of their own, or answers `session: null` when the operator's account went away meanwhile.
+- It stays at AAL 1. Every call that takes a `session` to change a factor or credential refuses it with `AUTH_IMPERSONATE_FORBIDDEN`, even on an account with no second factor, and so does `completeStepUp`. A support tool that changes a customer's credentials belongs on an admin path outside the impersonation.
+- `releaseImpersonation` ends it and mints the operator a session of their own, or answers `session: null` when the operator's account went away meanwhile. It also ends every other row of the same impersonation, such as one an earlier step-up kept.
 
 ## Linking a provider
 
@@ -153,4 +156,4 @@ await auth.flows.unlinkProvider({ identityId: identity.id, providerId: 'oauth:gi
 
 A link is a permanent way to sign in, so `authorize` must answer `false` unless `providerSub` came from a token exchange your own code performed. Both take a `tenantId`, the tenant the link signs in to, and link or unlink with no tenant without one. Linking a second account at a provider the identity already holds in that tenant throws `AUTH_PROVIDER_TAKEN`; unlink the first. `unlinkProvider` refuses the last way into the tenant unless `allowLockout` is set, which is for deletion and admin overrides.
 
-Both take the caller's `session`. Once the account has a factor beside the password in the link's tenant, each throws `AUTH_MFA_REQUIRED` unless that session is the account's own, [stepped up](#step-up) to AAL 2 in that tenant and still fresh. `allowLockout` lifts the last-way-in guard only, never this one; an admin changing such an account goes [through the store](/duck-auth/core/identities#provider-links).
+Both take the caller's `session`. Once the account has a factor beside the password in the link's tenant, each throws `AUTH_MFA_REQUIRED` unless that session is the account's own, [stepped up](#step-up) to AAL 2 in that tenant and still fresh. An acting session throws `AUTH_IMPERSONATE_FORBIDDEN` instead. `allowLockout` lifts the last-way-in guard only, never this one; an admin changing such an account goes [through the store](/duck-auth/core/identities#provider-links).

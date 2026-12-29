@@ -75,7 +75,11 @@ app.post('/api/account/delete', async (req, res) => {
   if (!resolved) return res.status(401).end()
 
   const need = await auth.flows.checkStepUp(resolved.session, { methods: ['totp', 'backup-code'], freshness: 5 * 60_000 })
-  if (!need.satisfied) return res.status(403).json({ code: 'AUTH_STEP_UP_REQUIRED', methods: need.methods })
+  if (!need.satisfied) {
+    // No method satisfies an impersonation, so it gets no prompt.
+    if (need.methods.length === 0) return res.status(403).json({ error: 'Forbidden' })
+    return res.status(403).json({ code: 'AUTH_STEP_UP_REQUIRED', methods: need.methods })
+  }
 
   await deleteAccount(resolved.session.identityId)
   res.status(204).end()
@@ -95,6 +99,7 @@ app.post('/api/step-up', async (req, res) => {
 ```
 
 - `checkStepUp` asks for AAL 2 by default. `freshness` also asks that the last factor be recent; `need.reason` is `mfa-required` or `fresh-required`.
+- For an impersonation `need.methods` is empty: no factor satisfies it, since `completeStepUp` refuses an acting session with `AUTH_IMPERSONATE_FORBIDDEN`. So answer 403 without a prompt.
 - `completeStepUp` checks the code against the session's own tenant, is rate limited per identity, and rotates to an AAL 2 session. `applyIntents` sets its cookie; the client then retries the action.
 - Step up through `completeStepUp`, not a route over `auth.mfa.verifyTotp`: that has no rate limit and answers every guess, a six-digit oracle for anyone holding the password. If you do expose one, consume `auth.limiter` on `stepup:${identityId}` first, the bucket `completeStepUp` spends.
 - A passkey steps up too. Begin it with `auth.flows.beginProvider('passkey', { sessionId, email })` and pass `{ method: 'passkey', passkey: { sessionId, response } }`; the passkey has to be the session's own and verify the user.
@@ -115,6 +120,7 @@ const codes = await auth.mfa.regenerateBackupCodes(identityId, session)
 - Backup codes are a factor of their own. `removeTotp` leaves them, so the account still needs a step-up until `removeBackupCodes` runs too.
 - `removeTotp` and `removeWebauthnMfa` also revoke every remembered device and emit `mfa.removed`. `regenerateBackupCodes` revokes the old codes.
 - A ceremony of two calls asks at both, so one begun stepped up cannot finish once the session lapses.
+- An acting session cannot enroll, remove or regenerate a factor, even on an account with a password alone: each call throws `AUTH_IMPERSONATE_FORBIDDEN`.
 - A password reset asks the same of an account with any factor beside the password: `completePasswordReset` throws `AUTH_RECOVERY_REQUIRES_MFA` without a stepped-up `currentSid`.
 - Someone who has lost every factor cannot step up, so recovering the account is an operator's job against the store.
 
