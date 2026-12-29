@@ -10,6 +10,7 @@ import {
   iamErrorToAuditString,
   iamExtractEnvironment,
   iamOptionalStringField,
+  iamRequestHeader,
   iamRequireStringField,
   iamRunAccessCheck,
 } from '../index'
@@ -283,5 +284,27 @@ describe('the admin body readers read only the fields the body holds', () => {
       delete proto.roleId
       delete proto.scope
     }
+  })
+})
+
+// The csrfCheck sample read `req.headers.origin`, which is no header on a fetch Request, and its pages read
+// `req.headers.get`, which throws on Express, Nest and Hono, so the admin UI it was meant to let in got 403.
+describe('iamRequestHeader reads a header from every request shape', () => {
+  it.each([
+    ['an Express or Nest request', { headers: { Origin: 'https://admin.example.com' } }],
+    ['a node request with a repeated header', { headers: { origin: ['https://admin.example.com', 'https://x.test'] } }],
+    ['a fetch Request', new Request('https://api.example.com/', { headers: { origin: 'https://admin.example.com' } })],
+    [
+      'a hono context',
+      { req: { header: (name: string) => (name === 'origin' ? 'https://admin.example.com' : undefined) } },
+    ],
+  ])('on %s, in any letter case', (_label, req) => {
+    expect(iamRequestHeader(req, 'origin')).toBe('https://admin.example.com')
+    expect(iamRequestHeader(req, 'Origin')).toBe('https://admin.example.com')
+    expect(iamRequestHeader(req, 'referer')).toBeUndefined()
+  })
+
+  it('gives undefined for what is no request', () => {
+    for (const req of [undefined, null, 'GET /', 7, {}]) expect(iamRequestHeader(req, 'origin')).toBeUndefined()
   })
 })

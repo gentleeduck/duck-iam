@@ -30,7 +30,11 @@ export namespace IamAdminAudit {
     action: Action
     /** Semantic noun. */
     target: Target
-    /** Optional identifier of the target object (e.g. policy id, subject id). */
+    /**
+     * Optional identifier of the target object: the policy or role id, or on a subject route the subject id.
+     * SECURITY: {@link IOptions.redactPath} does not reach it, so a subject route's event names the subject here
+     * unredacted; drop it in the hook when the sink must not see subject ids.
+     */
     targetId?: string
     /** Event timestamp from `Date.now()`. */
     ts: number
@@ -61,8 +65,8 @@ export namespace IamAdminAudit {
      *
      * @example
      * ```ts
-     * // Replace the last segment with `:id`.
-     * redactPath: (p) => p.replace(/\/[^/]+$/, '/:id')
+     * // Replace the subject id in `/subjects/:id/roles/...` with `:id`.
+     * redactPath: (p) => p.replace(/(\/subjects\/)[^/]+/, '$1:id')
      * ```
      */
     redactPath?: (path: string) => string
@@ -95,7 +99,7 @@ export namespace IamAdminAudit {
      * const ADMIN_ORIGINS = new Set(['https://admin.example.com'])
      * iamAdminRouter(engine, {
      *   authorize,
-     *   csrfCheck: (req) => iamDefaultCsrfCheck(req) || ADMIN_ORIGINS.has((req as Request).headers.origin ?? ''),
+     *   csrfCheck: (req) => iamDefaultCsrfCheck(req) || ADMIN_ORIGINS.has(iamRequestHeader(req, 'origin') ?? ''),
      * })
      * ```
      */
@@ -205,6 +209,18 @@ function readHeader(req: unknown, name: string): string | undefined {
     if (found !== undefined && found !== '') return found
   }
   return undefined
+}
+
+/**
+ * Reads a header from an Express, Nest or node request, a fetch `Request`, or a Hono context, in any letter case, as
+ * {@link iamDefaultCsrfCheck} reads it. For a `csrfCheck` of your own, which is handed any of the three.
+ *
+ * @param req - The request, or a Hono context.
+ * @param name - The header's name.
+ * @returns The first non-empty value, or `undefined`.
+ */
+export function iamRequestHeader(req: unknown, name: string): string | undefined {
+  return readHeader(req, name.toLowerCase())
 }
 
 /** A string field of the request, or of a hono context's `c.req`. */
