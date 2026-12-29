@@ -16,7 +16,8 @@ const boom = () => {
 }
 
 function engine() {
-  const adapter = new IamMemoryAdapter({
+  // Typed for 'delete' as well, which no role grants, so the guards below are denied.
+  const adapter = new IamMemoryAdapter<'read' | 'delete', 'post', 'viewer'>({
     assignments: { u1: ['viewer'] },
     roles: [{ id: 'viewer', name: 'Viewer', permissions: [{ action: 'read', resource: 'post' }] }],
   })
