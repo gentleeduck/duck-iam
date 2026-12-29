@@ -90,7 +90,7 @@ describe('IAdmin batch writes', () => {
     await new IamEngine({ adapter }).admin.assignRoles([
       { roleId: 'admin', subjectId: 'u1' },
       { roleId: 'admin', subjectId: 'u2' },
-      { roleId: 'editor', subjectId: 'u1' },
+      { roleId: 'editor', subjectId: 'u3' },
     ])
     expect(asked.mock.calls.map(([id]) => id)).toEqual(['admin', 'editor'])
   })
@@ -174,9 +174,11 @@ describe('IAdmin batch writes', () => {
       const viewer = { id: 'viewer', name: 'Viewer', permissions: [] }
       const full = new IamMemoryAdapter({ roles: [viewer, ...GRANTABLE] })
       const adapter: IamMemoryAdapter = Object.assign(Object.create(full), { updateAssignmentScope: undefined })
+      Object.assign(adapter, { withClient: () => adapter })
       // One of them stays, and of those that move one stands in the middle of the list and one at its end.
       for (const role of ['viewer', 'admin', 'editor']) await full.assignRole('u1', role, fromScope)
-      const result = await new IamEngine({ adapter }).admin.moveRoleScopes([
+      // Two roles of one subject move only inside a transaction.
+      const result = await new IamEngine({ adapter }).withTransaction({}).admin.moveRoleScopes([
         { fromScope, roleId: 'admin', subjectId: 'u1', toScope: 'org-2' },
         { fromScope, roleId: 'editor', subjectId: 'u1', toScope: 'org-2' },
         { fromScope, roleId: 'admin', subjectId: 'u2', toScope: 'org-2' },
@@ -453,8 +455,10 @@ describe('IAdmin revokes the engine cannot read as written', () => {
 })
 
 // A batch written row by row is seen half done by a check between two rows. A grant written before the ban beside it,
-// or a ban revoked before the grant beside it, allowed in that gap what neither end of the batch allows.
-describe('IAdmin batch rows written one by one', () => {
+// or a ban revoked before the grant beside it, allowed in that gap what neither end of the batch allows, and no order
+// of the rows closes every such gap. Where neither one statement nor a transaction makes the batch whole, a batch that
+// gives one subject more than one role is refused before any write.
+describe('IAdmin batch that gives one subject more than one role', () => {
   const ADMIN: AccessControl.IRole = {
     id: 'admin',
     name: 'Admin',
@@ -478,263 +482,76 @@ describe('IAdmin batch rows written one by one', () => {
     targets: { roles: ['banned'] },
   }
   const POST = { attributes: {}, type: 'post' }
+  const BAN_AND_GRANT = [
+    { roleId: 'admin', subjectId: 'bob' },
+    { roleId: 'banned', subjectId: 'bob' },
+  ]
+  const notAtomic = { code: 'IAM_ENGINE_BATCH_NOT_ATOMIC', meta: { subjectId: 'bob' } }
 
-  /** A memory adapter that asks, after each grant or revoke it writes, whether bob may edit a post. */
-  function watched() {
+  /** A memory adapter, with no one-statement batch form, that records each grant and revoke it writes. */
+  function store() {
     const adapter = new IamMemoryAdapter({ policies: [BAN], roles: [ADMIN, BANNED] })
-    const reader = new IamEngine({ adapter, cacheTTL: 0, mode: 'production' })
-    const seen: string[] = []
-    const after = async (what: string) => {
-      seen.push(`${what}: ${(await reader.can('bob', 'edit', POST)) ? 'allow' : 'deny'}`)
-    }
-    const assign = adapter.assignRole.bind(adapter)
-    const revoke = adapter.revokeRole.bind(adapter)
-    adapter.assignRole = async (subjectId, roleId, scope, opts) => {
-      await assign(subjectId, roleId, scope, opts)
-      await after(`+${roleId}`)
-    }
-    adapter.revokeRole = async (subjectId: string, roleId: string, scope?: string) => {
-      await revoke(subjectId, roleId, scope)
-      await after(`-${roleId}`)
-    }
-    return { adapter, engine: new IamEngine({ adapter, mode: 'production' }), seen }
-  }
-
-  it('assignRoles writes a ban before the grant beside it, so no check between them allows', async () => {
-    const { engine, seen } = watched()
-    const result = await engine.admin.assignRoles([
-      { roleId: 'admin', subjectId: 'bob' },
-      { roleId: 'banned', subjectId: 'bob' },
-    ])
-    expect(seen).toEqual(['+banned: deny', '+admin: deny'])
-    expect(result.outcomes.map((o) => o.row.roleId)).toEqual(['admin', 'banned'])
-  })
-
-  it('revokeRoles revokes a grant before the ban beside it, so no check between them allows', async () => {
-    const { adapter, engine, seen } = watched()
-    await IamMemoryAdapter.prototype.assignRole.call(adapter, 'bob', 'admin')
-    await IamMemoryAdapter.prototype.assignRole.call(adapter, 'bob', 'banned')
-    await engine.admin.revokeRoles([
-      { roleId: 'banned', subjectId: 'bob' },
-      { roleId: 'admin', subjectId: 'bob' },
-    ])
-    expect(seen).toEqual(['-admin: deny', '-banned: deny'])
-  })
-
-  it('keeps the order of the rows of one role, so the last of two grants of one triple still lands last', async () => {
-    const { adapter, engine } = watched()
     const written: string[] = []
     const assign = adapter.assignRole.bind(adapter)
-    adapter.assignRole = async (subjectId, roleId, scope, opts) => {
-      written.push(`${roleId}@${scope}`)
-      await assign(subjectId, roleId, scope, opts)
-    }
-    await engine.admin.assignRoles([
-      { roleId: 'admin', scope: 'a', subjectId: 'bob' },
-      { roleId: 'banned', scope: 'b', subjectId: 'bob' },
-      { roleId: 'admin', scope: 'c', subjectId: 'bob' },
-      { roleId: 'banned', scope: 'd', subjectId: 'bob' },
-    ])
-    expect(written).toEqual(['banned@b', 'banned@d', 'admin@a', 'admin@c'])
-  })
-
-  it('orders by the roles alone, so a batch is ordered when the policies cannot be read', async () => {
-    const { adapter, engine, seen } = watched()
-    await IamMemoryAdapter.prototype.assignRole.call(adapter, 'bob', 'admin')
-    await IamMemoryAdapter.prototype.assignRole.call(adapter, 'bob', 'banned')
-    adapter.listPolicies = async () => {
-      throw new Error('policies table down')
-    }
-    await engine.admin.revokeRoles([
-      { roleId: 'banned', subjectId: 'bob' },
-      { roleId: 'admin', subjectId: 'bob' },
-    ])
-    expect(seen.map((s) => s.split(':')[0])).toEqual(['-admin', '-banned'])
-  })
-
-  // A revoke is never held up by a read; a role it cannot read goes first, as a grant would.
-  it('revokes a role it cannot read first, rather than refuse the revoke', async () => {
-    const { adapter, engine, seen } = watched()
-    await IamMemoryAdapter.prototype.assignRole.call(adapter, 'bob', 'admin')
-    await IamMemoryAdapter.prototype.assignRole.call(adapter, 'bob', 'banned')
-    const getRole = adapter.getRole.bind(adapter)
-    adapter.getRole = async (roleId) => {
-      if (roleId === 'admin') throw new Error('roles table down')
-      return getRole(roleId)
-    }
-    await engine.admin.revokeRoles([
-      { roleId: 'banned', subjectId: 'bob' },
-      { roleId: 'admin', subjectId: 'bob' },
-    ])
-    expect(seen.map((s) => s.split(':')[0])).toEqual(['-admin', '-banned'])
-  })
-})
-
-// A plain grant written before a role that grants and carries a deny, beside it, allowed in that gap what the batch
-// denies. Rows are written in three ranks: bans, then roles that carry a deny or cannot be read, then the rest.
-describe('IAdmin batch rows ranked by what the policies say of each role', () => {
-  const ADMIN: AccessControl.IRole = { id: 'admin', name: 'A', permissions: [{ action: 'edit', resource: 'post' }] }
-  const BANNED: AccessControl.IRole = { id: 'banned', name: 'B', permissions: [] }
-  const CONTRACTOR: AccessControl.IRole = {
-    id: 'contractor',
-    name: 'C',
-    permissions: [{ action: 'read', resource: 'post' }],
-  }
-  const LEAD: AccessControl.IRole = { id: 'lead', inherits: ['contractor'], name: 'L', permissions: [] }
-  const denyOf = (id: string, roles?: string[]): AccessControl.IPolicy => ({
-    algorithm: 'deny-overrides',
-    id,
-    name: id,
-    rules: [
-      {
-        actions: ['edit'],
-        conditions: { all: [{ field: 'action', operator: 'eq', value: 'edit' }] },
-        effect: 'deny',
-        id: `${id}-rule`,
-        priority: 100,
-        resources: ['post'],
-      },
-    ],
-    ...(roles && { targets: { roles } }),
-  })
-  const BAN = denyOf('p-ban', ['banned'])
-  const NO_EDIT_FOR_CONTRACTORS = denyOf('p-contractor', ['contractor'])
-  const POST = { attributes: {}, type: 'post' }
-
-  /** A memory adapter that asks, after each write, whether bob may edit a post, and counts its policy reads. */
-  function watched(policies: AccessControl.IPolicy[] = [BAN, NO_EDIT_FOR_CONTRACTORS]) {
-    const adapter = new IamMemoryAdapter({ policies, roles: [ADMIN, BANNED, CONTRACTOR, LEAD] })
-    const reader = new IamEngine({ adapter, cacheTTL: 0, mode: 'production' })
-    const seen: string[] = []
-    // The reader's own reads are not counted.
-    let reading = false
-    let policyReads = 0
-    const list = adapter.listPolicies.bind(adapter)
-    adapter.listPolicies = async (opts) => {
-      if (!reading) policyReads += 1
-      return list(opts)
-    }
-    const after = async (what: string) => {
-      reading = true
-      try {
-        seen.push(`${what}: ${(await reader.can('bob', 'edit', POST)) ? 'allow' : 'deny'}`)
-      } finally {
-        reading = false
-      }
-    }
-    const assign = adapter.assignRole.bind(adapter)
     const revoke = adapter.revokeRole.bind(adapter)
     adapter.assignRole = async (subjectId, roleId, scope, opts) => {
+      written.push(`+${subjectId}:${roleId}${scope ? `@${scope}` : ''}`)
       await assign(subjectId, roleId, scope, opts)
-      await after(`+${roleId}`)
     }
     adapter.revokeRole = async (subjectId: string, roleId: string, scope?: string) => {
+      written.push(`-${subjectId}:${roleId}${scope ? `@${scope}` : ''}`)
       await revoke(subjectId, roleId, scope)
-      await after(`-${roleId}`)
     }
-    return { adapter, engine: new IamEngine({ adapter, mode: 'production' }), policyReads: () => policyReads, seen }
+    return { adapter, engine: new IamEngine({ adapter, mode: 'production' }), written }
   }
-  const order = (seen: readonly string[]) => seen.map((line) => line.split(':')[0])
 
-  it('assignRoles writes a role that grants and carries a deny before a plain grant beside it', async () => {
-    const { engine, seen } = watched()
-    await engine.admin.assignRoles([
-      { roleId: 'admin', subjectId: 'bob' },
-      { roleId: 'contractor', subjectId: 'bob' },
-    ])
-    expect(seen).toEqual(['+contractor: deny', '+admin: deny'])
+  it('assignRoles refuses a ban and a grant of one subject outside a transaction, and writes nothing', async () => {
+    const { adapter, engine, written } = store()
+    await expect(engine.admin.assignRoles(BAN_AND_GRANT)).rejects.toMatchObject(notAtomic)
+    expect(written).toEqual([])
+    expect(await adapter.getSubjectRoles('bob')).toEqual([])
   })
 
-  it('revokeRoles takes a plain grant before a role that carries a deny beside it', async () => {
-    const { adapter, engine, seen } = watched()
+  it('revokeRoles refuses a ban and a grant of one subject outside a transaction, and removes nothing', async () => {
+    const { adapter, engine, written } = store()
     await IamMemoryAdapter.prototype.assignRole.call(adapter, 'bob', 'admin')
-    await IamMemoryAdapter.prototype.assignRole.call(adapter, 'bob', 'contractor')
-    await engine.admin.revokeRoles([
-      { roleId: 'contractor', subjectId: 'bob' },
-      { roleId: 'admin', subjectId: 'bob' },
-    ])
-    expect(seen).toEqual(['-admin: deny', '-contractor: deny'])
+    await IamMemoryAdapter.prototype.assignRole.call(adapter, 'bob', 'banned')
+    await expect(engine.admin.revokeRoles(BAN_AND_GRANT)).rejects.toMatchObject(notAtomic)
+    expect(written).toEqual([])
+    expect(await engine.can('bob', 'edit', POST)).toBe(false)
   })
 
-  it('ranks a role that inherits one a deny targets with the roles that carry a deny', async () => {
-    const { engine, seen } = watched()
-    await engine.admin.assignRoles([
-      { roleId: 'admin', subjectId: 'bob' },
-      { roleId: 'lead', subjectId: 'bob' },
-    ])
-    expect(order(seen)).toEqual(['+lead', '+admin'])
-  })
-
-  it('writes bans, then roles that carry a deny, then the rest', async () => {
-    const { engine, seen } = watched()
-    await engine.admin.assignRoles([
-      { roleId: 'admin', subjectId: 'bob' },
-      { roleId: 'contractor', subjectId: 'bob' },
-      { roleId: 'banned', subjectId: 'bob' },
-    ])
-    expect(order(seen)).toEqual(['+banned', '+contractor', '+admin'])
-  })
-
-  it('ranks every role that grants with the ones that carry a deny when a condition reads the subject roles', async () => {
-    const byCondition: AccessControl.IPolicy = {
-      ...denyOf('p-by-condition'),
-      rules: [
-        {
-          actions: ['edit'],
-          conditions: { all: [{ field: 'subject.roles', operator: 'contains', value: 'intern' }] },
-          effect: 'deny',
-          id: 'by-condition',
-          priority: 100,
-          resources: ['post'],
-        },
-      ],
-    }
-    const { engine, seen } = watched([BAN, byCondition])
-    await engine.admin.assignRoles([
-      { roleId: 'admin', subjectId: 'bob' },
-      { roleId: 'banned', subjectId: 'bob' },
-      { roleId: 'contractor', subjectId: 'bob' },
-    ])
-    expect(order(seen)).toEqual(['+banned', '+admin', '+contractor'])
-  })
-
-  it('ranks every role that grants with the ones that carry a deny when the policies cannot be read', async () => {
-    const { adapter, engine, seen } = watched()
-    adapter.listPolicies = async () => {
-      throw new Error('policies table down')
-    }
-    await engine.admin.assignRoles([
-      { roleId: 'admin', subjectId: 'bob' },
-      { roleId: 'banned', subjectId: 'bob' },
-      { roleId: 'contractor', subjectId: 'bob' },
-    ])
-    expect(order(seen)).toEqual(['+banned', '+admin', '+contractor'])
-  })
-
-  it('reads the policies once per batch, and only when a subject gets more than one role', async () => {
-    const { engine, policyReads } = watched()
-    await engine.admin.assignRoles([
-      { roleId: 'admin', subjectId: 'bob' },
-      { roleId: 'contractor', subjectId: 'bob' },
-      { roleId: 'admin', subjectId: 'carol' },
-      { roleId: 'contractor', subjectId: 'carol' },
-    ])
-    expect(policyReads()).toBe(1)
-    await engine.admin.assignRoles([
-      { roleId: 'admin', subjectId: 'dave' },
-      { roleId: 'contractor', subjectId: 'erin' },
-    ])
-    expect(policyReads()).toBe(1)
-  })
-
-  it('reads no policies inside a transaction, where no check sees a row before the commit', async () => {
-    const { adapter, engine, policyReads } = watched()
+  it('writes the same batch inside withTransaction', async () => {
+    const { adapter, engine } = store()
     Object.assign(adapter, { withClient: () => adapter })
-    await engine.withTransaction({}).admin.assignRoles([
-      { roleId: 'admin', subjectId: 'bob' },
-      { roleId: 'contractor', subjectId: 'bob' },
+    const tx = engine.withTransaction({})
+    await tx.admin.assignRoles(BAN_AND_GRANT)
+    await tx.pending.flush()
+    expect((await adapter.getSubjectRoles('bob')).sort()).toEqual(['admin', 'banned'])
+    expect(await engine.can('bob', 'edit', POST)).toBe(false)
+  })
+
+  it('writes the same batch in one statement where the adapter has one', async () => {
+    const { adapter, engine, written } = store()
+    Object.assign(adapter, {
+      assignRoleMany: async (rows: readonly { subjectId: string; roleId: string; scope?: string }[]) => {
+        for (const r of rows) await IamMemoryAdapter.prototype.assignRole.call(adapter, r.subjectId, r.roleId, r.scope)
+        return rows.map(() => 1)
+      },
+    })
+    await engine.admin.assignRoles(BAN_AND_GRANT)
+    expect(written).toEqual([])
+    expect((await adapter.getSubjectRoles('bob')).sort()).toEqual(['admin', 'banned'])
+  })
+
+  it('writes a batch with one role per subject row by row, in the order given', async () => {
+    const { engine, written } = store()
+    await engine.admin.assignRoles([
+      { roleId: 'admin', scope: 'a', subjectId: 'bob' },
+      { roleId: 'banned', subjectId: 'carol' },
+      { roleId: 'admin', scope: 'c', subjectId: 'bob' },
     ])
-    expect(policyReads()).toBe(0)
+    expect(written).toEqual(['+bob:admin@a', '+carol:banned', '+bob:admin@c'])
   })
 })
 
@@ -753,7 +570,7 @@ describe('IAdmin moveRoleScopes over an adapter that checks the role of each mov
     await expect(
       engine.admin.moveRoleScopes([
         { fromScope: 'org-1', roleId: 'editor', subjectId: 'u1', toScope: 'org-2' },
-        { fromScope: 'org-1', roleId: 'ghost', subjectId: 'u1', toScope: 'org-2' },
+        { fromScope: 'org-1', roleId: 'ghost', subjectId: 'u2', toScope: 'org-2' },
       ]),
     ).rejects.toMatchObject({ code: 'IAM_ROLE_NOT_FOUND' })
     expect(await adapter.getSubjectScopedRoles('u1')).toEqual([{ role: 'editor', scope: 'org-1' }])

@@ -331,14 +331,32 @@ export function runEngineCapabilityCompliance(
 
         const result = await engine.admin.assignRoles([
           { roleId: 'editor', subjectId: 'user-1' },
-          { roleId: 'viewer', scope: 'org-1', subjectId: 'user-1' },
+          { roleId: 'viewer', scope: 'org-1', subjectId: 'user-2' },
         ])
 
         expect(result.applied).toBe(2)
-        expect(await holdings(adapter, 'user-1')).toEqual({
-          global: ['editor'],
-          scoped: [{ role: 'viewer', scope: 'org-1' }],
+        expect(await holdings(adapter, 'user-1')).toEqual({ global: ['editor'], scoped: [] })
+        expect(await holdings(adapter, 'user-2')).toEqual({ global: [], scoped: [{ role: 'viewer', scope: 'org-1' }] })
+      })
+
+      // Written one row after another, a check between two rows of one subject could see a grant without the ban
+      // beside it, so such a batch is written in one statement or refused outside a transaction.
+      it('gives one subject two roles in one statement, or refuses the batch and writes nothing', async () => {
+        const { adapter, engine } = await harness(factory)
+        const rows = [
+          { roleId: 'editor', subjectId: 'user-1' },
+          { roleId: 'viewer', scope: 'org-1', subjectId: 'user-1' },
+        ] as const
+
+        if (adapter.assignRoleMany) {
+          expect((await engine.admin.assignRoles(rows)).applied).toBe(2)
+          return
+        }
+        await expect(engine.admin.assignRoles(rows)).rejects.toMatchObject({
+          code: 'IAM_ENGINE_BATCH_NOT_ATOMIC',
+          meta: { subjectId: 'user-1' },
         })
+        expect(await holdings(adapter, 'user-1')).toEqual({ global: [], scoped: [] })
       })
 
       it('an already-granted row is still applied - the postcondition holds either way', async () => {
@@ -473,15 +491,39 @@ export function runEngineCapabilityCompliance(
         const { adapter, engine } = await harness(factory)
         await adapter.assignRole('user-1', 'editor')
         await adapter.assignRole('user-1', 'editor', 'org-1')
-        await adapter.assignRole('user-1', 'viewer', 'org-1')
+        await adapter.assignRole('user-2', 'viewer', 'org-1')
 
         const result = await engine.admin.revokeRoles([
           { roleId: 'editor', subjectId: 'user-1' },
-          { roleId: 'viewer', scope: 'org-1', subjectId: 'user-1' },
+          { roleId: 'viewer', scope: 'org-1', subjectId: 'user-2' },
         ])
 
         expect(result.applied).toBe(2)
         expect(await holdings(adapter, 'user-1')).toEqual({ global: [], scoped: [] })
+        expect(await holdings(adapter, 'user-2')).toEqual({ global: [], scoped: [] })
+      })
+
+      it('takes two roles of one subject in one statement, or refuses the batch and removes nothing', async () => {
+        const { adapter, engine } = await harness(factory)
+        await adapter.assignRole('user-1', 'editor')
+        await adapter.assignRole('user-1', 'viewer', 'org-1')
+        const rows = [
+          { roleId: 'editor', subjectId: 'user-1' },
+          { roleId: 'viewer', scope: 'org-1', subjectId: 'user-1' },
+        ] as const
+
+        if (adapter.revokeRoleMany) {
+          expect((await engine.admin.revokeRoles(rows)).applied).toBe(2)
+          return
+        }
+        await expect(engine.admin.revokeRoles(rows)).rejects.toMatchObject({
+          code: 'IAM_ENGINE_BATCH_NOT_ATOMIC',
+          meta: { subjectId: 'user-1' },
+        })
+        expect(await holdings(adapter, 'user-1')).toEqual({
+          global: ['editor'],
+          scoped: [{ role: 'viewer', scope: 'org-1' }],
+        })
       })
 
       it('revoking a grant that was never there changes nothing and creates nothing', async () => {

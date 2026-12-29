@@ -104,6 +104,13 @@ export const IAM_ERRORS = {
   IAM_ENGINE_INTERPRETER_DISAGREEMENT: detail<{ compiled: boolean; interpreted: boolean; detail: string }>(500),
   IAM_ENGINE_EXPLAIN_UNAVAILABLE: 500,
   IAM_ENGINE_BATCH_TOO_LARGE: detail<{ count: number; limit: number }>(400),
+  /**
+   * `admin.assignRoles` or `admin.revokeRoles` refused, nothing written: the adapter has no one-statement form of the
+   * batch, the call is outside `withTransaction`, and the batch gives `subjectId` more than one role. Written one row
+   * after another, a check in between could see a grant without the ban beside it. Run the batch in
+   * `withTransaction`, or make one call per role.
+   */
+  IAM_ENGINE_BATCH_NOT_ATOMIC: detail<{ subjectId: string; constraint: string }>(400),
   IAM_ENGINE_ADAPTER_NOT_TRANSACTIONAL: 500,
   /** A call failed with a value that throws when it is read. The check it belongs to is denied. */
   IAM_ENGINE_REJECTION_UNREADABLE: 500,
@@ -115,11 +122,14 @@ export const IAM_ERRORS = {
    * would take the role at every scope too. The engine writes every grant at its new scope first and takes every grant
    * from its old one second, so between the two a check at each scope sees what the subject held before and after
    * together. `'not-atomic'`: refused, nothing written, outside `withTransaction`, as the two scopes may be one row to
-   * the store (they differ only in case, accents or trailing spaces). `'restored'`: the store refused a new
+   * the store (they differ only in case, accents or trailing spaces), or a `moveRoleScopes` batch moves more than one
+   * role of `subjectId`, which no store moves in one statement; run it in `withTransaction`, or make one call per role.
+   * `'restored'`: the store refused a new
    * grant, and the ones written before it were taken back, so the subject holds what it held. `'unsettled'`: a write
    * failed in a way that may still land, a take-back failed, a grant at its old scope could not be taken, or one at its
    * new scope could not be written again after the store took the two scopes for one. The subject may hold the role at
-   * both scopes, or at neither until a write lands. `'lost'` is no longer thrown.
+   * both scopes, or at neither until a write lands. After such a failure nothing more is written, and `unsettled`
+   * lists every move of the call not done. `'lost'` is no longer thrown.
    * The Redis adapter moves a grant itself, in one Lua script. `'no-eval'`: refused, nothing written, as the client has
    * no `eval` or the server refuses it. Give the client `eval` and its Redis user `+eval`. Failing that, revoke the grant
    * with its scope named, never with none, which takes the role at every scope, then grant it at the new one; the moved
@@ -138,6 +148,9 @@ export const IAM_ERRORS = {
       | 'unsettled'
       | 'no-eval'
       | 'unread'
+    subjectId?: string
+    constraint?: string
+    unsettled?: readonly { subjectId: string; roleId: string; fromScope: string; toScope?: string }[]
   }>(500),
   IAM_CACHE_CONFIG_INVALID: detail<{ field: 'maxSize' | 'ttlMs'; got: number; constraint: string }>(500),
   IAM_DT_FLOW_BUFFER_SIZE_INVALID: detail<{ got: number }>(500),

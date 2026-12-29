@@ -815,8 +815,9 @@ describe.each(moves)('%s of a ban, to a scope the store may take for the old one
   })
 })
 
-// A batch that moved a ban and a grant of one subject left a scope with the grant and no ban, in either row order.
-// Every new grant is written first, bans before grants, then every old one is taken, grants before bans.
+// A batch that moved a ban and a grant of one subject left a scope with the grant and no ban, in either row order, and
+// no order of the rows closes every such gap. No store moves a batch in one statement, so outside a transaction a batch
+// that moves more than one role of a subject is refused before any write.
 describe('moveRoleScopes of a ban and a grant of one subject', () => {
   const rowsIn = (order: 'ban last' | 'ban first') => {
     const rows = [
@@ -825,68 +826,84 @@ describe('moveRoleScopes of a ban and a grant of one subject', () => {
     ]
     return order === 'ban last' ? rows : rows.reverse()
   }
+  const refused = { ...notAtomic, meta: { reason: 'not-atomic', subjectId: 'alice' } }
 
   it.each(['ban last', 'ban first'] as const)(
-    'grants both at the new scope, the ban first, then revokes both, the ban last, so no write allows an edit (%s)',
+    'refuses the batch outside a transaction and writes nothing, as two writes (%s)',
     async (order) => {
       const store = transactionalStore({ policies: [BAN], roles: [EDITOR, BANNED] })
       await holding(store, ['editor', 'org-1'], ['banned', 'org-1'])
       const { seen } = watching(store)
       const { engine, events } = engineOver(store)
 
-      const result = await engine.admin.moveRoleScopes(rowsIn(order))
-
-      expect(seen).toEqual(['+banned@org-2 dd', '+editor@org-2 dd', '-editor@org-1 dd', '-banned@org-1 dd'])
-      expect(result.outcomes.map((o) => o.row.roleId)).toEqual(rowsIn(order).map((r) => r.roleId))
-      expect(await store.getSubjectScopedRoles('alice')).toEqual([
-        { role: 'banned', scope: 'org-2' },
-        { role: 'editor', scope: 'org-2' },
-      ])
-      expect(events.map((e) => e.type)).toEqual(['role.scope-changed', 'role.scope-changed'])
+      await expect(engine.admin.moveRoleScopes(rowsIn(order))).rejects.toMatchObject(refused)
+      expect(seen).toEqual([])
+      expect(events).toEqual([])
     },
   )
 
-  // No order of one move after another closes the gap there; the batch is whole to a check only in a transaction.
-  it('moves such a batch over an adapter that moves each row itself, one row after another', async () => {
+  it('moves the batch inside a transaction, as two writes', async () => {
+    const store = transactionalStore({ policies: [BAN], roles: [EDITOR, BANNED] })
+    await holding(store, ['editor', 'org-1'], ['banned', 'org-1'])
+    const { engine, events } = engineOver(store)
+
+    const tx = engine.withTransaction(store)
+    const result = await tx.admin.moveRoleScopes(rowsIn('ban last'))
+    await tx.pending.flush()
+
+    expect(result.outcomes.map((o) => o.row.roleId)).toEqual(['editor', 'banned'])
+    expect(await store.getSubjectScopedRoles('alice')).toEqual([
+      { role: 'editor', scope: 'org-2' },
+      { role: 'banned', scope: 'org-2' },
+    ])
+    expect(events.map((e) => e.type)).toEqual(['role.scope-changed', 'role.scope-changed'])
+  })
+
+  it('refuses the batch over an adapter that moves each row itself, outside a transaction, and moves nothing', async () => {
     const adapter = new IamMemoryAdapter({ policies: [BAN], roles: [EDITOR, BANNED] })
+    Object.assign(adapter, { withClient: () => adapter })
     await holding(adapter, ['editor', 'org-1'], ['banned', 'org-1'])
     const engine = new IamEngine({ adapter, mode: 'production' })
 
-    await engine.admin.moveRoleScopes(rowsIn('ban last'))
+    await expect(engine.admin.moveRoleScopes(rowsIn('ban last'))).rejects.toMatchObject(refused)
+    expect(await adapter.getSubjectScopedRoles('alice')).toEqual([
+      { role: 'editor', scope: 'org-1' },
+      { role: 'banned', scope: 'org-1' },
+    ])
+
+    await engine.withTransaction(adapter).admin.moveRoleScopes(rowsIn('ban last'))
     expect(await adapter.getSubjectScopedRoles('alice')).toEqual([
       { role: 'editor', scope: 'org-2' },
       { role: 'banned', scope: 'org-2' },
     ])
   })
 
-  it('CONTROL: moves a batch of two grants of one subject over such an adapter', async () => {
+  it('refuses two grants of one subject as well, as their order is not read', async () => {
     const adapter = new IamMemoryAdapter({ roles: [EDITOR, CONTRACTOR] })
     await holding(adapter, ['editor', 'org-1'], ['contractor', 'org-1'])
     const engine = new IamEngine({ adapter, mode: 'production' })
 
-    await engine.admin.moveRoleScopes([
-      { fromScope: 'org-1', roleId: 'editor', subjectId: 'alice', toScope: 'org-2' },
-      { fromScope: 'org-1', roleId: 'contractor', subjectId: 'alice', toScope: 'org-2' },
-    ])
-    expect((await adapter.getSubjectScopedRoles('alice')).map((r) => r.scope)).toEqual(['org-2', 'org-2'])
+    await expect(
+      engine.admin.moveRoleScopes([
+        { fromScope: 'org-1', roleId: 'editor', subjectId: 'alice', toScope: 'org-2' },
+        { fromScope: 'org-1', roleId: 'contractor', subjectId: 'alice', toScope: 'org-2' },
+      ]),
+    ).rejects.toMatchObject(refused)
   })
-})
 
-// Within each stage a role that grants and carries a deny goes before a plain grant: added first, removed last.
-describe('moveRoleScopes of a plain grant and a role that carries a deny, of one subject', () => {
-  it('adds the role that carries a deny first and removes it last, so no write allows an edit', async () => {
-    const store = transactionalStore({ policies: [NO_EDIT_FOR_CONTRACTORS], roles: [EDITOR, CONTRACTOR] })
-    await holding(store, ['editor', 'org-1'], ['contractor', 'org-1'])
-    const { now, seen } = watching(store)
-    const { engine } = engineOver(store)
-    expect(await now()).toBe('dd')
+  it('CONTROL: moves one role of each of two subjects, and one role of a subject at two scopes', async () => {
+    const adapter = new IamMemoryAdapter({ roles: [EDITOR, BANNED] })
+    await holding(adapter, ['editor', 'org-1'], ['editor', 'org-3'])
+    await IamMemoryAdapter.prototype.assignRole.call(adapter, 'bob', 'banned', 'org-1')
+    const engine = new IamEngine({ adapter, mode: 'production' })
 
     await engine.admin.moveRoleScopes([
       { fromScope: 'org-1', roleId: 'editor', subjectId: 'alice', toScope: 'org-2' },
-      { fromScope: 'org-1', roleId: 'contractor', subjectId: 'alice', toScope: 'org-2' },
+      { fromScope: 'org-3', roleId: 'editor', subjectId: 'alice', toScope: 'org-4' },
+      { fromScope: 'org-1', roleId: 'banned', subjectId: 'bob', toScope: 'org-2' },
     ])
-
-    expect(seen).toEqual(['+contractor@org-2 dd', '+editor@org-2 dd', '-editor@org-1 dd', '-contractor@org-1 dd'])
+    expect((await adapter.getSubjectScopedRoles('alice')).map((r) => r.scope)).toEqual(['org-2', 'org-4'])
+    expect(await adapter.getSubjectScopedRoles('bob')).toEqual([{ role: 'banned', scope: 'org-2' }])
   })
 })
 
@@ -910,7 +927,13 @@ describe('moveRoleScopes when a removal fails after others landed', () => {
         { fromScope: 'org-1', roleId: 'editor', subjectId: 'alice', toScope: 'org-2' },
         { fromScope: 'org-3', roleId: 'editor', subjectId: 'bob', toScope: 'org-4' },
       ]),
-    ).rejects.toMatchObject({ cause: refusal, meta: { reason: 'unsettled' } })
+    ).rejects.toMatchObject({
+      cause: refusal,
+      meta: {
+        reason: 'unsettled',
+        unsettled: [{ fromScope: 'org-3', roleId: 'editor', subjectId: 'bob', toScope: 'org-4' }],
+      },
+    })
     expect(await store.getSubjectScopedRoles('alice')).toEqual([{ role: 'editor', scope: 'org-2' }])
     expect(events).toMatchObject([
       { fromScope: 'org-1', subjectId: 'alice', toScope: 'org-2', type: 'role.scope-changed' },
@@ -920,16 +943,59 @@ describe('moveRoleScopes when a removal fails after others landed', () => {
   })
 })
 
+// After a failure, writing a missing grant again could put a plain grant back before the ban beside it. Nothing is
+// written then: each grant is read, and the error lists every move not done.
+describe('moveRoleScopes after a removal fails', () => {
+  it('writes nothing more, and lists as unsettled a move whose new grant is missing', async () => {
+    const { store } = blindTo((scope) => scope.replace('_', '-'))
+    await holding(store, ['banned', 'org-1'])
+    await IamMemoryAdapter.prototype.assignRole.call(store, 'bob', 'editor', 'org-3')
+    const written: string[] = []
+    const assign = store.assignRole.bind(store)
+    const revoke = store.revokeRole.bind(store)
+    const refusal = fail('IAM_SCOPE_INVALID', { adapter: 'blind', reason: 'empty' })
+    store.assignRole = async (id, roleId, scope, opts) => {
+      written.push(`+${id}:${roleId}@${scope}`)
+      await assign(id, roleId, scope, opts)
+    }
+    store.revokeRole = async (id, roleId, scope) => {
+      written.push(`-${id}:${roleId}@${scope}`)
+      if (id === 'bob') throw refusal
+      await revoke(id, roleId, scope)
+    }
+    const { engine } = engineOver(store)
+
+    // Inside a transaction, as the case-alike scopes of alice's move are refused outside one.
+    const failed = engine.withTransaction(store).admin.moveRoleScopes([
+      { fromScope: 'org-1', roleId: 'banned', subjectId: 'alice', toScope: 'org_1' },
+      { fromScope: 'org-3', roleId: 'editor', subjectId: 'bob', toScope: 'org-4' },
+    ])
+
+    await expect(failed).rejects.toMatchObject({
+      cause: refusal,
+      meta: {
+        reason: 'unsettled',
+        unsettled: [
+          { fromScope: 'org-1', roleId: 'banned', subjectId: 'alice', toScope: 'org_1' },
+          { fromScope: 'org-3', roleId: 'editor', subjectId: 'bob', toScope: 'org-4' },
+        ],
+      },
+    })
+    expect(written).toEqual(['+alice:banned@org_1', '+bob:editor@org-4', '-alice:banned@org-1', '-bob:editor@org-3'])
+  })
+})
+
 // A batch whose add failed part-way left the adds before it written, a grant at both scopes with no event.
 describe('moveRoleScopes when an add fails part-way', () => {
   const rows = [
     { fromScope: 'org-1', roleId: 'editor', subjectId: 'alice', toScope: 'org-2' },
-    { fromScope: 'org-1', roleId: 'banned', subjectId: 'alice', toScope: 'org-2' },
+    { fromScope: 'org-1', roleId: 'banned', subjectId: 'carol', toScope: 'org-2' },
     { fromScope: 'org-3', roleId: 'editor', subjectId: 'bob', toScope: 'org-4' },
   ]
   async function seeded() {
     const store = new WindowedStore({ policies: [BAN], roles: [EDITOR, BANNED] })
-    await holding(store, ['editor', 'org-1'], ['banned', 'org-1'])
+    await holding(store, ['editor', 'org-1'])
+    await IamMemoryAdapter.prototype.assignRole.call(store, 'carol', 'banned', 'org-1')
     await IamMemoryAdapter.prototype.assignRole.call(store, 'bob', 'editor', 'org-3')
     const written: string[] = []
     const assign = store.assignRole.bind(store)
@@ -946,6 +1012,7 @@ describe('moveRoleScopes when an add fails part-way', () => {
   }
   const everyGrant = async (store: WindowedStore) => [
     ...(await store.getSubjectScopedRoles('alice')).map((r) => `alice:${r.role}@${r.scope}`),
+    ...(await store.getSubjectScopedRoles('carol')).map((r) => `carol:${r.role}@${r.scope}`),
     ...(await store.getSubjectScopedRoles('bob')).map((r) => `bob:${r.role}@${r.scope}`),
   ]
 
@@ -960,13 +1027,13 @@ describe('moveRoleScopes when an add fails part-way', () => {
       meta: { reason: 'restored' },
     })
     expect(written).toEqual([
-      '+alice:banned@org-2',
       '+alice:editor@org-2',
+      '+carol:banned@org-2',
       '+bob:editor@org-4',
+      '-carol:banned@org-2',
       '-alice:editor@org-2',
-      '-alice:banned@org-2',
     ])
-    expect(await everyGrant(store)).toEqual(['alice:editor@org-1', 'alice:banned@org-1', 'bob:editor@org-3'])
+    expect(await everyGrant(store)).toEqual(['alice:editor@org-1', 'carol:banned@org-1', 'bob:editor@org-3'])
     expect(events).toEqual([])
   })
 
@@ -976,7 +1043,7 @@ describe('moveRoleScopes when an add fails part-way', () => {
     const { engine } = engineOver(store)
 
     await expect(engine.admin.moveRoleScopes(rows)).rejects.toMatchObject({ meta: { reason: 'unsettled' } })
-    expect(await everyGrant(store)).toEqual(['alice:editor@org-1', 'alice:banned@org-1', 'bob:editor@org-3'])
+    expect(await everyGrant(store)).toEqual(['alice:editor@org-1', 'carol:banned@org-1', 'bob:editor@org-3'])
   })
 
   it('says the batch is unsettled when a take-back fails, and the events name the add it kept', async () => {
@@ -992,24 +1059,24 @@ describe('moveRoleScopes when an add fails part-way', () => {
     await expect(engine.admin.moveRoleScopes(rows)).rejects.toMatchObject({ meta: { reason: 'unsettled' } })
     expect(await everyGrant(store)).toEqual([
       'alice:editor@org-1',
-      'alice:banned@org-1',
-      'alice:banned@org-2',
+      'carol:banned@org-1',
+      'carol:banned@org-2',
       'bob:editor@org-3',
     ])
-    expect(events).toMatchObject([{ roleId: 'banned', scope: 'org-2', subjectId: 'alice', type: 'role.assigned' }])
+    expect(events).toMatchObject([{ roleId: 'banned', scope: 'org-2', subjectId: 'carol', type: 'role.assigned' }])
   })
 
   it('does not take back a grant the subject held at its new scope before the batch', async () => {
     const { store } = await seeded()
-    await holding(store, ['banned', 'org-2'])
+    await IamMemoryAdapter.prototype.assignRole.call(store, 'carol', 'banned', 'org-2')
     store.failAssign = (scope) => (scope === 'org-4' ? 'refuse' : 'none')
     const { engine } = engineOver(store)
 
     await expect(engine.admin.moveRoleScopes(rows)).rejects.toMatchObject({ meta: { reason: 'restored' } })
     expect(await everyGrant(store)).toEqual([
       'alice:editor@org-1',
-      'alice:banned@org-1',
-      'alice:banned@org-2',
+      'carol:banned@org-1',
+      'carol:banned@org-2',
       'bob:editor@org-3',
     ])
   })

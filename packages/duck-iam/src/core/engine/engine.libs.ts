@@ -12,7 +12,7 @@ import { appliedRows, batchResult, loopFallback } from '../batch'
 import { leafAlwaysHolds, leafNeverHolds, matchesUnconditionally } from '../conditions/conditions'
 import { MAX_CONDITION_DEPTH } from '../conditions/conditions.libs'
 import { type IamKnownOptions, iamOptionsProblem } from '../config/read-options'
-import { fail, hasIamErrorCode, throwIamError, throwIamValidationFailed } from '../errors'
+import { fail, hasIamErrorCode, type IamError, throwIamError, throwIamValidationFailed } from '../errors'
 import { MAX_REQUEST_TEXT_LENGTH } from '../evaluate/evaluate.libs'
 import type { Explain } from '../explain/explain.types'
 import { IAM_RBAC_POLICY_ID } from '../rbac/rbac.libs'
@@ -1040,125 +1040,24 @@ function assertGrantAttributes(opts: IamAdapter.IAssignOptions | undefined): voi
   if (attributes != null) assertAttributesParam(attributes)
 }
 
-/** How a role is shaped, as `getRole` answered it, or `'unread'` when it could not be read; see {@link roleShape}. */
-type RoleShape = 'ban' | 'grant' | 'unread'
-
-/** A role `getRole` could not answer. */
-const UNREAD: unique symbol = Symbol('unread')
-
 /**
- * `'ban'` for a role with no permissions and no roles it inherits, as a ban is written: whatever it does comes from the
- * policies that name it. `'grant'` for any other. Used only to order writes the engine makes one after another, as no
- * reading of the policies can say for certain what holding a role does.
+ * A subject that `rows` give more than one role, the only case where the order of writes made one after another can let
+ * a check between them allow what neither end allows; `undefined` when there is none.
  */
-function roleShape(role: unknown): RoleShape {
-  // No role grants nothing; an answer that is not a role is one it could not read.
-  if (role === null) return 'ban'
-  if (typeof role !== 'object') return 'unread'
-  try {
-    const { inherits, permissions } = role as { inherits?: unknown; permissions?: unknown }
-    const lists = [permissions, inherits]
-    if (lists.some((list) => list !== undefined && !Array.isArray(list))) return 'unread'
-    return lists.some((list) => Array.isArray(list) && list.length > 0) ? 'grant' : 'ban'
-  } catch {
-    return 'unread'
-  }
-}
-
-/**
- * Where a role goes among writes the engine makes one after another: `0` a role shaped as a ban, `1` one that carries a
- * deny or could not be read, `2` any other; see {@link denyTargets}.
- */
-type WriteRank = 0 | 1 | 2
-
-/**
- * The rows in the order the engine writes them one after another: when adding, by rank `0`, `1`, `2`; when removing,
- * `2`, `1`, `0`. Stable, so rows of one role keep their order.
- * SECURITY: a check between two writes sees them half done. A grant written before the ban or the deny beside it, or a
- * ban removed before the grant beside it, allowed what neither end allows. No order closes every such gap; only one
- * statement or one transaction does.
- */
-function inWriteOrder<TRow extends { readonly roleId: string }>(
-  rows: readonly TRow[],
-  intent: 'add' | 'remove',
-  rankOf: (roleId: string) => WriteRank,
-): TRow[] {
-  const ranks: readonly WriteRank[] = intent === 'add' ? [0, 1, 2] : [2, 1, 0]
-  return ranks.flatMap((rank) => rows.filter((row) => rankOf(row.roleId) === rank))
-}
-
-/** Whether a subject of `rows` gets more than one role, the only case the order of the rows can change a check. */
-function sharesASubject(rows: readonly { readonly subjectId: string; readonly roleId: string }[]): boolean {
+function subjectWithManyRoles(
+  rows: readonly { readonly subjectId: string; readonly roleId: string }[],
+): string | undefined {
   const roleOf = new Map<string, string>()
   for (const { roleId, subjectId } of rows) {
     const seen = roleOf.get(subjectId)
-    if (seen !== undefined && seen !== roleId) return true
+    if (seen !== undefined && seen !== roleId) return subjectId
     roleOf.set(subjectId, roleId)
   }
-  return false
+  return undefined
 }
 
-/** How many values {@link readsSubjectRoles} walks before it takes a condition for one that reads the roles. */
-const CONDITION_WALK_BUDGET = 10_000
-
-/** Whether a stored condition reads `subject.roles` or `subject.scopedRoles`, as a field or a `$` reference. */
-function readsSubjectRoles(conditions: unknown): boolean {
-  const seen = new Set<object>()
-  const stack: unknown[] = [conditions]
-  let budget = CONDITION_WALK_BUDGET
-  while (stack.length > 0) {
-    budget -= 1
-    if (budget < 0) return true
-    const value = stack.pop()
-    if (typeof value === 'string') {
-      if (/^\$?subject\.(?:roles|scopedRoles)(?:$|[.[])/u.test(value)) return true
-      continue
-    }
-    if (value === null || typeof value !== 'object' || seen.has(value)) continue
-    seen.add(value)
-    stack.push(...(Array.isArray(value) ? value : Object.values(value)))
-  }
-  return false
-}
-
-/**
- * The roles a stored deny names: every role in `targets.roles` of a policy that holds a deny rule. `'all'` when the
- * policies could not be read, or a condition reads the subject's roles, as it could name any role.
- * NOTE: over-approximates on purpose, to put such a role with the ones written before a plain grant. A policy's
- * fallback effect is not read; see the batch JSDoc for the gap that leaves.
- */
-function denyTargets(policies: unknown): ReadonlySet<string> | 'all' {
-  if (!Array.isArray(policies)) return 'all'
-  const named = new Set<string>()
-  try {
-    for (const policy of policies) {
-      const rules = (policy as { rules?: unknown }).rules
-      if (!Array.isArray(rules)) return 'all'
-      if (rules.some((rule) => readsSubjectRoles((rule as { conditions?: unknown } | null)?.conditions))) return 'all'
-      if (!rules.some((rule) => (rule as { effect?: unknown } | null)?.effect === 'deny')) continue
-      const roles = (policy as { targets?: { roles?: unknown } }).targets?.roles
-      if (roles === undefined) continue
-      if (!Array.isArray(roles)) return 'all'
-      for (const id of roles) named.add(String(id))
-    }
-  } catch {
-    return 'all'
-  }
-  return named
-}
-
-/** The roles `role` inherits, `[]` for none, or `null` when that cannot be read. */
-function inheritsOf(role: unknown): readonly string[] | null {
-  if (role === null || role === undefined) return []
-  if (typeof role !== 'object') return null
-  try {
-    const inherits = (role as { inherits?: unknown }).inherits
-    if (inherits === undefined) return []
-    return Array.isArray(inherits) ? inherits.map(String) : null
-  } catch {
-    return null
-  }
-}
+/** What a batch refused as not atomic says to do. */
+const NOT_ATOMIC_CONSTRAINT = 'one subject, many roles: run the batch in withTransaction, or make one call per role'
 
 /**
  * Whether two scopes may be one row to a store: they differ, but only in case, accents or trailing spaces, which MySQL's
@@ -2567,8 +2466,9 @@ export function createAdmin<
   const moveFailed = (
     reason: 'time-boxed' | 'window-unknown' | 'unscoped' | 'not-atomic' | 'restored' | 'unsettled',
     cause?: unknown,
+    extra: Omit<IamError.Meta<'IAM_ENGINE_SCOPE_MOVE_FAILED'>, 'reason'> = {},
   ): never => {
-    const error = fail('IAM_ENGINE_SCOPE_MOVE_FAILED', { reason })
+    const error = fail('IAM_ENGINE_SCOPE_MOVE_FAILED', { reason, ...extra })
     if (cause !== undefined) error.cause = cause
     throw error
   }
@@ -2649,76 +2549,6 @@ export function createAdmin<
       return (await heldGrant(subjectId, roleId, fromScope)) === null
     } catch {
       return false
-    }
-  }
-  /**
-   * Whether each role carries a deny, from one read of the policies, and of the roles where one inherits others; see
-   * {@link denyTargets}. Every role does where a read fails.
-   */
-  const denyCarriers = async (batchRoles: ReadonlyMap<string, unknown>): Promise<(roleId: string) => boolean> => {
-    let policies: unknown
-    try {
-      policies = await run((o) => adapter.listPolicies(o), 'admin.listPolicies')
-    } catch {
-      return () => true
-    }
-    const named = denyTargets(policies)
-    if (named === 'all') return () => true
-    if (named.size === 0) return () => false
-    let stored: ReadonlyMap<unknown, unknown> | undefined
-    if ([...batchRoles.values()].some((role) => inheritsOf(role)?.length !== 0)) {
-      try {
-        const listed: unknown = await run((o) => adapter.listRoles(o), 'admin.listRoles')
-        if (Array.isArray(listed)) stored = new Map(listed.map((role) => [(role as { id?: unknown } | null)?.id, role]))
-      } catch {
-        stored = undefined
-      }
-    }
-    return (roleId) => {
-      const seen = new Set<string>()
-      const queue = [roleId]
-      while (queue.length > 0) {
-        const id = queue.pop() as string
-        if (seen.has(id)) continue
-        if (named.has(id)) return true
-        const role = seen.size === 0 ? batchRoles.get(id) : stored?.get(id)
-        seen.add(id)
-        const inherits = inheritsOf(role)
-        if (inherits === null || (inherits.length > 0 && stored === undefined)) return true
-        queue.push(...inherits)
-      }
-      return false
-    }
-  }
-  /**
-   * The rank of each role of `rows`, for writes made one after another; see {@link inWriteOrder}. Each role is read
-   * once, unless `known` holds it, and a read that fails ranks it `1`. The policies are read once, and only when a
-   * subject gets more than one role and one is shaped as a grant.
-   */
-  const writeRanks = async (
-    rows: readonly { readonly subjectId: string; readonly roleId: string }[],
-    known?: ReadonlyMap<string, unknown>,
-  ): Promise<(roleId: string) => WriteRank> => {
-    const roles = new Map<string, unknown>()
-    for (const { roleId } of rows) {
-      if (roles.has(roleId)) continue
-      if (known?.has(roleId)) {
-        roles.set(roleId, known.get(roleId))
-        continue
-      }
-      try {
-        roles.set(roleId, await run((o) => adapter.getRole(roleId, o), 'admin.getRole'))
-      } catch {
-        roles.set(roleId, UNREAD)
-      }
-    }
-    const shapes = new Map([...roles].map(([id, role]) => [id, roleShape(role)]))
-    const carries =
-      sharesASubject(rows) && [...shapes.values()].includes('grant') ? await denyCarriers(roles) : () => false
-    return (roleId) => {
-      const shape = shapes.get(roleId) ?? 'unread'
-      if (shape === 'ban') return 0
-      return shape === 'unread' || carries(roleId) ? 1 : 2
     }
   }
   /**
@@ -2837,23 +2667,32 @@ export function createAdmin<
     if (plan.state === 'removed') await emitter()?.(grantEvent('role.revoked', subjectId, roleId, fromScope, actor))
   }
   /**
-   * Writes moves the engine makes as two writes in two stages: every grant added at its new scope, then every grant
-   * removed from its old one, each stage in {@link inWriteOrder} by `rankOf`. Then each grant removed is read again at
-   * its new scope, also when a later removal failed; see {@link confirmNew}. Events follow, for what was done, also when
-   * a write throws.
-   * SECURITY: removed first, a ban held at neither scope for a moment, so a check at either allowed, and in a batch a
-   * ban and a grant of one subject left a scope with the grant and no ban, in either row order. Between the stages the
-   * subject holds each role at both scopes, at each scope what it held before and after together. When an add fails,
-   * the adds before it are taken back; see {@link undoAdd}.
+   * Reads, and nothing more, whether a grant removed from its old scope is held at its new one, for a move stopped by
+   * a failure: held, the move is done.
    */
-  const runMoves = async (
-    plans: readonly IMovePlan<TRole, TScope>[],
-    rankOf: (roleId: string) => WriteRank = () => 2,
-  ): Promise<void> => {
+  const settledAfterFailure = async (plan: IMovePlan<TRole, TScope>): Promise<void> => {
+    try {
+      if ((await heldGrant(plan.subjectId, plan.roleId, plan.toScope)) !== null) plan.state = 'moved'
+    } catch {
+      /* unread: the move stays unsettled */
+    }
+  }
+  /**
+   * Writes moves the engine makes as two writes in two stages, rows as given: every grant added at its new scope, then
+   * every grant removed from its old one. Then each grant removed is read again at its new scope and, while nothing has
+   * failed, written again where missing; see {@link confirmNew}. After a failure nothing more is written: each grant is
+   * only read, and the error lists every move not done as `unsettled`. Events follow, for what was done, also when a
+   * write throws.
+   * SECURITY: removed first, a ban held at neither scope for a moment, so a check at either allowed. Between the stages
+   * the subject holds each role at both scopes, at each scope what it held before and after together; a batch reaches
+   * here only with one role per subject, or inside a transaction. When an add fails, the adds before it are taken
+   * back; see {@link undoAdd}. Writing again after a failure could put a grant back before the ban beside it.
+   */
+  const runMoves = async (plans: readonly IMovePlan<TRole, TScope>[]): Promise<void> => {
     const moving = plans.filter((p) => p.state === 'planned')
     const added: IMovePlan<TRole, TScope>[] = []
     try {
-      for (const plan of inWriteOrder(moving, 'add', rankOf)) {
+      for (const plan of moving) {
         try {
           await assignAt(plan.subjectId, plan.roleId, plan.toScope, plan.grant)
         } catch (err) {
@@ -2866,9 +2705,8 @@ export function createAdmin<
         plan.state = 'added'
         added.push(plan)
       }
-      const removing = inWriteOrder(moving, 'remove', rankOf)
       let failure: { readonly error: unknown } | undefined
-      for (const plan of removing) {
+      for (const plan of moving) {
         try {
           await removeOld(plan)
         } catch (error) {
@@ -2876,17 +2714,32 @@ export function createAdmin<
           break
         }
       }
-      // So the error and the events say what the store holds, a removal that failed still lets the grants removed
-      // before it be read again at their new scopes.
-      for (const plan of removing) {
+      for (const plan of moving) {
         if (plan.state !== 'removed') continue
+        if (failure !== undefined) {
+          await settledAfterFailure(plan)
+          continue
+        }
         try {
           await confirmNew(plan)
         } catch (error) {
-          failure ??= { error }
+          failure = { error }
         }
       }
-      if (failure !== undefined) throw failure.error
+      if (failure !== undefined) {
+        const { error } = failure
+        const cause = hasIamErrorCode(error, 'IAM_ENGINE_SCOPE_MOVE_FAILED') ? (error.cause ?? error) : error
+        moveFailed('unsettled', cause, {
+          unsettled: moving
+            .filter((p) => p.state !== 'moved')
+            .map(({ fromScope, roleId, subjectId, toScope }) => ({
+              fromScope,
+              roleId,
+              subjectId,
+              ...(toScope !== undefined && { toScope }),
+            })),
+        })
+      }
     } finally {
       for (const plan of plans) await emitProgress(plan)
     }
@@ -2958,20 +2811,6 @@ export function createAdmin<
     }
     return roles
   }
-  /**
-   * The order the engine writes a grant or revoke batch in, one row after another; see {@link inWriteOrder} and
-   * {@link writeRanks}. As given inside a transaction, where no check sees a row before the commit, and where no
-   * subject gets more than one role.
-   */
-  const writeOrder = async <TRow extends IActorRow<TRole, TScope>>(
-    rows: readonly TRow[],
-    intent: 'grant' | 'lookup',
-    known?: ReadonlyMap<string, unknown>,
-  ): Promise<readonly TRow[]> => {
-    if (engine.transactional === true || !sharesASubject(rows)) return rows
-    return inWriteOrder(rows, intent === 'grant' ? 'add' : 'remove', await writeRanks(rows, known))
-  }
-
   const runRoleBatch = async <TRow extends IActorRow<TRole, TScope>>(
     rows: readonly TRow[],
     validateIntent: 'grant' | 'lookup',
@@ -2995,15 +2834,22 @@ export function createAdmin<
       assertOptionalNonEmptyStringParam('actor', r.opts?.actor)
       if (validateIntent === 'grant') assertGrantAttributes(r.opts)
     }
-    const known = !many && validateIntent === 'grant' ? await assertLoopGrantsWritable(rows) : undefined
-    const ordered = many ? rows : await writeOrder(rows, validateIntent, known)
+    // SECURITY: written one row after another outside a transaction, a check between two rows sees the batch half
+    // done. For a subject given more than one role, a grant written before the ban beside it, or a ban revoked before
+    // the grant beside it, allowed what neither end allows, and no order closes every such gap. Refused before any
+    // write; one statement or one transaction makes the batch whole to a check.
+    const shared = many || engine.transactional === true ? undefined : subjectWithManyRoles(rows)
+    if (shared !== undefined) {
+      throwIamError('IAM_ENGINE_BATCH_NOT_ATOMIC', { constraint: NOT_ATOMIC_CONSTRAINT, subjectId: shared })
+    }
+    if (!many && validateIntent === 'grant') await assertLoopGrantsWritable(rows)
     // `null` means written, but which rows changed is unknown, as on the loop path (the single write returns void).
     let changed: readonly number[] | null = null
     const landed: TRow[] = []
     try {
       if (many) changed = await run(many, manyLabel)
       else
-        for (const r of ordered) {
+        for (const r of rows) {
           await run(() => single(r), singleLabel)
           landed.push(r)
         }
@@ -3173,13 +3019,18 @@ export function createAdmin<
         assertAssignableScope(r.toScope, 'grant')
         assertWellFormedMove(r.subjectId, r.roleId, r.toScope)
       }
+      // SECURITY: moved one row after another outside a transaction, a check between two moves of one subject sees the
+      // batch half done: with a ban and a grant, one scope holds the grant without the ban, in either order. There is
+      // no one-statement form of a move batch, so a batch that moves more than one role of a subject is refused there.
+      const shared = engine.transactional === true ? undefined : subjectWithManyRoles(rows)
+      if (shared !== undefined) {
+        moveFailed('not-atomic', undefined, { constraint: NOT_ATOMIC_CONSTRAINT, subjectId: shared })
+      }
       // SECURITY: a role no store defines stops the batch before any row moves. An adapter that checks it at each
       // move, as Redis does, threw at that row with the rows before it moved.
-      const roles = await storedRolesOf(rows)
+      await storedRolesOf(rows)
       const grants = new Set(rows.map((r) => `${r.subjectId}\u0000${r.roleId}`))
-      // An adapter's own move, or a grant moved twice in one batch, goes one row after another, as given. A ban and a
-      // grant of one subject then leave a moment where neither end allows, in either order; only a transaction closes
-      // it.
+      // An adapter's own move, or a grant moved twice in one batch, goes one row after another, as given.
       if (adapter.updateAssignmentScope || grants.size < rows.length) {
         return loopFallback(rows, (r) => moveOne(r.subjectId, r.roleId, r.fromScope, r.toScope, r.actor))
       }
@@ -3189,7 +3040,7 @@ export function createAdmin<
         const plan = await prepareMove(r.subjectId, r.roleId, r.fromScope, r.toScope, r.actor)
         if (plan !== null) plans.push(plan)
       }
-      await runMoves(plans, engine.transactional === true ? undefined : await writeRanks(rows, roles))
+      await runMoves(plans)
       return batchResult(rows.map((row) => ({ ok: true as const, row, value: undefined })))
     },
     invalidateSubjects(subjectIds: readonly string[]) {
