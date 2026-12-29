@@ -1,9 +1,9 @@
 import { createRequire } from 'node:module'
-import { and, desc, eq, getTableColumns, gte, inArray, isNotNull, isNull, lt, or, type SQL, sql } from 'drizzle-orm'
+import { and, desc, eq, getTableColumns, gte, inArray, isNull, lt, or, type SQL, sql } from 'drizzle-orm'
 import type { NodePgDatabase, NodePgQueryResultHKT } from 'drizzle-orm/node-postgres'
 import { alias, type PgDatabase, type PgUpdateSetSource, type WithSubqueryWithSelection } from 'drizzle-orm/pg-core'
 import { type Adapter, AdapterStore } from '~/adapters/adapter'
-import { inTenant, rowsWithLinks, rowWithLinks } from '~/adapters/drizzle/drizzle.rows'
+import { actingRowsOf, inTenant, rowsWithLinks, rowWithLinks } from '~/adapters/drizzle/drizzle.rows'
 import { actorId } from '~/core/actor'
 import { assertCredentialDates } from '~/core/credentials/credentials.constants'
 import type { Credential } from '~/core/credentials/credentials.types'
@@ -670,16 +670,22 @@ export class DrizzlePgAdapter<
           .where(and(eq(authSessions.identityId, identityId), inTenant(authSessions.tenantId, context))),
       ),
 
-    /** The rows that hold an `actingAs`, narrowed to `realIdentityId` once read, since each dialect keeps the column
-     *  as JSON its own way. PERF: no index reaches inside it, so the database reads every session row, but only a
-     *  sign-out of an identity asks this, never a check, and few rows hold an `actingAs` to send back. */
+    /** The rows whose `acting_as` names `realIdentityId`, matched by the database and read row by row, so a row it
+     *  cannot read, anyone's, does not fail the sign-out that asks. PERF: no index reaches inside the JSON, so the
+     *  database reads every session row, but only a sign-out of an identity asks this, never a check. */
     listActingBy: (realIdentityId, context?) =>
       this.run(async () => {
+        const { actingAs: _decoded, ...columns } = sessionColumns
         const rows = await this._db
-          .select(sessionColumns)
+          .select({ ...columns, storedActingAs: sql<unknown>`${authSessions.actingAs}` })
           .from(authSessions)
-          .where(and(isNotNull(authSessions.actingAs), inTenant(authSessions.tenantId, context)))
-        return rows.filter((row) => row.actingAs?.realIdentityId === realIdentityId)
+          .where(
+            and(
+              sql`${authSessions.actingAs}->>'realIdentityId' = ${realIdentityId}`,
+              inTenant(authSessions.tenantId, context),
+            ),
+          )
+        return actingRowsOf(rows, realIdentityId)
       }),
 
     update: (id, patch, expectedUpdatedAt) =>

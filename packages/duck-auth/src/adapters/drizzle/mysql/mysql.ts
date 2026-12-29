@@ -2,11 +2,11 @@
  *  WARN: no `RETURNING`, and `affectedRows` cannot tell a miss from a no-op, so a guarded write takes a lock. */
 
 import { createRequire } from 'node:module'
-import { and, desc, eq, getTableColumns, gte, inArray, isNotNull, isNull, lt, or, type SQL, sql } from 'drizzle-orm'
+import { and, desc, eq, getTableColumns, gte, inArray, isNull, lt, or, type SQL, sql } from 'drizzle-orm'
 import { alias, type MySqlUpdateSetSource } from 'drizzle-orm/mysql-core'
 import type { MySql2Database } from 'drizzle-orm/mysql2'
 import { type Adapter, AdapterStore } from '~/adapters/adapter'
-import { inTenant, jsonMerged, rowsWithLinks } from '~/adapters/drizzle/drizzle.rows'
+import { actingRowsOf, inTenant, jsonMerged, rowsWithLinks } from '~/adapters/drizzle/drizzle.rows'
 import { actorId } from '~/core/actor'
 import { assertCredentialDates } from '~/core/credentials/credentials.constants'
 import { authUuidV7 } from '~/core/crypto'
@@ -672,16 +672,22 @@ export class DrizzleMysqlAdapter<
           .where(and(eq(authSessions.identityId, identityId), inTenant(authSessions.tenantId, ctx))),
       ),
 
-    /** The rows that hold an `actingAs`, narrowed to `realIdentityId` once read, since each dialect keeps the column
-     *  as JSON its own way. PERF: no index reaches inside it, so the database reads every session row, but only a
-     *  sign-out of an identity asks this, never a check, and few rows hold an `actingAs` to send back. */
+    /** The rows whose `acting_as` names `realIdentityId`, matched by the database and read row by row, so a row it
+     *  cannot read, anyone's, does not fail the sign-out that asks. PERF: no index reaches inside the JSON, so the
+     *  database reads every session row, but only a sign-out of an identity asks this, never a check. */
     listActingBy: (realIdentityId, ctx?) =>
       this.run(async () => {
+        const { actingAs: _decoded, ...columns } = sessionColumns
         const rows = await this._db
-          .select(sessionColumns)
+          .select({ ...columns, storedActingAs: sql<unknown>`${authSessions.actingAs}` })
           .from(authSessions)
-          .where(and(isNotNull(authSessions.actingAs), inTenant(authSessions.tenantId, ctx)))
-        return rows.filter((row) => row.actingAs?.realIdentityId === realIdentityId)
+          .where(
+            and(
+              sql`JSON_UNQUOTE(JSON_EXTRACT(${authSessions.actingAs}, '$.realIdentityId')) = ${realIdentityId}`,
+              inTenant(authSessions.tenantId, ctx),
+            ),
+          )
+        return actingRowsOf(rows, realIdentityId)
       }),
 
     update: (id, patch, expectedUpdatedAt) =>

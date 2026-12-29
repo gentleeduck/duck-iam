@@ -1,6 +1,9 @@
 import { type Column, eq, isNull, type SQL, sql } from 'drizzle-orm'
+import { fromJsonColumn, parseActingAs } from '~/adapters/drizzle/drizzle.stored-json'
+import { AuthError } from '~/core/errors'
 import type { Identities } from '~/core/identities/identities.types'
 import { patchOrNone } from '~/core/patch'
+import type { Sessions } from '~/core/sessions/sessions.types'
 import type { TenantContext } from '~/core/tenant/tenant.types'
 
 /** An identity row read whole, with its logins attached. Drizzle types the `profile` column by the
@@ -50,4 +53,25 @@ export function jsonMerged(doc: SQL, patch: object, literal: (json: string) => S
   ])
 
   return sql`json_set(${doc}, ${sql.join(args, sql`, `)})`
+}
+
+/** The rows of `realIdentityId`'s impersonations, from a query that selected `acting_as` raw as `storedActingAs`.
+ *  SECURITY: each row is read on its own and one whose window cannot be read is skipped, since no request can use
+ *  it either: read by the column's own codec, it failed the whole query, and a sign-out ended nothing. */
+export function actingRowsOf<Row extends { storedActingAs: unknown }>(
+  rows: Row[],
+  realIdentityId: string,
+): (Omit<Row, 'storedActingAs'> & { actingAs: Sessions.ActingAs })[] {
+  const acting: (Omit<Row, 'storedActingAs'> & { actingAs: Sessions.ActingAs })[] = []
+  for (const { storedActingAs, ...row } of rows) {
+    let actingAs: Sessions.ActingAs | null
+    try {
+      actingAs = parseActingAs(fromJsonColumn(storedActingAs))
+    } catch (err) {
+      if (err instanceof AuthError && err.code === 'AUTH_SESSION_REVOKED') continue
+      throw err
+    }
+    if (actingAs?.realIdentityId === realIdentityId) acting.push({ ...row, actingAs })
+  }
+  return acting
 }
