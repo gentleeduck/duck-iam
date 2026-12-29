@@ -1,4 +1,5 @@
 import { hashPassword } from 'better-auth/crypto'
+import { createLocalAccountIssuer } from 'better-auth/db'
 import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/postgres-js'
 import postgres from 'postgres'
@@ -47,6 +48,7 @@ async function seed() {
 
     CREATE TABLE IF NOT EXISTS accounts (
       id TEXT PRIMARY KEY,
+      issuer TEXT NOT NULL,
       account_id TEXT NOT NULL,
       provider_id TEXT NOT NULL,
       user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -138,6 +140,11 @@ async function seed() {
   await db.delete(workspaceMembers)
   await db.delete(workspaces)
   await db.delete(accounts)
+  // A database seeded before better-auth 1.7 has no issuer column. The table is empty now, so it takes one NOT NULL.
+  await client.unsafe(`
+    ALTER TABLE accounts ADD COLUMN IF NOT EXISTS issuer TEXT NOT NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS accounts_issuer_account_id_key ON accounts (issuer, account_id);
+  `)
   await db.execute(sql`DELETE FROM sessions`)
   await db.delete(users)
 
@@ -161,6 +168,8 @@ async function seed() {
   await db.insert(accounts).values(
     demoUsers.map((u) => ({
       id: `account-${u.id}`,
+      // The issuer better-auth gives a password account, which a sign-in looks for.
+      issuer: createLocalAccountIssuer('credential'),
       accountId: u.id,
       providerId: 'credential',
       userId: u.id,
