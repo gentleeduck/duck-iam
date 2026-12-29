@@ -262,11 +262,19 @@ const IP_SPELLING =
   'with its zeros compressed'
 
 /**
+ * The longest text the spelling checks read: the longest IPv6 address with an IPv4 tail, 45 characters, with brackets,
+ * a port and a zone. Longer text names no address the request carries, and is not read.
+ */
+const MAX_IP_TEXT_LENGTH = 80
+
+/**
  * Warns for an operand of a condition on `environment.ip` that the request never carries in that spelling, naming the
  * spelling to write.
  * SECURITY: the server integrations give `environment.ip` in one spelling, see {@link iamNormalizeIp}. A deny an app
  * wrote as `'::ffff:10.0.0.5'`, to match what a dual-stack listener reported, matches nothing once the request carries
  * `'10.0.0.5'`, and lets the client in. A warning, not an error, so a stored row still loads.
+ * SECURITY: the rows are untrusted, so text over {@link MAX_IP_TEXT_LENGTH}, or a pattern over `MAX_REGEX_LENGTH`, is
+ * not read, and each check reads its text once, with no pattern that backtracks.
  */
 function warnIpSpelling(operator: unknown, value: unknown, path: string, issues: IamValidate.IIssue[]): void {
   const warn = (at: string, message: string): void => {
@@ -276,34 +284,49 @@ function warnIpSpelling(operator: unknown, value: unknown, path: string, issues:
     case 'eq':
     case 'neq':
       // A `$` value is read from the request; it is no spelling of an address.
-      if (typeof value === 'string' && !value.startsWith('$')) {
+      if (isIpText(value) && !value.startsWith('$')) {
         const problem = wholeIpProblem(value)
         if (problem !== undefined) warn(path, `Condition value ${problem}`)
       }
       return
     case 'in':
     case 'nin':
-      if (!Array.isArray(value)) return
-      for (const [i, entry] of value.entries()) {
-        const problem = typeof entry === 'string' ? wholeIpProblem(entry) : undefined
-        if (problem !== undefined) warn(`${path}[${i}]`, `Condition value[${i}] ${problem}`)
+      {
+        // The first such entry, and how many more, as for a `$` entry: a list may be long, and is untrusted.
+        if (!Array.isArray(value)) return
+        let first: { at: number; problem: string } | undefined
+        let more = 0
+        for (const [i, entry] of value.entries()) {
+          const problem = isIpText(entry) ? wholeIpProblem(entry) : undefined
+          if (problem === undefined) continue
+          if (first === undefined) first = { at: i, problem }
+          else more++
+        }
+        if (first === undefined) return
+        const rest = more === 0 ? '' : ` (and ${more} more ${more === 1 ? 'entry' : 'entries'} of this list)`
+        warn(`${path}[${first.at}]`, `Condition value[${first.at}] ${first.problem}${rest}`)
       }
       return
     case 'starts_with':
     case 'ends_with':
     case 'contains':
-      if (typeof value === 'string' && !value.startsWith('$')) {
+      if (isIpText(value) && !value.startsWith('$')) {
         const problem = partIpProblem(value)
         if (problem !== undefined) warn(path, `Condition value ${problem}`)
       }
       return
     case 'matches':
-      if (typeof value === 'string' && !value.startsWith('$')) {
+      if (typeof value === 'string' && value.length <= MAX_REGEX_LENGTH && !value.startsWith('$')) {
         const problem = patternIpProblem(value)
         if (problem !== undefined) warn(path, `Condition pattern ${JSON.stringify(value)} ${problem}`)
       }
       return
   }
+}
+
+/** Whether `value` is text short enough to be read as an address, see {@link MAX_IP_TEXT_LENGTH}. */
+function isIpText(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= MAX_IP_TEXT_LENGTH
 }
 
 /** Why a whole address is never what `environment.ip` holds, naming the spelling it does hold, or `undefined`. */
@@ -314,24 +337,21 @@ function wholeIpProblem(text: string): string | undefined {
   return `${JSON.stringify(text)} never equals environment.ip: write ${JSON.stringify(canonical)}`
 }
 
-/** `::ffff:` where an IPv4-mapped address starts it, not inside an address such as `1::ffff:2`. */
-const MAPPED_PREFIX = /(?<![0-9A-Fa-f])::ffff:/i
-
 /** Why part of an address is never part of what `environment.ip` holds, or `undefined`. */
 function partIpProblem(text: string): string | undefined {
   const canonical = iamNormalizeIp(text)
   if (canonical !== undefined && canonical !== text) {
     return `${JSON.stringify(text)} is no part of environment.ip: write ${JSON.stringify(canonical)}`
   }
-  const why = MAPPED_PREFIX.test(text)
+  const why = hasMappedPrefix(text)
     ? 'holds "::ffff:", and an IPv4-mapped address arrives as IPv4'
-    : /[[\]]/.test(text)
+    : text.includes('[') || text.includes(']')
       ? 'holds a bracket'
       : text.includes(':') && text.includes('.')
         ? 'holds a port or an IPv4 address inside IPv6'
-        : /[A-Z]/.test(text)
+        : text !== text.toLowerCase()
           ? `is in capitals: write ${JSON.stringify(text.toLowerCase())}`
-          : text.includes(':') && /(?:^|:)0[0-9a-f]/.test(text)
+          : text.includes(':') && hasLeadingZeroGroup(text)
             ? 'writes an IPv6 group with a leading zero'
             : undefined
   return why === undefined ? undefined : `${JSON.stringify(text)} ${why}, so environment.ip never holds it`
@@ -340,20 +360,91 @@ function partIpProblem(text: string): string | undefined {
 /**
  * Why a pattern matches only spellings `environment.ip` never holds, or `undefined`.
  * NOTE: a character class such as `[0-9]` is no bracket of the address, so only an escaped `\[` or `\]` is one, and a
- * pattern that asks for an escaped dot and a colon both asks for a port or an IPv4 address inside IPv6.
+ * pattern that asks for an escaped dot and a colon both asks for a port or an IPv4 address inside IPv6. The colon of
+ * a group such as `(?:` or `(?<name>` is no colon of the address.
  */
 function patternIpProblem(pattern: string): string | undefined {
-  // The colon of a group such as `(?:` or `(?<name>` is no colon of the address.
-  const bare = pattern.replace(/\(\?(?:[:=!]|<[=!]|<[^>]*>)/g, '(')
-  if (MAPPED_PREFIX.test(bare)) return 'asks for "::ffff:", and an IPv4-mapped address arrives as IPv4'
-  if (/\\[[\]]/.test(bare)) return 'asks for a bracket, and environment.ip holds none'
+  const bare = withoutGroupSyntax(pattern)
+  if (hasMappedPrefix(bare)) return 'asks for "::ffff:", and an IPv4-mapped address arrives as IPv4'
+  if (bare.includes('\\[') || bare.includes('\\]')) return 'asks for a bracket, and environment.ip holds none'
   if (bare.includes('\\.') && bare.includes(':')) {
     return 'asks for a dot and a colon, so a port or an IPv4 address inside IPv6, and environment.ip holds neither'
   }
-  if (/(?<![\\0-9A-Fa-f])[0-9A-Fa-f]*[A-F][0-9A-Fa-f]*:|:[0-9A-Fa-f]*[A-F]/.test(bare)) {
-    return 'asks for IPv6 in capitals, and environment.ip holds it in lower case'
-  }
+  if (hasCapitalHexGroup(bare)) return 'asks for IPv6 in capitals, and environment.ip holds it in lower case'
   return undefined
+}
+
+function isHexDigit(c: string): boolean {
+  return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+/** Whether `::ffff:` starts an IPv4-mapped address in `text`, not one inside an address such as `1::ffff:2`. */
+function hasMappedPrefix(text: string): boolean {
+  const lower = text.toLowerCase()
+  for (let at = lower.indexOf('::ffff:'); at !== -1; at = lower.indexOf('::ffff:', at + 1)) {
+    if (at === 0 || !isHexDigit(lower[at - 1] as string)) return true
+  }
+  return false
+}
+
+/** Whether a group of `text`, after a colon or at its start, is written with a leading zero, as `0db8`. */
+function hasLeadingZeroGroup(text: string): boolean {
+  for (let i = 0; i < text.length - 1; i++) {
+    if (text[i] === '0' && (i === 0 || text[i - 1] === ':') && isHexDigit(text[i + 1] as string)) return true
+  }
+  return false
+}
+
+/** Whether a run of hex digits beside a colon holds a capital, as `DB8:` does; the letter after `\` is an escape. */
+function hasCapitalHexGroup(pattern: string): boolean {
+  let i = 0
+  while (i < pattern.length) {
+    if (!isHexDigit(pattern[i] as string)) {
+      i += pattern[i] === '\\' ? 2 : 1
+      continue
+    }
+    const start = i
+    let capital = false
+    for (; i < pattern.length && isHexDigit(pattern[i] as string); i++) {
+      const c = pattern[i] as string
+      if (c >= 'A' && c <= 'F') capital = true
+    }
+    if (capital && (pattern[start - 1] === ':' || pattern[i] === ':')) return true
+  }
+  return false
+}
+
+/** `pattern` with each `(?:`, `(?=`, `(?!`, `(?<=`, `(?<!` and `(?<name>` written as `(`. */
+function withoutGroupSyntax(pattern: string): string {
+  let out = ''
+  let i = 0
+  while (i < pattern.length) {
+    if (pattern[i] === '\\') {
+      out += pattern.slice(i, i + 2)
+      i += 2
+      continue
+    }
+    if (pattern.startsWith('(?', i)) {
+      const next = pattern[i + 2]
+      if (next === ':' || next === '=' || next === '!') {
+        out += '('
+        i += 3
+        continue
+      }
+      if (next === '<') {
+        const after = pattern[i + 3]
+        const close = after === '=' || after === '!' ? i + 3 : pattern.indexOf('>', i + 3)
+        if (close !== -1) {
+          out += '('
+          i = close + 1
+          continue
+        }
+      }
+    }
+    out += pattern[i]
+    i++
+  }
+  return out
 }
 
 /** Whether `path` starts with a root a condition reads: `subject`, `resource`, `environment`, `action` or `scope`. */

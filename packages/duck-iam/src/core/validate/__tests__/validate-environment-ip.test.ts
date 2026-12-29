@@ -52,18 +52,19 @@ describe('a condition on environment.ip written in another spelling', () => {
     expect(warning?.message).toContain(`"${canonical}"`)
   })
 
-  it.each(['in', 'nin'])('%s warns for each entry in another spelling, at its place', (operator) => {
+  // One warning a list, at its first such entry, with a count of the rest: a list may be long, and is untrusted.
+  it.each(['in', 'nin'])('%s warns at the first entry in another spelling, and counts the rest', (operator) => {
     const warnings = ipWarnings({
       field: 'environment.ip',
       operator,
-      value: ['10.0.0.1', '::ffff:10.0.0.5', '2001:db8::1', '2001:DB8::2'],
+      value: ['10.0.0.1', '::ffff:10.0.0.5', '2001:db8::1', '2001:DB8::2', '[::1]'],
     })
-    expect(warnings.map((w) => w.path)).toEqual([
-      'rules[0].conditions.all[0].value[1]',
-      'rules[0].conditions.all[0].value[3]',
-    ])
+    expect(warnings.map((w) => w.path)).toEqual(['rules[0].conditions.all[0].value[1]'])
     expect(warnings[0]?.message).toContain('"10.0.0.5"')
-    expect(warnings[1]?.message).toContain('"2001:db8::2"')
+    expect(warnings[0]?.message).toContain('and 2 more entries')
+    expect(
+      ipWarnings({ field: 'environment.ip', operator, value: ['10.0.0.1', '2001:DB8::2'] })[0]?.message,
+    ).not.toContain('more')
   })
 
   it('warns for a value that names no address, which the request never carries', () => {
@@ -143,5 +144,33 @@ describe('a condition on environment.ip in the spelling the request carries', ()
 
   it('a field other than environment.ip says nothing of an address', () => {
     expect(ipWarnings({ field: 'subject.attributes.ip', operator: 'eq', value: '::ffff:10.0.0.5' })).toEqual([])
+  })
+})
+
+// SECURITY: the validator reads untrusted rows, from savePolicy and import among others, so a check here must cost no
+// more than the length of what it reads. A pattern that overlapped its own repeats took seconds on one long run of hex
+// digits, while the engine was blocked.
+describe('the spelling checks cost a bounded amount on any input', () => {
+  const HEX_RUN = 'A'.repeat(100_000)
+
+  it.each([
+    ['matches', HEX_RUN],
+    ['matches', `${HEX_RUN}:`],
+    ['eq', HEX_RUN],
+    ['starts_with', HEX_RUN],
+    ['in', [HEX_RUN, `::ffff:${HEX_RUN}`]],
+  ])('%s on a 100,000-char hex run is refused for its length, and its spelling is never read', (operator, value) => {
+    const started = Date.now()
+    const result = validatePolicy(denyOn({ field: 'environment.ip', operator, value }))
+    expect(Date.now() - started).toBeLessThan(1000)
+    expect(result.valid).toBe(false)
+    expect(result.issues.filter((issue) => issue.message.includes('environment.ip'))).toEqual([])
+  })
+
+  it('a pattern of the longest length allowed is still read', () => {
+    const pattern = `^${'A'.repeat(120)}:`
+    const started = Date.now()
+    expect(ipWarnings({ field: 'environment.ip', operator: 'matches', value: pattern })).toHaveLength(1)
+    expect(Date.now() - started).toBeLessThan(1000)
   })
 })
