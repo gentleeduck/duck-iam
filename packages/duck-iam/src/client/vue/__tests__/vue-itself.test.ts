@@ -162,6 +162,32 @@ describe('provideAccess follows the source it is given', () => {
     expect(allowed.value).toBe(true)
   })
 
+  // SECURITY: a map fetched for one subject that lands after the source moved to the next applied in full to the next,
+  // until the source ran again. Handed the revision read when the fetch started, update() takes it as the earlier
+  // subject's: it narrows the new source and grants nothing of its own.
+  it('a late update() handed the revision its fetch started at grants nothing to the next subject', () => {
+    const source = shallowRef<Record<string, boolean>>(ALICE)
+    const state = provided(source)
+    const del = computed(() => state.can('delete', 'post'))
+    const manage = computed(() => state.can('manage', 'team'))
+    const since = state.revision()
+    source.value = { 'delete:post': true, 'manage:team': false }
+    // Alice's answer lands now.
+    state.update({ 'delete:post': true, 'manage:team': true }, since)
+    expect([del.value, manage.value]).toEqual([true, false])
+    // A revoke in it still holds.
+    state.update({ 'delete:post': false, 'manage:team': true }, since)
+    expect([del.value, manage.value]).toEqual([false, false])
+  })
+
+  it('control: an update() handed the current revision applies in full', () => {
+    const source = shallowRef<Record<string, boolean>>(BOB)
+    const state = provided(source)
+    const manage = computed(() => state.can('manage', 'team'))
+    state.update({ 'manage:team': true }, state.revision())
+    expect(manage.value).toBe(true)
+  })
+
   it('a grant update() added for one subject is gone when the getter returns the same map object for the next', () => {
     // A store that reuses one record, or a shared mutable map: both subjects get the very same object.
     const shared: Record<string, boolean> = { 'read:post': true }
@@ -270,5 +296,40 @@ describe('provideAccess follows the source it is given', () => {
     app.mount(document.createElement('div'))
     expect(hasIamErrorCode(caught, 'IAM_CLIENT_VUE_COMPUTED_MISSING')).toBe(true)
     app.unmount()
+  })
+})
+
+// SECURITY: usePermissions showed one loading map while it loaded and after a failed load, and it was not frozen, so
+// a key written into it once read as granted during every later load, the next user's included.
+describe('usePermissions shows a map no write can grant through while it loads', () => {
+  it('a write into the loading map is refused, and the next load and a failed one show none', async () => {
+    let answer: (map: Record<string, boolean>) => void = () => {}
+    let fail: (err: Error) => void = () => {}
+    let calls = 0
+    const state = access.usePermissions(
+      () =>
+        new Promise((resolve, reject) => {
+          calls++
+          answer = resolve
+          fail = reject
+        }),
+    )
+    const loadingMap = state.permissions.value as Record<string, boolean>
+    expect(Object.isFrozen(loadingMap)).toBe(true)
+    // A module is strict, so a write into a frozen map throws.
+    expect(() => {
+      loadingMap['delete:post'] = true
+    }).toThrow(TypeError)
+    expect(state.can('delete', 'post')).toBe(false)
+    answer({ 'read:post': true })
+    await nextTick()
+    await Promise.resolve()
+    void state.refetch()
+    expect(state.can('delete', 'post')).toBe(false)
+    fail(new Error('offline'))
+    await Promise.resolve()
+    await nextTick()
+    expect(state.can('delete', 'post')).toBe(false)
+    expect(calls).toBe(2)
   })
 })

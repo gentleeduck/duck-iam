@@ -148,7 +148,11 @@ export function createIamVueAccess<
       return !can(action, resource, resourceId, scope)
     }
 
-    const update = (newPerms: IamClient.PartialPermissionMap<TAction, TResource, TScope>) => {
+    /**
+     * Replaces the map. `since` is read by `provideAccess`'s state over a source it follows, and not here: a map read
+     * once has no source to move on.
+     */
+    const update = (newPerms: IamClient.PartialPermissionMap<TAction, TResource, TScope>, _since?: number) => {
       permissions.value = snapshot(newPerms)
     }
 
@@ -156,6 +160,8 @@ export function createIamVueAccess<
       permissions,
       can,
       cannot,
+      /** The revision to hand `update()` for a map fetched from now on. Always `0` here; see `update`. */
+      revision: (): number => 0,
       update,
       allowedActions: (resource: TResource) => iamAllowedActions(permissions.value, resource),
       hasAnyOn: (resource: TResource) => iamHasAnyOn(permissions.value, resource),
@@ -230,8 +236,12 @@ export function createIamVueAccess<
       }
       return both.map
     })
-    const update = (newPerms: Map): void => {
-      held = { map: Object.freeze({ ...newPerms }), run: fromSource.value.run }
+    // SECURITY: a map fetched for one subject that lands after the source moved to the next applied in full to the
+    // next until the source ran again, since `update()` took it as the current run's. Handed the `revision()` read
+    // when the fetch started, it is taken as that run's: past it, it only narrows the source, so it grants nothing.
+    const update = (newPerms: Map, since?: number): void => {
+      const now = fromSource.value.run
+      held = { map: Object.freeze({ ...newPerms }), run: since !== undefined && since < now ? since : now }
       updates.value++
     }
     // Vue's own computed ref, so a template unwraps it as it does the ref `createAccessState` holds. It is read-only:
@@ -245,6 +255,11 @@ export function createIamVueAccess<
       can,
       cannot: (action: TAction, resource: TResource, resourceId?: string, scope?: TScope) =>
         !can(action, resource, resourceId, scope),
+      /**
+       * The revision of the source now. Read it when a fetch starts and hand it to `update()` with the map, so a map
+       * that lands after the source moved to another subject only narrows that subject's.
+       */
+      revision: (): number => fromSource.value.run,
       update,
       allowedActions: (resource: TResource) => iamAllowedActions(current.value, resource),
       hasAnyOn: (resource: TResource) => iamHasAnyOn(current.value, resource),
@@ -275,7 +290,9 @@ export function createIamVueAccess<
    * @returns `{ permissions, can, cannot, allowedActions, hasAnyOn, loading, error, refetch }`.
    */
   function usePermissions(fetchFn: () => Promise<IamClient.PartialPermissionMap<TAction, TResource, TScope>>) {
-    const empty: IamClient.PartialPermissionMap<TAction, TResource, TScope> = {}
+    // SECURITY: frozen, as React's is. One map is shown while each load runs and after a failed one, so a key written
+    // into it read as granted during every later load, the next user's included.
+    const empty: Readonly<IamClient.PartialPermissionMap<TAction, TResource, TScope>> = Object.freeze({})
     const permissions = ref(empty)
     const loading = ref(true)
     const error = ref<Error | null>(null)
