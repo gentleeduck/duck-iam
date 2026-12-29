@@ -173,3 +173,8 @@ that 6.0.0 has. `explain()`'s receiver let TypeScript widen the engine's unions 
 a typo compiled, and the misspelt guard never matched. `explain()` now has a second signature typed on the engine's own
 parameters, and those calls are refused as before 6.0.0. A production engine still has no `explain()`, and one whose
 mode follows NODE_ENV still has one.
+
+**A deep request scope no longer costs seconds on Bun.** This is a weakness that 6.0.0 has. Under `scopeMode:
+'hierarchical'` with the default union, the engine made every ancestor of the request scope a string and put them in a
+set, which on Bun costs the square of the scope's length: one scope of 300,000 levels took 4 seconds. Each grant is now
+tested against the request scope instead, with the same answer.

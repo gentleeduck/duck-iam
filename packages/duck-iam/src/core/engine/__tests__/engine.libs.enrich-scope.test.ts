@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { IamRequest } from '../../types'
 import { enrichSubjectWithScopedRoles } from '../engine.libs'
 
@@ -134,5 +134,39 @@ describe('enrichSubjectWithScopedRoles', () => {
       const enriched = enrichSubjectWithScopedRoles(mixed, 'org-1.team-2', 'hierarchical', 'override')
       expect(enriched.roles).toEqual(['viewer', 'org-editor'])
     })
+  })
+})
+
+// SECURITY: under hierarchical union every ancestor of the request scope was made a string and hashed into a set. On
+// Bun that costs the square of the scope's length, seconds for one request scope of many levels. Each grant is now
+// tested against the request scope instead, with the same answer as the ancestor walk.
+describe('hierarchical union with a deep request scope', () => {
+  const ROWS = ['a', 'a.', 'a.b', 'a..b', '.', '.a', '', '*', 'a.b.', 'b', 'a.bc', 'ab']
+  const SCOPES = ['a.b', 'a..b', 'a.b.', '.a', '..a', 'a.b.c', 'a', 'a.bc.d', 'ab.c', '*', '*.a']
+
+  /** The scope and each ancestor, as the walk the engine documents makes them. */
+  function walk(scope: string): string[] {
+    const out = [scope]
+    for (let dot = scope.lastIndexOf('.'); dot > 0; dot = scope.lastIndexOf('.', dot - 1)) out.push(scope.slice(0, dot))
+    return out
+  }
+
+  it.each(SCOPES)('holds at %j the grants made at the scope or one of its ancestors, and no others', (scope) => {
+    const rows = ROWS.map((at, i) => ({ role: `r${i}`, scope: at }))
+    const held = enrichSubjectWithScopedRoles(subject([], rows), scope, 'hierarchical', 'union').roles
+    const ancestors = new Set(walk(scope))
+    expect(held).toEqual(rows.filter((row) => ancestors.has(row.scope)).map((row) => row.role))
+  })
+
+  it('makes no string per level of the request scope', () => {
+    const scope = Array.from({ length: 2_000 }, (_, i) => `l${i % 10}`).join('.')
+    const s = subject(['viewer'], [{ role: 'editor', scope: 'l0.l1' }])
+    const slice = vi.spyOn(String.prototype, 'slice')
+    try {
+      expect(enrichSubjectWithScopedRoles(s, scope, 'hierarchical', 'union').roles).toEqual(['viewer', 'editor'])
+      expect(slice.mock.calls.length).toBeLessThan(10)
+    } finally {
+      slice.mockRestore()
+    }
   })
 })

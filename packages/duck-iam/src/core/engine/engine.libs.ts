@@ -1637,6 +1637,16 @@ export function scopeAncestors(scope: string): string[] {
   return out
 }
 
+/**
+ * Whether `at` is `scope` or one of the {@link scopeAncestors} of `scope`, without making them: an ancestor is the text
+ * before a dot past the first character.
+ */
+function isScopeOrAncestor(at: string | null | undefined, scope: string): boolean {
+  if (at == null) return false
+  if (at === scope) return true
+  return at !== '' && scope.charCodeAt(at.length) === 46 && scope.startsWith(at)
+}
+
 /** Throws for a request that cannot be read, when there is a `problem` with it. */
 function refuseProblem(problem: string | undefined): void {
   if (problem !== undefined) throwIamError('IAM_VALIDATION_FAILED', { kind: 'request', issues: [problem] })
@@ -1726,8 +1736,9 @@ export function enrichSubjectWithScopedRoles<TScope extends string = string>(
       }
       extraRoles = matched?.map((sr) => sr.role) ?? []
     } else {
-      const ancestors = new Set(scopeAncestors(scope))
-      extraRoles = subject.scopedRoles.filter((sr) => sr.scope != null && ancestors.has(sr.scope)).map((sr) => sr.role)
+      // SECURITY: each grant is tested against the scope; a set of the ancestors made a string per level, which on Bun
+      // costs the square of the scope's length, seconds for one request scope of many levels.
+      extraRoles = subject.scopedRoles.filter((sr) => isScopeOrAncestor(sr.scope, scope)).map((sr) => sr.role)
     }
   } else {
     extraRoles = subject.scopedRoles.filter((sr) => sr.scope === scope).map((sr) => sr.role)
