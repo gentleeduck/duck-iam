@@ -655,7 +655,7 @@ function checkRole(input: unknown): IamValidate.IResult {
       readableWhenStored({
         type: 'error',
         code: 'MISSING_FIELD',
-        message: 'Role must have a "name" with a character other than white space',
+        message: '"name" must be text with a character other than white space, which the SQL stores refuse',
         path: 'name',
       }),
     )

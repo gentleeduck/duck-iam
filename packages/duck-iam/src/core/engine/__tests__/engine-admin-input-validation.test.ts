@@ -834,10 +834,11 @@ describe('engine.admin input validation', () => {
       ['a name of white space', 'policy', `MISSING_FIELD at "name": "name" ${NAME}`, { ...policy, name: ' \t' }],
       ['a name of U+0085', 'policy', `MISSING_FIELD at "name": "name" ${NAME}`, { ...policy, name: '\u0085' }],
       ['a name of U+00A0', 'policy', `MISSING_FIELD at "name": "name" ${NAME}`, { ...policy, name: '\u00a0' }],
-      ['a name of white space', 'role', `MISSING_FIELD at "name": "name" ${NAME}`, { ...role, name: ' ' }],
-      ['an empty name', 'role', `MISSING_FIELD at "name": "name" ${NAME}`, { ...role, name: '' }],
-      ['no name', 'role', `MISSING_FIELD at "name": "name" ${NAME}`, { ...role, name: undefined }],
-      ['a name that is a number', 'role', `MISSING_FIELD at "name": "name" ${NAME}`, { ...role, name: 5 }],
+      // `validateRole` refuses a role's name first, and an admin write leaves a validator's message out.
+      ['a name of white space', 'role', 'MISSING_FIELD at "name"', { ...role, name: ' ' }],
+      ['an empty name', 'role', 'MISSING_FIELD at "name"', { ...role, name: '' }],
+      ['no name', 'role', 'MISSING_FIELD at "name"', { ...role, name: undefined }],
+      ['a name that is a number', 'role', 'MISSING_FIELD at "name"', { ...role, name: 5 }],
       ['a scope of white space', 'role', `INVALID_TYPE at "scope": "scope" ${SCOPE}`, { ...role, scope: ' ' }],
       [
         'a condition value of Infinity',

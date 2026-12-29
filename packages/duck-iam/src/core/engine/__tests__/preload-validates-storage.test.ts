@@ -162,7 +162,7 @@ describe('preload is the only check on rows the write path never saw', () => {
         'policy "ruleless": Policy must have a "rules" array',
         expect.stringMatching(/^role "bad": .*control characters; "inherits" must be an array/),
         'role at index 1: Role must be a non-null object',
-        'role at index 2: Role must have a non-empty string "id"',
+        'role at index 2: Role must have a non-empty string "id"; "name" must be text with a character other than white space, which the SQL stores refuse',
       ],
     })
     // Each list is refused as it loads, so each is reported: the policies by the row, the roles as the RBAC policy.
