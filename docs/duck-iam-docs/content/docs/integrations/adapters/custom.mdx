@@ -428,7 +428,7 @@ export class MongoAdapter implements IamAdapter.IAdapter {
 
 ## Verify with the compliance suite
 
-Every built-in adapter runs two vitest suites, both under `src/adapters/__compliance__/` in the package repository. They are not in the npm package, so copy `compliance.ts`, `engine-capability.ts` and `optional-support.ts` from the repository into your test tree, and point their relative imports at `@gentleduck/iam`.
+Every built-in adapter runs two vitest suites, both under `src/adapters/__compliance__/` in the package repository. They are not in the npm package, so copy `compliance.ts`, `engine-capability.ts` and `optional-support.ts` from the repository into one folder of your test tree. Keep the imports between the three files as they are (`./compliance`, `./optional-support`), and point the others, which reach into the package's `src`, at `@gentleduck/iam`.
 
 ```ts title="src/adapters/dynamo.compliance.test.ts"
 import { runAdapterCompliance } from './compliance'
@@ -449,6 +449,8 @@ runAdapterCompliance('DynamoAdapter', () => new DynamoAdapter(makeLocalDoc(), 'i
     assertWritableGrant: false,
     idsKeptAsOne: false,
   },
+  // Optional: a store that fails the call `write` makes, as a dropped connection would. makeFailingDoc is yours.
+  failingStore: (write) => new DynamoAdapter(makeFailingDoc(write), 'iam-test'),
 })
 
 runEngineCapabilityCompliance('DynamoAdapter', () => new DynamoAdapter(makeLocalDoc(), 'iam-test'), {
@@ -457,14 +459,19 @@ runEngineCapabilityCompliance('DynamoAdapter', () => new DynamoAdapter(makeLocal
 })
 ```
 
-`supports` decides which clauses are *registered*, and it is declared rather than probed. Declaring `true` for a method you do not implement fails in that method's clauses; declaring `false` for one you do implement leaves it untested. No clause covers `getSubjectGrantBoundary`, `withClient`, `assertWritableId`, `assertWritableRow`, `assertWritableGrant` or `idsKeptAsOne`, so test those six yourself. The second suite wraps your adapter in an `IamEngine` and asserts `admin.updateAssignmentScope`, `moveRoleScopes`, `assignRoles` and `revokeRoles` - every clause runs on every adapter, because the engine falls back for the three optional writes. Two things in the sample come from the sketch having no `updateAssignmentScope`. The engine refuses to move an unscoped grant there, so the second suite takes `{ movesUnscopedGrants: false }` as its third argument, and those clauses assert the refusal. And the engine moves a scoped grant as a revoke and a grant only when no window would be dropped, which an adapter with no `getSubjectGrantBoundary` declares with `storesGrantWindows = false`, as the sketch does. Without it every scoped move in that suite fails with `IAM_ENGINE_SCOPE_MOVE_FAILED` (`reason: 'window-unknown'`).
+`supports` decides which clauses are *registered*, and it is declared rather than probed. Declaring `true` for a method you do not implement fails in that method's clauses; declaring `false` for one you do implement leaves it untested. No clause covers `withClient`, `assertWritableId`, `assertWritableRow`, `assertWritableGrant` or `idsKeptAsOne`, and `getSubjectGrantBoundary` is read only once, after a move, so test those yourself. The second suite wraps your adapter in an `IamEngine` and asserts `admin.updateAssignmentScope`, `moveRoleScopes`, `assignRoles` and `revokeRoles` - every clause runs on every adapter, because the engine falls back for the three optional writes. Two things in the sample come from the sketch having no `updateAssignmentScope`. The engine refuses to move an unscoped grant there, so the second suite takes `{ movesUnscopedGrants: false }` as its third argument, and those clauses assert the refusal. And the engine moves a scoped grant as a revoke and a grant only when no window would be dropped, which an adapter with no `getSubjectGrantBoundary` declares with `storesGrantWindows = false`, as the sketch does. Without it every scoped move in that suite fails with `IAM_ENGINE_SCOPE_MOVE_FAILED` (`reason: 'window-unknown'`).
 
-The suite asserts the contracts above with a real sequence of calls:
+`failingStore` is optional, and worth passing. It returns a fresh, empty adapter over a store that fails the call one write makes, as a dropped connection would; the calls that set that write up still work. The suite then checks that each write rejects there and resolves on a store from the factory: the seven required writes, and `updateAssignmentScope`, `assignRoleMany` and `revokeRoleMany` where `supports` declares them. An adapter that catches the store's error and resolves passes every other clause, while the engine reports the revoke done and sends `role.revoked`. Without the option, a store failure is yours to test.
+
+The suites assert the contracts above with a real sequence of calls:
 
 - policies: `listPolicies` starts empty, `getPolicy` returns `null` on a miss, save then get round-trips, a second save with the same id upserts, `deletePolicy` removes, `listPolicies` returns everything saved, and a round-tripped policy's keys sort to `['algorithm', 'id', 'name', 'rules', 'version']` on every backend
-- roles: round-trip, delete, and `deleteRole` taking its grants and every `inherits` entry naming it along
-- subjects: `getSubjectRoles` is `[]` by default; assign then read; revoke; `getSubjectRoles` returns **only** unscoped roles; `getSubjectScopedRoles` returns **only** scoped ones; revoke with scope removes just that scoped assignment; revoke without scope removes every assignment of the role; `''` is refused as a grant scope, and `''` and `'*'` as the target of a move; an unstored role is refused
-- attributes: `{}` by default, merge keeps existing keys, overwriting a key replaces it, subjects are isolated from one another
+- whole reads: 1,001 policies and 1,001 roles all come back from the lists, and every role and policy is read back whole, through `getRole`, `getPolicy`, `listRoles` and `listPolicies`, after each save and delete: a second save replaces the whole row, two policies may hold one rule id, and a deleted role is listed no more
+- roles: round-trip, delete, `deleteRole` taking its grants and every `inherits` entry naming it along, and a role saved again after its delete held by nobody it was granted to
+- subjects: `getSubjectRoles` is `[]` by default; assign then read; revoke; `getSubjectRoles` returns **only** unscoped roles; `getSubjectScopedRoles` returns **only** scoped ones; revoke with scope removes just that scoped assignment and keeps one at `org-10` beside `org-1`; revoke without scope removes every assignment of the role, and so does a batch revoke row with no scope; `''` is refused as a grant scope, `'*'` on a grant, and `''` and `'*'` as the target of a move; an unstored role is refused; `user-1` and `user-10` are kept apart
+- windows and grant attributes: a grant that has ended or not yet begun is not live, with no scope and at a scope; each is honoured or refused by name, on `assignRole` and on each row of a batch; a move keeps the grant's end and its attributes
+- attributes: `{}` by default, merge keeps existing keys, overwriting a key replaces it, a list or a record is replaced whole, subjects are isolated from one another
+- a failing store, when you pass `failingStore`: each write rejects
 
 The HTTP adapter's compliance test is worth reading if you are building a remote store: it wires a reference REST server that the adapter is held against, which is also the clearest specification of the [HTTP wire protocol](/duck-iam/integrations/adapters/http#wire-protocol).
 
