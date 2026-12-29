@@ -64,7 +64,7 @@ const engine = new IamEngine({ adapter })
 
 ## Wire protocol
 
-Fifteen endpoints, all relative to `baseUrl`. Every path segment interpolated from an id is `encodeURIComponent`-escaped. Every request carries `Content-Type: application/json`, and is sent with `redirect: 'manual'` and `cache: 'no-store'`; see [Base URL validation](#base-url-validation) for both.
+Fifteen endpoints, all relative to `baseUrl`. Every path segment interpolated from an id is `encodeURIComponent`-escaped. Every request carries `Content-Type: application/json`, unless your `headers` name one, and is sent with `redirect: 'manual'` and `cache: 'no-store'`; see [Base URL validation](#base-url-validation) for both. Your server must answer every request, a `404` included, with `Cache-Control: no-store`: the request's `cache: 'no-store'` reaches only the platform's own fetch cache, and a proxy or CDN between the adapter and your server does not read it.
 
 | Method | Path | Request body | Success response | Notes |
 | --- | --- | --- | --- | --- |
@@ -145,6 +145,10 @@ hit ? json(hit) : json({ error: 'not found' }, 404)
 
 Note that it mounts under a path prefix (`baseUrl` ends in `/access`) and strips that prefix before routing: the adapter appends its paths to whatever `baseUrl` you give, so mounting the API at a subpath is supported.
 
+The test server answers in the same process, with no cache in between, so it sends no `Cache-Control`. A server you deploy sends `Cache-Control: no-store` on every answer, as the [wire protocol](#wire-protocol) says. A proxy or CDN with a rule that caches for a time, such as nginx's `proxy_cache_valid` or a CDN's "cache everything", otherwise keeps serving the roles a revoke took away until that time runs out.
+
+A store served from Next route handlers must also be dynamic on every read. A `Cache-Control` header does not make a route dynamic: under Cache Components, a `GET` handler that reads nothing of the request is built static, served with `s-maxage=31536000`, and never sees a new deny. Read the request in each handler, or call `await connection()` from `next/server` first.
+
 <Callout tone="info" title="The built-in admin router is not a drop-in server">
   `iamAdminRouter` and friends cover part of the admin surface but not this contract: they lack the single-item lookups and deletes, both subject role reads, the subject-attribute endpoints, and the scope move, `PATCH /subjects/{id}/roles/{roleId}`, and their revoke route ignores `?scope=` and removes the role in every scope. An adapter pointed at one of them throws `IAM_HTTP_RESPONSE_ERROR` on a scope move, with nothing written, since the request reaches no route and the app answers 404 or 405. To serve `IamHttpAdapter`, implement the full set above or extend the admin router with what is missing. See [Server integrations](/duck-iam/integrations/server).
 </Callout>
@@ -216,7 +220,7 @@ The private-host check refuses these IPv4 ranges: `0.0.0.0/8`, `10.0.0.0/8`, `10
 </Callout>
 
 <Callout tone="warning" title="No fetch cache keeps the store's answers">
-  Every request is also sent with `cache: 'no-store'`, so a cache in front of `fetch` does not keep what your server answered. Up to 6.0.0 Next's Data Cache kept the adapter's reads under `fetchCache = 'default-cache'` or `'force-cache'`, past restarts and past `cacheTTL`, so a revoke or a new deny never reached the checks. The adapter asks once, with a `Request` it never sends, whether the platform takes the field, and leaves it out where it does not: workerd before compat date 2024-11-11 throws on it. There, have your server answer with `Cache-Control: no-store`. Nothing is sent again without the field, so no retry changes an answer.
+  Every request is also sent with `cache: 'no-store'`, so the platform's own fetch cache does not keep what your server answered. It reaches no cache between the adapter and your server: nginx, a CDN and most proxies ignore what a request asks, so one with a rule that caches for a time, such as `proxy_cache_valid` or "cache everything", keeps serving the roles a revoke took away. Only your server answering `Cache-Control: no-store` keeps them out. Up to 6.0.0 Next's Data Cache kept the adapter's reads under `fetchCache = 'default-cache'` or `'force-cache'`, past restarts and past `cacheTTL`, so a revoke or a new deny never reached the checks. The adapter asks once, with a `Request` it never sends, whether the platform takes the field, and leaves it out where it does not: workerd before compat date 2024-11-11 throws on it. There, have your server answer with `Cache-Control: no-store`. Nothing is sent again without the field, so no retry changes an answer.
 
   The field does not reach a cache the app puts around the engine. Next's `force-cache` segment option, `unstable_cache` and `"use cache"` keep what ran inside them for their cache life, a revoked grant included. Do not run the engine inside them; see [Next's own caches](/duck-iam/integrations/server/next#nexts-own-caches).
 </Callout>
