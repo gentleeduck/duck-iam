@@ -44,6 +44,14 @@ export namespace Bound {
       scope?: TScope,
     ): Promise<AccessControl.ModeResult<TMode>>
     /** Mirrors the unbound `explain`, including its constraint that the receiver is not typed production. */
+    explain(
+      this: IamEngine<TAction, TResource, TRole, TScope, 'development'>,
+      subjectId: string,
+      action: TAction,
+      resource: IamRequest.IResource<TResource>,
+      environment?: IamRequest.IEnvironment,
+      scope?: TScope,
+    ): Promise<Explain.IResult>
     explain<TSelf extends IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>>(
       this: TSelf & (TSelf extends IamEngine<any, any, any, any, 'production'> ? never : unknown),
       subjectId: string,
@@ -91,10 +99,16 @@ function bothSinks<TRole extends string>(
   }
 }
 
+/** The sinks of the transaction a nested one is in, which each write and event of the nested one also reaches. */
+export interface IEnclosing<TRole extends string = string, TScope extends string = string> {
+  readonly cache: Pending.ICacheSink<TRole>
+  readonly mutations: Pending.IMutationSink<TRole, TScope>
+}
+
 /**
  * Builds the bound view over a private engine with the transaction-bound adapter and fresh caches.
  * NOTE: caches of its own, so what it reads of the uncommitted writes never enters the shared ones.
- * `enclosing` is the write sink of the transaction this one is nested in, which each write here also reaches.
+ * `enclosing` holds the sinks of the transaction this one is nested in.
  */
 export function buildBoundEngine<
   TAction extends string,
@@ -109,7 +123,7 @@ export function buildBoundEngine<
   makeEngine: (
     cfg: IamEngineTypes.IConfig<TAction, TResource, TRole, TScope, TMode>,
   ) => IamEngineImpl<TAction, TResource, TRole, TScope, TMode>,
-  enclosing?: Pending.ICacheSink<TRole>,
+  enclosing?: IEnclosing<TRole, TScope>,
 ): Bound.IamEngine<TAction, TResource, TRole, TScope, TMode> {
   // Drop the invalidator: never broadcast mid-transaction, nor leak a subscription per transaction.
   // Buffered invalidations broadcast through the parent on flush, after commit.
@@ -117,16 +131,39 @@ export function buildBoundEngine<
   const local = makeEngine({ ...rest, adapter: boundAdapter })
 
   // Mutation events buffer with the invalidations and drain on flush, so a rolled-back transaction emits nothing.
-  const onMutation = config.hooks?.onMutation
+  // SECURITY: the hook is read at the flush, as a method of the hooks object. Read once and called bare, a hook added
+  // before the commit was never called, and one that is a method of a class lost its `this` and threw, unheard.
+  const hooks = config.hooks
   const hookTimeoutMs = config.hookTimeoutMs ?? DEFAULT_HOOK_TIMEOUT_MS
+  const toHook = async (event: IamEngineTypes.IMutationEvent<TRole, TScope>): Promise<void> => {
+    if (hooks?.onMutation !== undefined) {
+      await safeHookCall(() => hooks.onMutation?.(event), 'onMutation', hookTimeoutMs)
+    }
+  }
   const { cache, mutations, pending } = createPending<TRole, TScope>(
     shared.committed,
-    onMutation === undefined
-      ? undefined
-      : (event) => safeHookCall(() => onMutation(event), 'onMutation', hookTimeoutMs),
+    // SECURITY: a nested transaction's events go to the one it is in as they are made, and that one's flush sends
+    // them. Kept here, they were sent only by a flush of the nested pending, which the docs do not ask for, so a
+    // committed revoke left no event.
+    enclosing === undefined ? toHook : undefined,
     // SECURITY: a nested transaction's rollback also clears the outer view, which may have read its rows.
-    enclosing === undefined ? shared.rolledBack : bothSinks(shared.rolledBack, enclosing),
+    enclosing === undefined ? shared.rolledBack : bothSinks(shared.rolledBack, enclosing.cache),
+    // A nested rollback takes back the events it handed the outer transaction.
+    enclosing === undefined ? undefined : (event) => enclosing.mutations.retract?.(event),
   )
+  const events: Pending.IMutationSink<TRole, TScope> =
+    enclosing === undefined
+      ? mutations
+      : {
+          emit: (event) => {
+            mutations.emit(event)
+            enclosing.mutations.emit(event)
+          },
+          retract: (event) => {
+            mutations.retract?.(event)
+            enclosing.mutations.retract?.(event)
+          },
+        }
 
   // Two sinks per write: local caches drop at once for read-after-write; shared caches learn on flush.
   // `broadcast: false` states the intent, though the local engine has no invalidator anyway.
@@ -136,22 +173,22 @@ export function buildBoundEngine<
     invalidatePolicies: () => {
       local.cache.invalidatePolicies({ broadcast: false })
       cache.invalidatePolicies()
-      enclosing?.invalidatePolicies()
+      enclosing?.cache.invalidatePolicies()
     },
     invalidateRoles: (roleId?: TRole) => {
       local.cache.invalidateRoles(roleId, { broadcast: false })
       cache.invalidateRoles(roleId)
-      enclosing?.invalidateRoles(roleId)
+      enclosing?.cache.invalidateRoles(roleId)
     },
     invalidateSubject: (subjectId: string) => {
       local.cache.invalidateSubject(subjectId, { broadcast: false })
       cache.invalidateSubject(subjectId)
-      enclosing?.invalidateSubject(subjectId)
+      enclosing?.cache.invalidateSubject(subjectId)
     },
   }
   const admin = createAdmin<TAction, TResource, TRole, TScope>(boundAdapter, {
     cache: sink,
-    mutations,
+    mutations: events,
     orderedPolicies: config.policyCombine === 'first-applicable',
     rowCaps: rowCapsOf(config),
     transactional: true,
@@ -164,7 +201,10 @@ export function buildBoundEngine<
     value: (client: unknown): Bound.IamEngine<TAction, TResource, TRole, TScope, TMode> => {
       const bind = boundAdapter.withClient
       if (!bind) throwIamError('IAM_ENGINE_ADAPTER_NOT_TRANSACTIONAL')
-      return buildBoundEngine(shared, bind.call(boundAdapter, client), config, makeEngine, sink)
+      return buildBoundEngine(shared, bind.call(boundAdapter, client), config, makeEngine, {
+        cache: sink,
+        mutations: events,
+      })
     },
   })
 
@@ -176,10 +216,22 @@ export function buildBoundEngine<
     check: (subjectId, action, resource, environment, scope) =>
       local.check(subjectId, action, resource, environment, scope),
     engine: local,
-    explain(subjectId, action, resource, environment, scope) {
-      // `this` is not typed production, as the unbound `explain` requires of its receiver.
-      return this.engine.explain(subjectId, action, resource, environment, scope)
-    },
+    // An arrow over `local`, as the others are: one that read `this` threw a TypeError taken off its object. The cast
+    // stands for the receiver the unbound `explain` asks for; a production engine still throws at runtime.
+    explain: ((
+      subjectId: string,
+      action: TAction,
+      resource: IamRequest.IResource<TResource>,
+      environment?: IamRequest.IEnvironment,
+      scope?: TScope,
+    ) =>
+      (local as unknown as IamEngineImpl<TAction, TResource, TRole, TScope, 'development'>).explain(
+        subjectId,
+        action,
+        resource,
+        environment,
+        scope,
+      )) as Bound.IamEngine<TAction, TResource, TRole, TScope, TMode>['explain'],
     getEffectiveRoles: (subjectId, scope) => local.getEffectiveRoles(subjectId, scope),
     pending,
     permissions: (subjectId, checks, environment, opts) => local.permissions(subjectId, checks, environment, opts),

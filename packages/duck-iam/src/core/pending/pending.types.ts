@@ -20,6 +20,8 @@ export namespace Pending {
   /** The structural shape of `createAdmin`'s mutation sink, so a buffering sink can stand in for the engine's hook. */
   export interface IMutationSink<TRole extends string = string, TScope extends string = string> {
     emit(event: IamEngineTypes.IMutationEvent<TRole, TScope>): void
+    /** Takes back an event `emit` was given, matched by identity, as a nested transaction rolled back does. */
+    retract?(event: IamEngineTypes.IMutationEvent<TRole, TScope>): void
   }
 
   export interface Effects<TRole extends string = string, TScope extends string = string> {

@@ -2340,9 +2340,13 @@ export function createAdmin<
     withTimeout?<T>(fn: (opts: { signal: AbortSignal }) => Promise<T>, label: string): Promise<T>
     /**
      * Where mutation events go; structural, so the bound admin can pass a buffering sink.
-     * PERF: omitted unless `hooks.onMutation` is set, so an unobserved install allocates no events.
+     * PERF: `listening` is asked before each event is built, so an unobserved install allocates no events.
      */
-    mutations?: { emit(event: IamEngineTypes.IMutationEvent<TRole, TScope>): void | Promise<void> }
+    mutations?: {
+      emit(event: IamEngineTypes.IMutationEvent<TRole, TScope>): void | Promise<void>
+      /** Whether anything hears an event now; absent, always. */
+      listening?(): boolean
+    }
     /** The engine's `maxPolicies` and `maxRoles`, which a write must not take the store past. */
     rowCaps: IRowCaps
     /**
@@ -2470,11 +2474,7 @@ export function createAdmin<
     assertWellFormedId('toScope', toScope)
   }
   const sink = engine.mutations
-  /**
-   * Emits one mutation event, if anything listens.
-   * NOTE: call only after the write and invalidation, so a failed write emits nothing and no listener reads stale.
-   */
-  const emit =
+  const send =
     sink === undefined
       ? undefined
       : async (event: IamEngineTypes.IMutationEvent<TRole, TScope>): Promise<void> => {
@@ -2482,6 +2482,13 @@ export function createAdmin<
           // The sink swallows throws, so a hook bug cannot fail the write.
           await sink.emit(event)
         }
+  /**
+   * What sends one mutation event, when anything listens now, or `undefined`, so no event is built.
+   * NOTE: call only after the write and invalidation, so a failed write emits nothing and no listener reads stale.
+   * SECURITY: asked at each write, not once. Built once without an emitter, as when no hook was set at the first read
+   * of `admin`, the admin never sent an event to a hook added later.
+   */
+  const emitter = (): typeof send => (send !== undefined && sink?.listening?.() !== false ? send : undefined)
   /**
    * Drops every cached subject, here and on the peers, after any write to a subject's grants or attributes.
    * SECURITY: a store whose id column ignores case applies a write typed `ALICE` to the subject stored as `alice`.
@@ -2514,7 +2521,7 @@ export function createAdmin<
     type: 'role.assigned' | 'role.revoked',
   ): Promise<void> => {
     dropEverySubject()
-    await emitRowEvents(emit, appliedRows(landed, null), type)
+    await emitRowEvents(emitter(), appliedRows(landed, null), type)
   }
   /** The scoped rows the adapter answers for the subject, refused unless they are a list. */
   const scopedRowsOf = async (subjectId: string): Promise<readonly IamRequest.IScopedRole<TRole, TScope>[] | null> => {
@@ -2776,7 +2783,7 @@ export function createAdmin<
       // SECURITY: the revoke landed. Put the grant back as it was, and say what happened, so the caller is not left
       // believing in a grant that is gone, nor the history missing the revoke. Only after a refusal, though: a grant
       // that failed with none may still land, and the old grant next to it would leave access at both scopes.
-      await emit?.(grantEvent('role.revoked', subjectId, roleId, fromScope, actor))
+      await emitter()?.(grantEvent('role.revoked', subjectId, roleId, fromScope, actor))
       if (!refusedWrite(err)) moveFailed('unsettled', err)
       let restored = false
       try {
@@ -2785,7 +2792,7 @@ export function createAdmin<
       } catch {
         // Reported through the reason: the subject holds neither grant.
       }
-      if (restored) await emit?.(grantEvent('role.assigned', subjectId, roleId, fromScope, actor))
+      if (restored) await emitter()?.(grantEvent('role.assigned', subjectId, roleId, fromScope, actor))
       moveFailed(restored ? 'restored' : 'lost', err)
     }
     plan.state = 'moved'
@@ -2793,9 +2800,10 @@ export function createAdmin<
   /** The events a move's progress says: a move done, a ban's grant written, or its revoke. */
   const emitProgress = async (plan: IMovePlan<TRole, TScope>): Promise<void> => {
     const { actor, fromScope, roleId, subjectId, toScope } = plan
-    if (plan.state === 'moved') await emit?.(movedEvent(subjectId, roleId, fromScope, toScope, actor))
-    else if (plan.state === 'granted') await emit?.(grantEvent('role.assigned', subjectId, roleId, toScope, actor))
-    else if (plan.state === 'revoked') await emit?.(grantEvent('role.revoked', subjectId, roleId, fromScope, actor))
+    if (plan.state === 'moved') await emitter()?.(movedEvent(subjectId, roleId, fromScope, toScope, actor))
+    else if (plan.state === 'granted') await emitter()?.(grantEvent('role.assigned', subjectId, roleId, toScope, actor))
+    else if (plan.state === 'revoked')
+      await emitter()?.(grantEvent('role.revoked', subjectId, roleId, fromScope, actor))
   }
   /**
    * Writes planned moves in stages: every ban's grant at its new scope, then every other move, then every ban's revoke
@@ -2835,7 +2843,7 @@ export function createAdmin<
         run(() => update.call(adapter, subjectId, roleId, fromScope, toScope, actor), 'admin.updateAssignmentScope'),
       dropEverySubject,
     )
-    if (moved) await emit?.(movedEvent(subjectId, roleId, fromScope, toScope, actor))
+    if (moved) await emitter()?.(movedEvent(subjectId, roleId, fromScope, toScope, actor))
   }
   /**
    * Whether a move batch holds, for one subject, a role that may take access away and another that may add it, as a
@@ -2964,7 +2972,7 @@ export function createAdmin<
     }
     dropEverySubject()
     const result = appliedRows(rows, changed)
-    await emitRowEvents(emit, result, eventType)
+    await emitRowEvents(emitter(), result, eventType)
     return result
   }
 
@@ -2987,7 +2995,7 @@ export function createAdmin<
         () => run(() => adapter.savePolicy(row, opts), 'admin.savePolicy'),
         () => engine.cache.invalidatePolicies(),
       )
-      await emit?.({ type: 'policy.saved', at: Date.now(), policyId: row.id, ...actorOf(opts) })
+      await emitter()?.({ type: 'policy.saved', at: Date.now(), policyId: row.id, ...actorOf(opts) })
     },
     async deletePolicy(id: string, opts?: IamEngineTypes.IActorOptions) {
       assertNonEmptyStringParam('id', id)
@@ -2996,7 +3004,7 @@ export function createAdmin<
         () => run(() => adapter.deletePolicy(id), 'admin.deletePolicy'),
         () => engine.cache.invalidatePolicies(),
       )
-      await emit?.({ type: 'policy.deleted', at: Date.now(), policyId: id, ...actorOf(opts) })
+      await emitter()?.({ type: 'policy.deleted', at: Date.now(), policyId: id, ...actorOf(opts) })
     },
     async listRoles() {
       return run((o) => adapter.listRoles(o), 'admin.listRoles')
@@ -3018,7 +3026,7 @@ export function createAdmin<
         () => run(() => adapter.saveRole(row, opts), 'admin.saveRole'),
         () => engine.cache.invalidateRoles(),
       )
-      await emit?.({ type: 'role.saved', at: Date.now(), roleId: row.id, ...actorOf(opts) })
+      await emitter()?.({ type: 'role.saved', at: Date.now(), roleId: row.id, ...actorOf(opts) })
     },
     async deleteRole(id: string, opts?: IamEngineTypes.IActorOptions) {
       assertNonEmptyStringParam('id', id)
@@ -3029,7 +3037,7 @@ export function createAdmin<
         () => run(() => adapter.deleteRole(id), 'admin.deleteRole'),
         () => engine.cache.invalidateRoles(),
       )
-      await emit?.({ type: 'role.deleted', at: Date.now(), roleId, ...actorOf(opts) })
+      await emitter()?.({ type: 'role.deleted', at: Date.now(), roleId, ...actorOf(opts) })
     },
     async assignRole(subjectId: string, roleId: TRole, scope?: TScope, opts?: IamAdapter.IAssignOptions) {
       assertTriple(subjectId, roleId, scope)
@@ -3040,7 +3048,7 @@ export function createAdmin<
         () => run(() => adapter.assignRole(subjectId, roleId, scope, opts), 'admin.assignRole'),
         dropEverySubject,
       )
-      await emit?.({
+      await emitter()?.({
         type: 'role.assigned',
         at: Date.now(),
         subjectId,
@@ -3058,7 +3066,7 @@ export function createAdmin<
         () => run(() => adapter.revokeRole(subjectId, roleId, scope, opts), 'admin.revokeRole'),
         dropEverySubject,
       )
-      await emit?.({
+      await emitter()?.({
         type: 'role.revoked',
         at: Date.now(),
         subjectId,
@@ -3165,7 +3173,13 @@ export function createAdmin<
         dropEverySubject,
       )
       // SECURITY: key names only, so the event cannot carry personal data into a durable log.
-      await emit?.({ type: 'attributes.set', at: Date.now(), subjectId, keys: Object.keys(attrs), ...actorOf(opts) })
+      await emitter()?.({
+        type: 'attributes.set',
+        at: Date.now(),
+        subjectId,
+        keys: Object.keys(attrs),
+        ...actorOf(opts),
+      })
     },
     async getAttributes(subjectId: string) {
       assertNonEmptyStringParam('subjectId', subjectId)
@@ -3278,7 +3292,7 @@ export function createAdmin<
           write: async () => {
             await run(() => adapter.deletePolicy(p.id), 'admin.deletePolicy')
             policiesDeleted++
-            if (emit) imported.push({ type: 'policy.deleted', at: Date.now(), policyId: p.id, ...actorOf(opts) })
+            if (emitter()) imported.push({ type: 'policy.deleted', at: Date.now(), policyId: p.id, ...actorOf(opts) })
           },
         })
       }
@@ -3289,7 +3303,7 @@ export function createAdmin<
             // SECURITY: only in a transaction, since until the save lands the policy is missing; see `assertOrderKept`.
             if (moved.has(p.id)) await movePolicy(p, storedPolicies.get(p.id), opts)
             else await run(() => adapter.savePolicy(p, opts), 'admin.savePolicy')
-            if (emit) imported.push({ type: 'policy.saved', at: Date.now(), policyId: p.id, ...actorOf(opts) })
+            if (emitter()) imported.push({ type: 'policy.saved', at: Date.now(), policyId: p.id, ...actorOf(opts) })
           },
         })
       }
@@ -3299,7 +3313,7 @@ export function createAdmin<
           step: stored !== undefined && grantsAlike(stored, r) ? IMPORT_STEP.narrows : IMPORT_STEP.roleSave,
           write: async () => {
             await run(() => adapter.saveRole(r, opts), 'admin.saveRole')
-            if (emit) imported.push({ type: 'role.saved', at: Date.now(), roleId: r.id, ...actorOf(opts) })
+            if (emitter()) imported.push({ type: 'role.saved', at: Date.now(), roleId: r.id, ...actorOf(opts) })
           },
         })
       }
@@ -3309,7 +3323,7 @@ export function createAdmin<
           write: async () => {
             await run(() => adapter.deleteRole(r.id), 'admin.deleteRole')
             rolesDeleted++
-            if (emit) imported.push({ type: 'role.deleted', at: Date.now(), roleId: r.id, ...actorOf(opts) })
+            if (emitter()) imported.push({ type: 'role.deleted', at: Date.now(), roleId: r.id, ...actorOf(opts) })
           },
         })
       }
@@ -3325,7 +3339,8 @@ export function createAdmin<
         engine.cache.invalidatePolicies()
         engine.cache.invalidateRoles()
       }
-      if (emit) for (const event of imported) await emit(event)
+      const sendImported = emitter()
+      if (sendImported) for (const event of imported) await sendImported(event)
       return {
         policiesAdded: policies.length,
         policiesDeleted,

@@ -189,3 +189,62 @@ describe('the bound facade exposes one write surface', () => {
     expect(await engine.getEffectiveRoles('u1')).toEqual([])
   })
 })
+
+// A nested transaction buffered its events in its own pending, which the docs do not say to flush, so a committed
+// revoke left no audit event.
+describe('a nested withTransaction, as to its mutation events', () => {
+  function nested() {
+    const events: string[] = []
+    const engine = new IamEngine({
+      adapter: bindable(new IamMemoryAdapter({ roles: GRANTABLE })),
+      hooks: { onMutation: (event) => void events.push(event.type) },
+    })
+    const outer = engine.withTransaction({})
+    const inner = outer.engine.withTransaction({})
+    return { events, inner, outer }
+  }
+
+  it('sends the nested writes when the outer pending is flushed', async () => {
+    const { events, inner, outer } = nested()
+    await outer.admin.assignRole('u1', 'admin')
+    await inner.admin.revokeRole('u1', 'admin')
+    await outer.pending.flush()
+    expect(events).toEqual(['role.assigned', 'role.revoked'])
+  })
+
+  it('sends them once when the nested pending is flushed too', async () => {
+    const { events, inner, outer } = nested()
+    await inner.admin.assignRole('u1', 'admin')
+    await inner.pending.flush()
+    expect(events).toEqual([])
+    await outer.pending.flush()
+    expect(events).toEqual(['role.assigned'])
+  })
+
+  it('sends none of a nested transaction that was rolled back', async () => {
+    const { events, inner, outer } = nested()
+    await outer.admin.assignRole('u1', 'admin')
+    await inner.admin.revokeRole('u1', 'admin')
+    inner.pending.discard()
+    await outer.pending.flush()
+    expect(events).toEqual(['role.assigned'])
+  })
+})
+
+// The bound `explain` read `this`, so taken off its object, as `const { explain } = tx`, it threw a TypeError.
+describe('a transaction-bound engine, its methods taken off it', () => {
+  it('explains when explain is taken off the bound engine', async () => {
+    const engine = new IamEngine({
+      adapter: bindable(new IamMemoryAdapter({ roles: GRANTABLE })),
+      mode: 'development',
+    })
+    // Typed with its receiver; taken off its object from JavaScript, or past a cast, it has none.
+    const explain = engine.withTransaction({}).explain as unknown as (
+      subjectId: string,
+      action: string,
+      resource: { attributes: Record<string, never>; type: string },
+    ) => ReturnType<IamEngine['explain']>
+    const trace = await explain('u1', 'read', { attributes: {}, type: 'post' })
+    expect(trace.decision.allowed).toBe(false)
+  })
+})

@@ -41,11 +41,14 @@ function eventCopy<TRole extends string, TScope extends string>(
  * Buffering `cache` and `mutations` sinks for `createAdmin`, plus the {@link Pending.Effects} to flush after commit.
  * Invalidations de-duplicate; mutation events do not, since each write is a distinct history entry.
  * `forget`, when given, gets each entry `discard()` drops: the caches in this process to clear after a rollback.
+ * `retracted`, when given, gets each event `discard()` drops, as a nested transaction takes back what it handed the
+ * one it is nested in.
  */
 export function createPending<TRole extends string = string, TScope extends string = string>(
   target: IFlushTarget<TRole>,
   onMutation?: (event: IamEngineTypes.IMutationEvent<TRole, TScope>) => void | Promise<void>,
   forget?: Pending.ICacheSink<TRole>,
+  retracted?: (event: IamEngineTypes.IMutationEvent<TRole, TScope>) => void,
 ): {
   cache: Pending.ICacheSink<TRole>
   mutations: Pending.IMutationSink<TRole, TScope>
@@ -69,12 +72,18 @@ export function createPending<TRole extends string = string, TScope extends stri
         // Buffered even with no handler, so `peekMutations()` still reports what the transaction did.
         mutationBuffer.push(event)
       },
+      retract: (event) => {
+        const at = mutationBuffer.lastIndexOf(event)
+        if (at !== -1) mutationBuffer.splice(at, 1)
+      },
     },
     pending: {
       discard: () => {
         const dropped = buffer
+        const droppedEvents = mutationBuffer
         buffer = []
         mutationBuffer = []
+        if (retracted !== undefined) for (const event of droppedEvents) retracted(event)
         // SECURITY: an engine that read on the transaction's connection, as on one SQLite connection, cached the
         // rows rolled back, such as a grant that never happened.
         if (forget === undefined) return

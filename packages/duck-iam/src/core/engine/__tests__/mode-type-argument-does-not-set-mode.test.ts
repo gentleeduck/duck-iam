@@ -9,6 +9,7 @@ import * as next from '../../../server/next'
 import { createIam } from '../../config/config'
 import type { AccessControl } from '../../types'
 import { IamEngine, iamEngine } from '../engine'
+import type { Bound } from '../engine.bound'
 import type { IamEngineTypes } from '../engine.types'
 
 // Naming `TMode` does not set the optional `IConfig.mode`: the engine runs in production, `check()` returns a
@@ -66,6 +67,31 @@ function _modeTypes(anyMode: AnyModeEngine, production: ProductionEngine, develo
   void [asProduction, asDevelopment, fromProduction, fromDevelopment]
 }
 void _modeTypes
+
+type BoundEngine<TMode extends AccessControl.Mode> = Bound.IamEngine<string, string, string, string, TMode>
+
+// A bound engine declared TMode without `out`, so a development one passed where a production one is typed, and its
+// check() answered a decision object where the type said a boolean.
+function _boundModeTypes(
+  anyMode: BoundEngine<AccessControl.Mode>,
+  production: BoundEngine<'production'>,
+  development: BoundEngine<'development'>,
+): void {
+  const resource = { attributes: {}, type: 'doc' }
+  void development.explain('u1', 'read', resource)
+  void anyMode.explain('u1', 'read', resource)
+  // @ts-expect-error - a bound production engine has no trace
+  void production.explain('u1', 'read', resource)
+  // @ts-expect-error - a bound development engine is not a production one
+  const asProduction: BoundEngine<'production'> = development
+  // @ts-expect-error - nor one of either mode
+  const anyAsProduction: BoundEngine<'production'> = anyMode
+  // @ts-expect-error - nor is a production one a development one
+  const asDevelopment: BoundEngine<'development'> = production
+  const fromProduction: BoundEngine<AccessControl.Mode> = production
+  void [asProduction, anyAsProduction, asDevelopment, fromProduction]
+}
+void _boundModeTypes
 
 // A server helper infers the engine's unions from the engine and from the literals it is given. A typo there must not
 // widen the union and compile, or a guard for 'delte' is a deny that never fires. Each case below is checked by

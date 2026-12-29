@@ -285,3 +285,55 @@ describe('engine.admin.import stamps each event when its write completes', () =>
     }
   })
 })
+
+// The admin object is built once, and left the emitter out when no hook was set then, so a hook added after the first
+// read of `admin` never heard a direct write. A transaction read the hook once, and called it bare, so a hook that is a
+// method of a class lost its `this`.
+describe('onMutation is read when an event is sent, as a method of the hooks object', () => {
+  /** Hooks as a class, whose method reads `this`; the field is private, as a key the engine does not call is refused. */
+  class History {
+    readonly #events: string[]
+    constructor(events: string[]) {
+      this.#events = events
+    }
+    onMutation(event: IamEngineTypes.IMutationEvent): void {
+      this.#events.push(event.type)
+    }
+  }
+
+  it('hears a direct write when the hook is added after admin was first read', async () => {
+    const hooks: IamEngineTypes.IHooks = {}
+    const engine = new IamEngine({ adapter: new IamMemoryAdapter({ roles: GRANTABLE }), hooks })
+    await engine.admin.assignRole('u1', 'admin')
+    const events: string[] = []
+    hooks.onMutation = (event) => void events.push(event.type)
+
+    await engine.admin.revokeRole('u1', 'admin')
+    expect(events).toEqual(['role.revoked'])
+  })
+
+  it('calls a hook that is a method of a class with its this, in a transaction too', async () => {
+    const events: string[] = []
+    const engine = new IamEngine({
+      adapter: bindable(new IamMemoryAdapter({ roles: GRANTABLE })),
+      hooks: new History(events),
+    })
+    await engine.admin.assignRole('u1', 'admin')
+    const tx = engine.withTransaction({})
+    await tx.admin.revokeRole('u1', 'admin')
+    await tx.pending.flush()
+    expect(events).toEqual(['role.assigned', 'role.revoked'])
+  })
+
+  it('hears the writes of a transaction when the hook is added before the commit', async () => {
+    const hooks: IamEngineTypes.IHooks = {}
+    const engine = new IamEngine({ adapter: bindable(new IamMemoryAdapter({ roles: GRANTABLE })), hooks })
+    const tx = engine.withTransaction({})
+    await tx.admin.assignRole('u1', 'admin')
+    const events: string[] = []
+    hooks.onMutation = (event) => void events.push(event.type)
+
+    await tx.pending.flush()
+    expect(events).toEqual(['role.assigned'])
+  })
+})
