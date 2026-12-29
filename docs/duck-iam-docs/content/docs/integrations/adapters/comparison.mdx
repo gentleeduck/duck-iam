@@ -92,7 +92,14 @@ Engine, builder, server middleware, and client code are unchanged. The construct
 
     Replay the same calls as writes: `savePolicy`, `saveRole`, one `assignRole` per grant, and `setSubjectAttributes`.
     Save the roles before the grants - every adapter refuses an assignment naming a role it does not hold. Saves are
-    upserts, and a grant repeated with the same terms changes nothing, so the import can be re-run.
+    upserts, and a grant repeated with the same terms changes nothing, so an import that failed partway can be run
+    again.
+
+    The import only adds and overwrites. It never revokes a grant, deletes a role or a policy, or takes away an
+    attribute key, and running it again does not either. So stop every admin write to the old store from the first run
+    until every engine reads the new one. A grant revoked, or a role or a policy deleted, on the old store meanwhile
+    stays on the new one, so a revoked admin keeps admin after the swap. If writes did land meanwhile, import again
+    into a fresh, empty store, or first revoke and delete on the new store whatever the old one no longer holds.
 
     From Drizzle to Drizzle, as from SQLite to Postgres, pass each grant's window and attributes along, and leave out
     a grant that has already ended. On Postgres a bound can also be `infinity` or `-infinity`. An `expiresAt` of
