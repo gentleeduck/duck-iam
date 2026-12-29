@@ -188,7 +188,7 @@ Write `deny when environment.ip in BLOCKLIST` on a default wiring and it never f
           ...request,
           resource: {
             ...request.resource,
-            attributes: { ...documentAttributes(doc), ...request.resource.attributes },
+            attributes: { ...request.resource.attributes, ...documentAttributes(doc) },
           },
         }
       },
@@ -196,7 +196,7 @@ Write `deny when environment.ip in BLOCKLIST` on a default wiring and it never f
     }
     ```
 
-    `beforeEvaluate` may return a modified request and the engine uses what it returns. It runs on `authorize`, `can`, `check`, every entry of `permissions()`, and `explain()`. Keep it fast and cache aggressively - it is on the hot path of every check. Without a hook like this, every guard that does not build its own resource attributes is checking against an empty bag.
+    `beforeEvaluate` may return a modified request and the engine uses what it returns. It runs on `authorize`, `can`, `check`, every entry of `permissions()`, and `explain()`. Keep it fast - it is on the hot path of every check - but read the row each time, or memoise it for one request at most: the policies decide on what it says, and a row kept across requests goes on saying it after the document is archived or handed over. Without a hook like this, every guard that does not build its own resource attributes is checking against an empty bag.
   </Step>
 
 </Steps>

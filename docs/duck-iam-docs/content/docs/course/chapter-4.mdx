@@ -193,13 +193,13 @@ async beforeEvaluate(request) {
     ...request,
     resource: {
       ...request.resource,
-      attributes: { ...documentAttributes(doc), ...request.resource.attributes },
+      attributes: { ...request.resource.attributes, ...documentAttributes(doc) },
     },
   }
 }
 ```
 
-The caller's own attributes spread last, so an explicit value still wins. Swap the `Map` for a database call in chapter 8 and nothing else changes - but memoise it when you do, because a batch of twelve UI checks runs this hook twelve times.
+The stored row spreads last, so the policies decide on what the store says, whatever the caller passed. A caller that needs to name the state it is about to write, such as a new status, passes it under its own name, such as `nextStatus`. Swap the `Map` for a database call in chapter 8 and nothing else changes. Read the row on every check. A batch of twelve UI checks runs this hook twelve times, so a memo is tempting, but keep one to a single request at most: a row kept longer still says `draft` after the document is archived, or names the old owner after it is handed over, and the policies decide on what it says.
 
 ## The five caches
 
@@ -592,7 +592,7 @@ const hooks: IamEngineTypes.IHooks = {
       ...request,
       resource: {
         ...request.resource,
-        attributes: { ...documentAttributes(doc), ...request.resource.attributes },
+        attributes: { ...request.resource.attributes, ...documentAttributes(doc) },
       },
     }
   },
