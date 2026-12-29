@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { IamMemoryAdapter } from '../../../adapters/memory'
+import { IamEngine } from '../../engine'
 import { IamError, metaOf } from '../../errors'
 import type { AccessControl, IamPrimitives, IamRequest } from '../../types'
 import { evalConditionGroup, evaluateOperator as iamEvaluateOperator } from '../conditions'
@@ -10,6 +12,38 @@ vi.mock('../regex/regex.parse', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../regex/regex.parse')>()
   return { ...actual, parseRegex: vi.fn(actual.parseRegex) }
 })
+
+/**
+ * The sources of the patterns compiled while `run` runs. A pattern is compiled for the cache by a first run on `''`, and
+ * a check never tests the empty string here.
+ */
+function compiledIn(run: () => void): string[] {
+  const test = vi.spyOn(RegExp.prototype, 'test')
+  try {
+    run()
+    return sourcesTestedOnEmpty(test)
+  } finally {
+    test.mockRestore()
+  }
+}
+
+/** {@link compiledIn} for a run that awaits. */
+async function compiledInAsync(run: () => Promise<void>): Promise<string[]> {
+  const test = vi.spyOn(RegExp.prototype, 'test')
+  try {
+    await run()
+    return sourcesTestedOnEmpty(test)
+  } finally {
+    test.mockRestore()
+  }
+}
+
+function sourcesTestedOnEmpty(test: { mock: { calls: unknown[][]; contexts: unknown[] } }): string[] {
+  return test.mock.calls.flatMap(([value], i) => {
+    const re = test.mock.contexts[i]
+    return value === '' && re instanceof RegExp ? [re.source] : []
+  })
+}
 
 /** How many times the guard has parsed `pattern` so far. */
 function guardRuns(pattern: string): number {
@@ -548,6 +582,58 @@ describe('a policy with more matches patterns than the cache holds', () => {
     }
   })
 
+  // PERF: a leaf kept the pattern of one cache, so leaves read in turn through two compiled every pattern again on each
+  // turn once there were more than the cache holds: 88 ms a check for 1,000 patterns, against 0.2 ms through one.
+  it('leaves read in turn through several caches compile nothing once each cache has read them', async () => {
+    const { REGEX_CACHE_MAX } = await import('../conditions.libs')
+    const patterns = Array.from({ length: REGEX_CACHE_MAX + 44 }, (_, i) => `^turns${i}-[a-z]+$`)
+    const group: AccessControl.IConditionGroup = { none: leavesOf(patterns) }
+    const engine = { path: new Map<string, string[] | null>(), regex: new Map<string, RegExp>() }
+    const other = { path: new Map<string, string[] | null>(), regex: new Map<string, RegExp>() }
+    const turns = [engine, other, undefined]
+    for (const caches of turns) expect(evalConditionGroup(makeReq(), group, 0, caches)).toBe(true)
+    const compiled = compiledIn(() => {
+      for (let round = 0; round < 3; round++) {
+        for (const caches of turns) expect(evalConditionGroup(makeReq(), group, 0, caches)).toBe(true)
+      }
+    })
+    expect(compiled.filter((source) => patterns.includes(source))).toEqual([])
+  })
+
+  // PERF: `explain()` reads conditions through the process-wide cache and a check through the engine's, so explaining
+  // between checks compiled every pattern of a policy again on each call: 64 ms an explain for 1,000 patterns, not 7.
+  it('explain() between checks compiles no pattern again', async () => {
+    const patterns = Array.from({ length: 300 }, (_, i) => `^blocked-${i}-[a-z]+$`)
+    const policy: AccessControl.IPolicy = {
+      algorithm: 'deny-overrides',
+      id: 'pats',
+      name: 'pats',
+      rules: [
+        ...patterns.map((value, i) => ({
+          actions: ['read'],
+          conditions: { all: [{ field: 'resource.attributes.slug', operator: 'matches' as const, value }] },
+          effect: 'deny' as const,
+          id: `r${i}`,
+          priority: 10,
+          resources: ['doc'],
+        })),
+        { actions: ['*'], conditions: { all: [] }, effect: 'allow', id: 'ok', priority: 1, resources: ['*'] },
+      ],
+    }
+    const adapter = new IamMemoryAdapter({ policies: [policy] })
+    const engine = new IamEngine({ adapter, hooks: { onError: () => {} }, mode: 'development' })
+    const doc = (i: number) => ({ attributes: { slug: `fine-${i}` }, id: `d${i}`, type: 'doc' })
+    expect(await engine.can('u', 'read', doc(0))).toBe(true)
+    expect((await engine.explain('u', 'read', doc(0))).decision.allowed).toBe(true)
+    const compiled = await compiledInAsync(async () => {
+      for (let i = 1; i <= 3; i++) {
+        expect((await engine.explain('u', 'read', doc(i))).decision.allowed).toBe(true)
+        expect(await engine.can('u', 'read', doc(i))).toBe(true)
+      }
+    })
+    expect(compiled.filter((source) => patterns.includes(source))).toEqual([])
+  })
+
   it('a leaf whose pattern was changed is read with the new one', () => {
     const leaf = { field: 'subject.id', operator: 'matches' as const, value: '^user-' }
     const caches = { path: new Map<string, string[] | null>(), regex: new Map<string, RegExp>() }
@@ -604,6 +690,13 @@ describe('a policy with more matches patterns than the cache holds', () => {
     const theirs = { path: new Map<string, string[] | null>(), regex: new Map([['^user-', /^nobody$/]]) }
     expect(evalConditionGroup(makeReq(), { all: [leaf] }, 0, theirs)).toBe(false)
     expect(evalConditionGroup(makeReq(), { all: [leaf] }, 0, mine)).toBe(true)
+    // More caches in turn than a leaf keeps patterns for: each still reads its own.
+    const more = Array.from({ length: 4 }, () => ({ path: new Map<string, string[] | null>(), regex: new Map() }))
+    for (let round = 0; round < 3; round++) {
+      for (const caches of [mine, theirs, ...more]) {
+        expect(evalConditionGroup(makeReq(), { all: [leaf] }, 0, caches)).toBe(caches !== theirs)
+      }
+    }
   })
 })
 

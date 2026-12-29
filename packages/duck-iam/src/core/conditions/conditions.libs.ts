@@ -1132,38 +1132,67 @@ export function evalCondition(
 }
 
 /**
- * What {@link leafPatterns} holds for a leaf: its pattern, the cache that answered for it and the
- * {@link regexGeneration} it answered in, and the compiled pattern or `null` for a final refusal.
+ * What {@link leafPatterns} holds for a leaf and one cache: its pattern, the cache that answered for it and the
+ * {@link regexGeneration} it answered in, the compiled pattern or `null` for a final refusal, and what the leaf holds
+ * for the other caches that have read it.
  */
 interface ILeafPattern {
   readonly pattern: string
   readonly cache: Map<string, RegExp>
   readonly generation: number
   readonly re: RegExp | null
+  readonly other: ILeafPattern | undefined
 }
 
 /**
- * The compiled pattern of each `matches` leaf a check has met, or `null` where it was refused.
+ * Most caches a leaf keeps its pattern for at once. One more pushes out the one kept longest ago.
+ * NOTE: one for each engine over the same policy objects, and one for `explain()`, `iamEvaluate` and the other callers
+ * that pass no cache.
+ */
+const LEAF_CACHES_MAX = 4
+
+/**
+ * The compiled pattern of each `matches` leaf a check has met, or `null` where it was refused, for each cache that read
+ * it.
  * PERF: a check meets a policy's patterns in the same order every time. With more distinct patterns than the LRU
  * holds, each was pushed out just before it came round again, so every check compiled and judged every one: 1,000
  * rules took 63 ms to 1.4 s a check. A stored policy is read as the same objects check after check, so its leaves keep
  * their patterns here and the LRU is asked once a leaf. A refused pattern is kept the same way, past the refusals the
- * cache keeps.
+ * cache keeps. Kept for each cache: kept for one, two engines over the same rows, or checks and `explain()` between
+ * them, took the leaf from each other, and each turn compiled every pattern again. The cache a check uses is looked
+ * for first, so one engine on its own reads one entry, as before.
  * SECURITY: held by the leaf, so it holds no more than the policies the caller holds and goes with them. A pattern is
- * never read from the request. A leaf is asked again when its pattern or its cache changed, so no cache answers for
- * another's, and after {@link clearRegexCache}. A refusal that may not recur, such as a full stack, is not kept: the
- * check that met it is refused, and the next one asks again.
+ * never read from the request. A leaf is asked again when its pattern changed, so no cache answers for another's, and
+ * after {@link clearRegexCache}. A refusal that may not recur, such as a full stack, is not kept: the check that met it
+ * is refused, and the next one asks again.
  */
 const leafPatterns = new WeakMap<object, ILeafPattern>()
 
-/** {@link getCachedRegex} for the pattern of `leaf`, asked once for each leaf; see {@link leafPatterns}. */
+/** {@link getCachedRegex} for the pattern of `leaf`, asked once for each leaf and cache; see {@link leafPatterns}. */
 function regexOfLeaf(leaf: object, pattern: string, cache: Map<string, RegExp>): RegExp | null {
-  const held = leafPatterns.get(leaf)
-  if (held?.pattern === pattern && held.cache === cache && held.generation === regexGeneration) return held.re
+  const first = leafPatterns.get(leaf)
+  // PERF: allocates nothing: the first entry is the cache's own unless several caches read this leaf.
+  for (let held = first; held !== undefined; held = held.other) {
+    if (held.cache !== cache) continue
+    if (held.pattern === pattern && held.generation === regexGeneration) return held.re
+    break
+  }
   const re = compiledOrRefused(pattern, cache)
   if (re === null) return null
-  leafPatterns.set(leaf, { cache, generation: regexGeneration, pattern, re: re === REFUSED ? null : re })
+  const other = othersThan(first, cache, LEAF_CACHES_MAX - 1)
+  leafPatterns.set(leaf, { cache, generation: regexGeneration, other, pattern, re: re === REFUSED ? null : re })
   return re === REFUSED ? null : re
+}
+
+/** The entries from `held` on that belong to another cache than `cache`, at most `room` of them, in their order. */
+function othersThan(
+  held: ILeafPattern | undefined,
+  cache: Map<string, RegExp>,
+  room: number,
+): ILeafPattern | undefined {
+  if (held === undefined || room === 0) return undefined
+  if (held.cache === cache) return othersThan(held.other, cache, room)
+  return { ...held, other: othersThan(held.other, cache, room - 1) }
 }
 
 /**
