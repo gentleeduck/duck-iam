@@ -223,7 +223,7 @@ Two consequences worth internalising:
 | --- | --- | --- |
 | Assignment | `adapter.assignRole('bob', 'editor', 'acme.design')` or `engine.admin.assignRole(...)` | Bob *is* an editor, but only in that scope. Data, not configuration. |
 | Permission | `.grant('update', 'document', 'acme')` or `.grantScoped('acme', 'update', 'document')` | One permission inside a role applies only at `acme`, or at `acme` and below under `hierarchical`. |
-| Role | `.scope('acme')` on the role builder | Every permission in the role gets that scope condition. Permission-level wins where both are set. |
+| Role | `.scope('acme')` on the role builder | Every permission the role grants itself gets that scope condition. The ones it inherits keep the scope of the role that declares them. A scoped assignment confines both, except a role it inherits that declares a scope of its own. Permission-level wins where both are set. |
 
 Assignment-level scoping is what you want almost every time: the roles stay generic and reusable, and per-tenant facts live in the database where they can change without a deploy. Permission- and role-level scoping bake a tenant name into your configuration, so reach for them only for genuinely tenant-specific roles.
 
