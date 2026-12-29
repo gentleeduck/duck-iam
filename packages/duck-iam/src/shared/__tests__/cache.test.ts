@@ -328,6 +328,41 @@ describe('IamLRUCache', () => {
       steady += 1
       expect(cache.get('a')).toBeUndefined()
     })
+
+    // The wall clock cut the entry short, so the steady clock must hold it to the same end: a wall clock set back once
+    // the entry is stored, as a time sync does after a wake, would otherwise keep it until the steady clock's full TTL.
+    it.each([
+      ['no notAfter', undefined],
+      ['a notAfter at the end the wall clock sets', 0],
+      ['a notAfter past the end the wall clock sets', 300],
+    ])('a wall clock set back after a sleep lengthens nothing, with %s', (_label, pastWallEnd) => {
+      const cache = new IamLRUCache<string>(10, TTL)
+      const started = began()
+      wall += 600
+      const notAfter = pastWallEnd === undefined ? undefined : started.wall + TTL + pastWallEnd
+      cache.setLoaded('a', '1', notAfter, undefined, started)
+      wall -= 60_000
+      wall += 399
+      steady += 399
+      expect(cache.get('a')).toBe('1')
+      wall += 1
+      steady += 1
+      expect([cache.get('a'), cache.size]).toEqual([undefined, 0])
+    })
+
+    it('CONTROL: a notAfter before the end the wall clock sets still ends the entry first', () => {
+      const cache = new IamLRUCache<string>(10, TTL)
+      const started = began()
+      wall += 600
+      cache.setLoaded('a', '1', started.wall + 800, undefined, started)
+      wall -= 60_000
+      wall += 199
+      steady += 199
+      expect(cache.get('a')).toBe('1')
+      wall += 1
+      steady += 1
+      expect(cache.get('a')).toBeUndefined()
+    })
   })
 
   describe('peek() and expiresAt()', () => {

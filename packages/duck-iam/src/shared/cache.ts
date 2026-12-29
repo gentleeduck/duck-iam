@@ -188,7 +188,8 @@ export class IamLRUCache<V> {
    * was kept a TTL from then, and so older than the TTL promises. A host that sleeps, a laptop's lid or a paused VM,
    * stops the steady clock on some platforms (Bun on macOS, Node on Linux) while the wall clock goes on, so a load begun
    * before a sleep and answered after it was kept a full TTL from the wake, and a revoke made meanwhile was honored past
-   * the TTL. Each clock can only shorten the entry, so a wall clock set back lengthens nothing.
+   * the TTL. Each clock can only shorten the entry, and an end the wall clock sets holds on the steady clock too, so a
+   * wall clock set back, during the load or after it, lengthens nothing.
    * @internal
    */
   setLoaded(
@@ -207,7 +208,12 @@ export class IamLRUCache<V> {
     if (startedAt !== undefined && startedAt.wall <= now) {
       const wallEnd = startedAt.wall + this._ttl
       if (wallEnd <= now) return
-      if (wallEnd < expiresAt) expiresAt = wallEnd
+      // SECURITY: both clocks end the entry at the same moment, as for `notAfter` below. Cut short on the wall clock
+      // alone, the entry was kept the steady clock's full TTL once the wall clock was set back after it was stored.
+      if (wallEnd < expiresAt) {
+        expiresAt = wallEnd
+        lapsesAt = Math.min(lapsesAt, steady + (wallEnd - now))
+      }
     }
     // SECURITY: `NaN` and `-Infinity` name no moment the value holds until, so it is not kept. Read as no cap, as up to
     // 6.0.0, a boundary that failed to read kept the value for the full TTL.
