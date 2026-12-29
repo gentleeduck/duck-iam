@@ -771,7 +771,7 @@ describe('a subject holding a stored grant that is not well-formed text', () => 
     issues: [
       expect.stringMatching(
         new RegExp(
-          `^the grant of ${grant.replace(/[\\]/g, '\\\\')} holds text that is not well-formed: .* Revoke it by its exact text`,
+          `^the grant of ${grant.replace(/[\\]/g, '\\\\')} holds text that is not well-formed: .* Grant it again with well-formed text first, .* then revoke this one by its exact text$`,
         ),
       ),
     ],

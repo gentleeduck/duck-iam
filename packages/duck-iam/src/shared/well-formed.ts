@@ -252,9 +252,17 @@ export function illFormedGrantProblem(roles: unknown, scopedRoles: unknown): str
   const scope = typeof found.scope === 'string' ? ` in the scope ${JSON.stringify(found.scope)}` : ''
   return (
     `the grant of ${JSON.stringify(found.role)}${scope} holds text that is not well-formed: ${KEPT_AS_UTF8}, so no ` +
-    'request can name it. Revoke it by its exact text'
+    `request can name it. ${REGRANT_FIRST}`
   )
 }
+
+/**
+ * What the refusal of a grant asks for. The grant again with well-formed text comes first: a ban role taken away
+ * before its holder had the new one is lifted, and nothing records who held it.
+ */
+const REGRANT_FIRST =
+  'Grant it again with well-formed text first, under a role saved with a well-formed id if the role id is what is ' +
+  'wrong, then revoke this one by its exact text'
 
 function illFormedGrantIn(list: unknown, scoped: boolean): IHeldGrant | undefined {
   if (!Array.isArray(list)) return undefined
@@ -280,14 +288,19 @@ function whereOf(found: IIllFormedText, quote: string): string {
 /**
  * What is wrong with a stored policy or role that holds text that is not well-formed, where a store compares it, or
  * `undefined` when it holds none. Worded to follow the name of the row.
+ * SECURITY: a role is deleted with its grants. Saved under a new id and deleted before its holders had the new one, a
+ * ban role was lifted for good, and nothing recorded who held it, so the order is part of the fix.
  */
 export function illFormedComparedTextProblem(kind: 'policy' | 'role', row: unknown): string | undefined {
   const found = illFormedComparedTextIn(kind, row)
   if (found === undefined) return undefined
   const fix =
-    found.path === 'id'
-      ? 'Save the row again under a well-formed id, and delete this one'
-      : 'Save the row again with well-formed text'
+    found.path !== 'id'
+      ? 'Save the row again with well-formed text'
+      : kind === 'role'
+        ? 'Save the role again under a well-formed id, grant that id to every holder of this one and point the ' +
+          'policies at it, and only then delete this one, since deleting it takes its grants'
+        : 'Save the row again under a well-formed id, and delete this one'
   return (
     `${whereOf(found, '`')} is ${JSON.stringify(found.text)}, which is not well-formed text: ${KEPT_AS_UTF8}, so it ` +
     `may not match what it names. ${fix}`

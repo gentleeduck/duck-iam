@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
+import { illFormedComparedTextProblem, illFormedGrantProblem } from '../../../shared/well-formed'
 import { IAM_MAX_TABLE_PAIRS, iamEvaluate, iamEvaluatePolicy, iamEvaluatePolicyFast } from '../..'
 import { type IamError, metaOf, throwIamError } from '../../errors'
 import { explainEvaluation } from '../../explain'
@@ -337,8 +338,10 @@ describe('a broken row is refused as well where no table is built', () => {
   const notWellFormed = (where: string, text: string) =>
     `${where} is ${JSON.stringify(text)}, which is not well-formed text: a store keeps text as UTF-8, where half of a ` +
     'surrogate pair becomes U+FFFD, so it may not match what it names. ' +
+    // The one `id` below is a role's, and deleting a role takes its grants.
     (where === '`id`'
-      ? 'Save the row again under a well-formed id, and delete this one'
+      ? 'Save the role again under a well-formed id, grant that id to every holder of this one and point the ' +
+        'policies at it, and only then delete this one, since deleting it takes its grants'
       : 'Save the row again with well-formed text')
 
   const ROWS: [what: string, stored: { policies?: unknown[]; roles?: unknown[] }, policyId: string, detail: string][] =
@@ -1042,5 +1045,39 @@ describe('a store with more rows than the engine loads', () => {
     expect(await issuesOf(bound.admin.savePolicy(policy('p3')))).toEqual([
       'LIMIT_EXCEEDED: The store would hold 3 policies; maxPolicies is 2',
     ])
+  })
+})
+
+// SECURITY: a store deletes a role with its grants. Told to save a ban role under a well-formed id and delete the old
+// one, or to revoke a grant by its exact text, an admin who did it in that order lifted the ban for good, and nothing
+// recorded who held it. The fix a message gives must keep the ban on at each step.
+describe('the fix a message gives for text that is not well-formed keeps a ban on', () => {
+  it('a role whose id is not well-formed is granted under the new id before it is deleted', () => {
+    const problem = illFormedComparedTextProblem('role', { id: 'banned\uDBFF', name: 'Banned', permissions: [] })
+    expect(problem).toContain(
+      'Save the role again under a well-formed id, grant that id to every holder of this one and point the policies at ' +
+        'it, and only then delete this one, since deleting it takes its grants',
+    )
+    const steps = ['Save the role again', 'grant that id', 'point the policies', 'only then delete']
+    const at = steps.map((step) => problem?.indexOf(step) ?? -1)
+    expect(at.every((place) => place >= 0)).toBe(true)
+    expect([...at].sort((a, b) => a - b)).toEqual(at)
+  })
+
+  it('a grant of text that is not well-formed is granted again before it is revoked', () => {
+    const problem = illFormedGrantProblem(['banned\uDBFF'], [])
+    expect(problem).toMatch(
+      /Grant it again with well-formed text first, under a role saved with a well-formed id if the role id is what is wrong, then revoke this one by its exact text$/,
+    )
+    expect(problem).not.toMatch(/\. Revoke it by its exact text$/)
+    expect(illFormedGrantProblem([], [{ role: 'banned', scope: 'org\uD800' }])).toMatch(/then revoke this one/)
+  })
+
+  it('CONTROL: a policy, which holds no grants, is saved again and the old one deleted', () => {
+    const problem = illFormedComparedTextProblem('policy', { id: 'guard\uD800', name: 'Guard', rules: [] })
+    expect(problem).toMatch(/Save the row again under a well-formed id, and delete this one$/)
+    expect(
+      illFormedComparedTextProblem('role', { id: 'staff', inherits: ['b\uD800'], name: 'S', permissions: [] }),
+    ).toMatch(/Save the row again with well-formed text$/)
   })
 })
