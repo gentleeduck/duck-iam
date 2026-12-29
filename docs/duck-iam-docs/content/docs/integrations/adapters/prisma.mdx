@@ -318,7 +318,7 @@ The unique index over `subjectId`, `roleId` and `scope` is what `updateAssignmen
 | `assignRole(id, role, scope?)` | `findMany` for the subject's rows, refusing a grant while another spelling of the id is stored, then `findMany` for an existing row and `create` when there is none; a `P2002` from a racing writer is success only when a read then finds this exact grant |
 | `assignRoleMany(rows)` | `findUnique` for each role and the reads `assignRole` makes for each subject, refusing the batch before its first write; then, in one `prisma.$transaction`, `findMany` and `create` per row as `assignRole` does, reading each subject after the first again, and a `findUnique` for each role once more after the commit. Returns the indices of the rows it created. See [below](#transactions-and-consistency) |
 | `revokeRole(id, role, scope?)` | `accessAssignment.deleteMany({ where: { subjectId, roleId, ...(scope !== undefined && { scope }) } })` |
-| `updateAssignmentScope(…)` | `findMany` for each scope + `deleteMany` + `updateMany`: see [below](#moving-an-assignment-between-scopes) |
+| `updateAssignmentScope(…)` | `findMany` for each scope, then a `deleteMany` of the source when the target already holds the grant, else an `updateMany`: see [below](#moving-an-assignment-between-scopes) |
 | `getSubjectAttributes(id)` | `accessSubjectAttr.findUnique({ where: { subjectId } })`, refused when it answers another spelling |
 | `setSubjectAttributes(id, attrs)` | read, merge in JavaScript, `accessSubjectAttr.upsert` |
 | `assertWritableId(kind, id)`, `assertWritableRow(kind, row)` | none. On MySQL, where every `String` is `varchar(191)`, they refuse an id, a name, a description, a role scope or the import's actor over 191 characters, with `IAM_ENGINE_PARAM_INVALID` and `reason: 'too-long'`, and a `Json` field nested deeper than the 100 levels MySQL keeps, with `IAM_VALIDATION_FAILED` and `LIMIT_EXCEEDED`. On Postgres and CockroachDB they refuse an id or a role scope over 2,692 bytes of UTF-8, the largest key an index holds. The provider is the one the client was generated for (`_activeProvider`); a client that does not name one gets the MySQL limit. `import` asks them of every row before its first write, so such a row no longer stops it halfway. Every other write checks the same before it writes: `savePolicy` and `saveRole` the whole row, and `assignRole`, `assignRoleMany`, `updateAssignmentScope` and `setSubjectAttributes` each id, scope and actor they write, counted in characters as MySQL counts them, so 191 astral characters fit. Up to 6.0.0 only the import counted, so MySQL cut a longer subject id, role id or scope, which could fold two grants into one or move a ban to a shorter scope. |
@@ -343,7 +343,7 @@ Otherwise every call is independent:
 | `deletePolicy` | `findUnique`, then one `deleteMany` | the `deleteMany` is; the read only looks for another spelling |
 | `deleteRole` | `findUnique`, a `deleteMany` of its grants, the `deleteMany` of the role, its grants again, `findMany`, then per role that inherited it one `updateMany`, and a `findUnique` when that row changed | **no**: a failure between the deletes leaves the role without holders |
 | `setSubjectAttributes` | `findUnique`, merge in JS, `upsert` | **no**: read-modify-write |
-| `updateAssignmentScope` | `findMany` for each scope, `deleteMany`, `updateMany` | **no**: four statements |
+| `updateAssignmentScope` | `findMany` for each scope, then one `deleteMany` or one `updateMany` | **no**: a grant stored at the target between the reads and the write fails the `updateMany` on the unique key, and nothing moves |
 
 <Callout tone="warning" title="The read is a fast path, not the guarantee">
   `assignRole` reads first and creates only when it finds nothing. On the `P2002` a racing writer causes it reads again, and succeeds only when the exact grant asked for is stored, which is the whole of what `assignRole` promises. Where the key folds, the row in the way can be another spelling of the id, which no read counts as this grant, so that is refused with `IAM_ENGINE_PARAM_INVALID` (`reason: 'collides'`). Inside a transaction of your own, through `engine.withTransaction(tx)`, the read again is no use: Postgres has ended the transaction at the error, and MySQL reads the transaction's old snapshot. So there a `P2002` throws a plain `Error` that says another connection committed this grant while your transaction ran, with the `P2002` as its `cause`. Run the transaction again. What makes that safe under concurrency is the unique index, which you have to install by hand for the unscoped case. Do not replace the read-then-write with a bare `create`: without the read, every repeat grant costs a round trip and a caught error.
@@ -381,22 +381,25 @@ Up to 6.0.0 `deleteRole` upserted each of those roles whole, as it had read them
 
 ### Moving an assignment between scopes
 
-`updateAssignmentScope(subjectId, roleId, fromScope, toScope, actor?)` (since 5.5.0) moves a grant without losing its row identity: `id` and `createdAt` survive, which a delete-then-create would not. It has to work around the unique constraint, and the order of its three statements is load-bearing.
+`updateAssignmentScope(subjectId, roleId, fromScope, toScope, actor?)` (since 5.5.0) moves a grant without losing its row identity: `id` and `createdAt` survive, which a delete-then-create would not. It never writes two rows to one key of the unique constraint, so when the target already holds the grant it deletes the source row instead of moving it.
 
 <MermaidDiagram chart={`flowchart TD
-    A["updateAssignmentScope(subject, role, from, to)"] --> B["findMany where scope = from, take 1"]
-    B --> C{"source row exists?"}
+    A["updateAssignmentScope(subject, role, from, to)"] --> B["findMany where scope = from"]
+    B --> C{"the grant is there?"}
     C -- "no" --> D["return false, nothing is written"]
     C -- "yes" --> J{"from and to equal? compared in JavaScript"}
-    J -- "yes" --> H
-    J -- "no" --> E["deleteMany where scope = to"]
-    E --> F["updateMany where scope = from, set scope = to"]
+    J -- "yes" --> F
+    J -- "no" --> E["findMany where scope = to"]
+    E --> K{"the grant is there, in a row that is not the source?"}
+    K -- "yes" --> L["deleteMany where scope = from, the target row stays"]
+    L --> G
+    K -- "no" --> F["updateMany where scope = from, set scope = to"]
     F --> G{"count > 0?"}
     G -- "yes" --> H["return true"]
     G -- "no" --> I["return false"]`} />
 
-<Callout tone="warning" title="CAVEAT: the source-row check must come first">
-  The `deleteMany` that clears the target scope is guarded by the preceding source-row lookup. Without that guard a call with a stale `fromScope` (one that matches nothing) would still delete the row at `toScope`, destroying the grant the caller was trying to move onto and leaving the subject with neither.
+<Callout tone="warning" title="The grant at the target stays">
+  When the target scope already holds the grant, the move deletes the source row and keeps the row at the target, so the subject holds the grant at every step. Up to 6.0.0 it deleted the target row first and then updated the source, so a crash or a check between the two found the grant at neither scope, and a revoke of the source between them took the subject's last grant. A call with a stale `fromScope`, one that matches nothing, returns `false` before it writes anything.
 </Callout>
 
 <Callout tone="warning" title="The `NOT` clause is gone, and that was the fix">
@@ -405,7 +408,7 @@ Up to 6.0.0 `deleteRole` upserted each of those roles whole, as it had read them
 
 Since 6.0.1 the source read is not `take 1`. It reads every row the ids match, which on a column that ignores case can include grants of other spellings, and refuses the move when one sits at either scope, as [Ids are compared exactly](#ids-are-compared-exactly) says.
 
-The `deleteMany` at `to` is also skipped when the rows there include a source row, which the adapter tells by the grant each row stores, not by the two scopes alone. A column that ignores case, such as `citext`, takes `ORG-1` for `org-1`, and the MySQL tables Prisma makes, until they are migrated, also take `orgé` for `orge` and `org-1 ` with a trailing space for `org-1`. A move between two scopes that differ only that way finds the grant being moved at the target. Before 6.0.1 the delete took it, the update then found nothing, and the move returned `false` with the grant gone. Now the row stays and takes the scope as you wrote it.
+A row at `to` does not count as the grant already there when it is a source row, which the adapter tells by the grant each row stores, not by the two scopes alone. A column that ignores case, such as `citext`, takes `ORG-1` for `org-1`, and the MySQL tables Prisma makes, until they are migrated, also take `orgé` for `orge` and `org-1 ` with a trailing space for `org-1`. A move between two scopes that differ only that way finds the grant being moved at the target. Before 6.0.1 the delete took it, the update then found nothing, and the move returned `false` with the grant gone. Now the row stays and takes the scope as you wrote it.
 
 Other behaviours the tests pin: a global assignment moves by matching `scope: null` and a scoped one moves back to global the same way; other subjects and other roles of the same subject are untouched; and the moved grant is visible through `getSubjectScopedRoles` immediately afterwards. `actor` lands in `updated_by`; `created_by` and `updated_by` are written from the actor a caller supplies and stay NULL when none is named.
 
