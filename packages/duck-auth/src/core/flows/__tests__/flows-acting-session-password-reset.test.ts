@@ -71,7 +71,7 @@ async function world(opts: { totp?: boolean } = {}) {
 
 describe('completing a password reset from an acting session', () => {
   it.each([
-    ['an account with only a password', {}],
+    ['an account with only a password', { totp: false }],
     ['an account with a second factor', { totp: true }],
   ])('is refused on %s, before the link is spent or anyone is signed out', async (_what, opts) => {
     const w = await world(opts)
