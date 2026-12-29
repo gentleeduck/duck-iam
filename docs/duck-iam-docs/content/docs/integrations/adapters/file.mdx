@@ -319,6 +319,8 @@ A write keeps the store's file mode, owner and group when the driver has `stat` 
 
 Before this, the temp file got the process default, so a store kept at `0600` became `0644`, readable by every local user, after the first admin write, and a store kept at `0640` for a small group of readers moved to the process's group. ACLs and extended attributes are still not copied: a store that relies on an ACL for its readers loses it at the first write, as it always has. A driver without `stat` and `chmod` still gets the default mode. A store that an earlier version wrote to may already be `0644`, or in the wrong group: check its mode and group after you upgrade and set them back with `chmod` and `chgrp`, because a write now keeps whatever the file has.
 
+Stop every 6.0.0 process that uses the file before the first 6.0.1 process writes to it, and check the mode and group only after the last one has stopped. A 6.0.0 process answers from the copy it read when it started, so its next write puts back what that copy had, a revoke made through 6.0.1 included, and it gives the store the default mode again.
+
 Three consequences either way:
 
 - **Write cost is proportional to the whole store, not the change.** Assigning one role serialises every policy, role, assignment, and attribute. A store with thousands of policies pays that on every admin call.
@@ -335,7 +337,7 @@ A write queued behind a failing one starts from the file as it is and lands norm
 
 **Readers in other processes see a write at their next adapter call.** Every adapter call stats the file, and the adapter reads it again when its inode, size or modification time changed. Every write renames a new file into place, so its inode changes each time. A reader's next adapter call comes when its engine's cache entry expires after `cacheTTL`, when an [invalidator](/duck-iam/integrations/invalidators/redis) message arrives, or after `engine.cache.invalidate()`. Up to 6.0.1 the adapter read the file once and answered from that copy until the process ended, so a revoke made by another process was honored there with no time limit, invalidator and `engine.cache.invalidate()` included.
 
-**A write starts from the file as it is.** The adapter applies its one change to the store as it is on disk, and checks again just before it renames its temp file into place. When another write landed meanwhile, it removes its temp file and starts over, up to five times, and then refuses with `IAM_FILE_STORE_CHANGED` (`meta: { path, attempts }`) and writes nothing. So a write from a process that read the file before another process's revoke no longer puts the grant back. There is still no lock: a write that lands in the instant between that last check and the rename can be lost, and a driver without `unlink` checks only before it writes its temp file. Several processes that write often belong on a database adapter.
+**A write starts from the file as it is.** The adapter applies its one change to the store as it is on disk, and checks again just before it renames its temp file into place. When another write landed meanwhile, it removes its temp file and starts over, up to five times, and then refuses with `IAM_FILE_STORE_CHANGED` (`meta: { path, attempts }`) and writes nothing. So a write from a process that read the file before another process's revoke no longer puts the grant back. There is still no lock: another process's write that lands in the instant between that last check and the rename is lost, a revoke included, so the grant is back on disk. A driver without `unlink` checks only before it writes its temp file. So keep writes to one process. Other processes may read the file, and see each write at their next adapter call; several processes that write belong on a database adapter.
 
 **Adapters over one file in one process share one state.** They share what they read, and every read of the file and every write goes through one queue, in the order they came, through a registry on `globalThis`, so every copy of the package in the process finds it: each Next bundle, and the ESM and the CommonJS build. A write through one is seen by the others at once, and their writes do not race. They share when they are given the same driver: `await import('node:fs/promises')` and `require('node:fs/promises')` count as one, a driver object of your own as another. They share by the file's own path, with every link resolved, so a path through a link, or in another case on a case-insensitive volume, finds the same state. Until the file is there, an adapter uses its folder's own path with the name joined on, and looks again at each call; it looks again at every write too, so a link pointed elsewhere moves it at its next write. A driver without `realpath` shares by the path as written. Up to 6.0.0 two spellings of one path kept two states and two queues, and one's write could put back a grant the other revoked. Each still checks its own `rootDir` before it answers. A Next app holds one adapter per bundle, and up to 6.0.1 each was a separate copy of the file: a revoke through one was honored through the others with no time limit, and a write through another put the grant back on disk.
 
@@ -352,7 +354,7 @@ Within one process:
 
 If you need concurrent writers, the answer is a different adapter, not a lock file:
 
-- Several processes on one machine, or several instances - [Redis](/duck-iam/integrations/adapters/redis), [Prisma](/duck-iam/integrations/adapters/prisma), or [Drizzle](/duck-iam/integrations/adapters/drizzle).
+- Several processes that write, on one machine or on several instances - [Redis](/duck-iam/integrations/adapters/redis), [Prisma](/duck-iam/integrations/adapters/prisma), or [Drizzle](/duck-iam/integrations/adapters/drizzle).
 - Hand-editable JSON *and* horizontal scale - keep the JSON in version control as the source, and write a [custom adapter](/duck-iam/integrations/adapters/custom) that reads a deployed artefact while writes go through your CI pipeline.
 
 ## Path hardening
@@ -390,7 +392,7 @@ Good fits:
 
 Bad fits:
 
-- Multi-process or multi-instance servers that write often - a write that keeps meeting another's is refused with `IAM_FILE_STORE_CHANGED`, and there is no lock
+- Several processes or instances that write - a write that keeps meeting another's is refused with `IAM_FILE_STORE_CHANGED`, and with no lock another process's write that lands just before a rename is lost
 - A Next app that builds an engine per bundle - keep one on `globalThis` instead, as the Next setup shows
 - Write-heavy workloads - every mutation serialises the whole document
 - Anything needing transactional updates across policies, roles, and assignments - there is no `withClient` here, so `engine.withTransaction` throws the coded `IAM_ENGINE_ADAPTER_NOT_TRANSACTIONAL`
@@ -399,6 +401,8 @@ Bad fits:
 ## Gotchas
 
 - **The parent directory is not created recursively.** This is the most common first-run failure; create it in your deploy step.
+- **Keep writes to one process.** There is no lock, so another process's write can be lost, a revoke included.
+- **Replace a store by a rename, never by removing it first.** Once a process has read the file, a moment with no file makes its reads throw `IAM_FILE_READ_FAILED` until the file is back.
 - **A hand edit made while the process is running is kept** with a driver whose `stat` reports `size` and `mtimeMs`. With any other driver the next write overwrites it.
 - **A failed write leaves nothing behind,** and a write queued behind it starts from the file and lands.
 - **`IAM_FILE_STORE_CHANGED` means the file kept changing under a write.** Nothing was written; issue the write again, or move the writers to a database adapter.
