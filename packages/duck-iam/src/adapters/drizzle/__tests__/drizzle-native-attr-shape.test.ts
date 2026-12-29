@@ -1,6 +1,7 @@
 import { and, eq, isNull, or } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pg-proxy'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { hasIamErrorCode } from '../../../core/errors'
 import { type IamDrizzle, IamDrizzleAdapter } from '../index'
 import { iamAssignments, iamPolicies, iamRoles, iamSubjectAttrs } from '../pg'
 
@@ -240,5 +241,83 @@ describe('JSON columns on Postgres with the shipped jsonb tables, through the dr
       / on conflict \("subject_id"\) do update set "data" = \(case jsonb_typeof\("iam_subject_attrs"\."data"\) when 'string' then \("iam_subject_attrs"\."data" #>> '\{\}'\)::jsonb else "iam_subject_attrs"\."data" end\) \|\| excluded\."data"/,
     )
     expect(write?.params).toContain('{"suspended":true}')
+  })
+})
+
+describe('grant keys over what a Postgres index entry holds', () => {
+  /** A Postgres stand-in that finds one role and no grant, and refuses a key as Postgres does: SQLSTATE 54000. */
+  const postgres = () => {
+    const written: string[] = []
+    const db = drizzle(async (query, params) => {
+      if (/^select .* from "iam_roles"/.test(query)) {
+        return { rows: [['editor', 'Editor', null, [], [], null, null, null, null, null, null]] }
+      }
+      if (/^(insert|update)/.test(query)) {
+        written.push(query)
+        const bytes = params.reduce<number>((n, p) => n + (typeof p === 'string' ? Buffer.byteLength(p) : 0), 0)
+        if (bytes > 2600) {
+          throw Object.assign(new Error('index row size 3032 exceeds btree version 4 maximum 2704'), { code: '54000' })
+        }
+      }
+      // An insert of one row hands back the columns it names, from the values it bound.
+      const insert = /^insert into "\w+" \((.*?)\) values \((.*?)\)/.exec(query)
+      const returning = / returning (.*)$/.exec(query)?.[1]
+      if (insert === null || returning === undefined) return { rows: [] }
+      const names = (list: string) => list.split(', ').map((c) => c.replace(/^.*"(\w+)"$/, '$1'))
+      const values = (insert[2] ?? '')
+        .split(', ')
+        .map((v) => (/^\$(\d+)/.test(v) ? params[Number(v.slice(1)) - 1] : null))
+      const row = Object.fromEntries(names(insert[1] ?? '').map((c, i) => [c, values[i]]))
+      return { rows: [names(returning).map((c) => row[c] ?? null)] }
+    })
+    const adapter = new IamDrizzleAdapter({
+      db,
+      dialect: 'pg',
+      ops: { and, eq, isNull, or },
+      tables: { assignments: iamAssignments, attrs: iamSubjectAttrs, policies: iamPolicies, roles: iamRoles },
+    })
+    return { adapter, written }
+  }
+  const cjk = (n: number) => '\u4e00\u4e8c\u4e09'.repeat(Math.ceil(n / 3)).slice(0, n)
+  const refusal = (run: () => Promise<unknown>) =>
+    run().then(
+      () => 'ok',
+      (err: unknown) => (hasIamErrorCode(err, 'IAM_ENGINE_PARAM_INVALID') ? err.meta : String(err)),
+    )
+
+  // SECURITY: each part of a grant passed the length check of its column, and Postgres refused the key they make
+  // together, or a subject id alone, with a raw 54000 the caller could not tell from an outage.
+  it('refuses a grant whose key is over the index limit, before it writes', async () => {
+    const pg = postgres()
+    expect([
+      await refusal(() => pg.adapter.assignRole(cjk(1000), 'editor')),
+      await refusal(() => pg.adapter.assignRole(cjk(500), 'editor', cjk(500))),
+      await refusal(() => pg.adapter.assignRoleMany([{ roleId: 'editor', scope: cjk(500), subjectId: cjk(500) }])),
+      await refusal(() => pg.adapter.setSubjectAttributes(cjk(1000), { a: 1 })),
+      pg.written,
+    ]).toEqual([
+      { length: 3006, name: 'subjectId, roleId, scope', reason: 'too-long' },
+      { length: 3006, name: 'subjectId, roleId, scope', reason: 'too-long' },
+      { length: 3006, name: 'subjectId, roleId, scope', reason: 'too-long' },
+      { length: 3000, name: 'subjectId', reason: 'too-long' },
+      [],
+    ])
+  })
+
+  // A table of your own can carry an index the check does not know of, which Postgres refuses so.
+  it('refuses with the same code when Postgres refuses the key with 54000 at the write', async () => {
+    const pg = postgres()
+    const err = await pg.adapter
+      .assignRole(`${'a'.repeat(1080)}${cjk(500)}`, 'editor', 'org-1')
+      .catch((e: unknown) => e)
+    expect([hasIamErrorCode(err, 'IAM_ENGINE_PARAM_INVALID') && err.meta, (err as Error).cause]).toEqual([
+      { name: 'subjectId, roleId, scope', reason: 'too-long' },
+      expect.objectContaining({ cause: expect.objectContaining({ code: '54000' }) }),
+    ])
+  })
+
+  it('CONTROL: takes a grant whose key fits', async () => {
+    const pg = postgres()
+    expect(await refusal(() => pg.adapter.assignRole(cjk(400), 'editor', cjk(400)))).toBe('ok')
   })
 })
