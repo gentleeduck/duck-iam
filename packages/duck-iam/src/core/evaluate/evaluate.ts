@@ -1,5 +1,8 @@
 /** biome-ignore-all lint/style/noNonNullAssertion: hot-path index iteration is guarded by `i < arr.length`. */
 
+// NOTE: the clock a decision's `duration` is read on. Next 14.0 to 14.1.2 runs middleware with no `performance` global,
+// where `performance.now()` threw, so every check in development mode was denied.
+import { iamSteadyNow } from '../../shared/cache'
 import { evalConditionGroup } from '../conditions/conditions'
 import { throwIamError } from '../errors'
 import { withIamErrorMeta } from '../errors/errors'
@@ -60,7 +63,7 @@ function notApplicable(
     effect: defaultEffect,
     policy: policy.id,
     reason,
-    duration: performance.now() - start,
+    duration: iamSteadyNow() - start,
     timestamp: Date.now(),
     applicable: false,
   }
@@ -82,7 +85,7 @@ export function evaluatePolicy(
   caches?: { regex?: Map<string, RegExp>; path?: Map<string, string[] | null> },
   onRuleError?: AccessControl.PolicyErrorHandler,
 ): AccessControl.IDecision {
-  const start = performance.now()
+  const start = iamSteadyNow()
 
   if (!policyApplies(policy, request)) {
     // NotApplicable: the cross-policy combine skips it rather than folding in a `defaultEffect` vote.
@@ -150,7 +153,7 @@ export function evaluatePolicy(
     rule: result.rule,
     policy: policy.id,
     reason: result.reason,
-    duration: performance.now() - start,
+    duration: iamSteadyNow() - start,
     timestamp: Date.now(),
   }
 }
@@ -199,7 +202,7 @@ function defaultDecision(
     allowed,
     effect: defaultEffect,
     reason,
-    duration: performance.now() - start,
+    duration: iamSteadyNow() - start,
     timestamp: Date.now(),
   }
 }
@@ -225,7 +228,7 @@ export function evaluate(
   signals?: IEvalSignals,
   caches?: { regex?: Map<string, RegExp>; path?: Map<string, string[] | null> },
 ): AccessControl.IDecision {
-  const start = performance.now()
+  const start = iamSteadyNow()
 
   if (policies.length === 0) {
     return defaultDecision(defaultEffect, start, 'No policies configured', signals)
@@ -268,7 +271,7 @@ export function evaluate(
     for (const policy of policies) {
       const decision = safeEval(policy)
       if (decision.applicable === false) continue
-      if (!decision.allowed) return { ...decision, duration: performance.now() - start }
+      if (!decision.allowed) return { ...decision, duration: iamSteadyNow() - start }
       if (allowedByDefaultEffect(decision)) defaultSourced = true
       lastAllow = decision
     }
@@ -277,7 +280,7 @@ export function evaluate(
     }
     // Every applicable policy contributed, so one that allowed only through `defaultEffect` is the `failOpen` shape.
     if (signals && defaultSourced) signals.failOpen = true
-    return { ...lastAllow, duration: performance.now() - start }
+    return { ...lastAllow, duration: iamSteadyNow() - start }
   }
 
   if (combine === 'allow-overrides') {
@@ -291,14 +294,14 @@ export function evaluate(
         if (signals && allowedByDefaultEffect(decision)) {
           if (!laterAllowsByRule(policies, i + 1, request, defaultEffect, caches)) signals.failOpen = true
         }
-        return { ...decision, duration: performance.now() - start }
+        return { ...decision, duration: iamSteadyNow() - start }
       }
       lastDeny = decision
     }
     if (lastDeny === null) {
       return defaultDecision(defaultEffect, start, `No policy applicable. Defaulted to ${defaultEffect}`, signals)
     }
-    return { ...lastDeny, duration: performance.now() - start }
+    return { ...lastDeny, duration: iamSteadyNow() - start }
   }
 
   // XACML `first-applicable`: the first result that is not NotApplicable wins, whether or not it names a rule.
@@ -309,7 +312,7 @@ export function evaluate(
     const decision = safeEval(policy)
     if (decision.applicable === false) continue
     if (signals && allowedByDefaultEffect(decision)) signals.failOpen = true
-    return { ...decision, duration: performance.now() - start }
+    return { ...decision, duration: iamSteadyNow() - start }
   }
   return defaultDecision(defaultEffect, start, `No policy was applicable. Defaulted to ${defaultEffect}`, signals)
 }

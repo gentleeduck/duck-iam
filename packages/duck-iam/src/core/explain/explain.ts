@@ -1,3 +1,4 @@
+import { iamSteadyNow } from '../../shared/cache'
 import { IAM_RESERVED_REFUSAL_REASON, iamIsReservedRefusal } from '../../shared/reserved'
 import { ensureEnvNow } from '../engine/engine.libs'
 import {
@@ -39,7 +40,7 @@ export function explainEvaluation(
   assertPolicyCombine(combine)
   assertReadableRequest(request)
   policies.forEach(assertPolicyAsTheEngine)
-  const start = performance.now()
+  const start = iamSteadyNow()
 
   // As the engine and `iamEvaluate` read it: a request with no clock gets the current time.
   const evaluated = ensureEnvNow(request)
@@ -76,7 +77,7 @@ export function explainEvaluation(
     reason: finalReason,
     // The same `failure` tag the engine's refusal carries, so a caller branching on it reads one value.
     ...(isReservedRefusal ? { failure: 'input' as const } : {}),
-    duration: performance.now() - start,
+    duration: iamSteadyNow() - start,
     timestamp: Date.now(),
   }
 

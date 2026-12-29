@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { hasIamErrorCode, IamEngine, iamEvaluate, iamEvaluatePolicy, iamEvaluatePolicyFast } from '../../..'
 import { IamMemoryAdapter } from '../../../adapters/memory'
 import { explainEvaluation } from '../../explain'
@@ -399,5 +399,23 @@ describe('the public evaluators refuse a scope or resource id past 1,024 charact
     const at = 'x'.repeat(MAX_REQUEST_TEXT_LENGTH)
     const req = request({ resource: { attributes: {}, id: at, type: 'post' }, scope: at })
     expect(iamEvaluate([policy([ALLOW_ALL])], req).allowed).toBe(true)
+  })
+})
+
+describe('the public evaluators time a decision where the runtime has no performance global', () => {
+  // Next 14.0 to 14.1.2 runs middleware with no `performance`, so the modules are loaded without one.
+  it('still decides, and still denies by a deny', async () => {
+    vi.stubGlobal('performance', undefined)
+    vi.resetModules()
+    try {
+      const fresh = await import('../evaluate.public')
+      const explain = await import('../../explain')
+      const lock = policy([ALLOW_ALL, { ...ALLOW_ALL, effect: 'deny', id: 'deny-all' }])
+      expect(fresh.iamEvaluate([lock], request()).allowed).toBe(false)
+      expect(fresh.iamEvaluatePolicy(policy([ALLOW_ALL]), request()).allowed).toBe(true)
+      expect(explain.explainEvaluation([lock], request(), 'deny', SUBJECT_INFO).decision.allowed).toBe(false)
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })
