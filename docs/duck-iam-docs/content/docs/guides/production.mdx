@@ -96,7 +96,7 @@ Any number of roles compiles, and a check costs the same with 10,000 of them as 
 - **Higher TTL** (`60` to `300` s) - fewer round-trips. A revoked permission can be honored for up to `cacheTTL` on a node that has the subject cached.
 - **Zero TTL** - every check reads the adapter. Fit for tests, or for the memory adapter in one process. Do not put a cache in or in front of the adapter to make up for it: no admin write, invalidator event or `engine.cache.invalidate()` clears that cache, so a revoke or a ban waits out its TTL.
 
-For most deployments `cacheTTL: 30` plus a cross-instance invalidator is the right balance. There are five caches - policies, roles, the generated RBAC policy, the merged policy set, and subjects - and they all share the TTL. What is built from a cached list lapses with that list, so a node is never more than one `cacheTTL` behind. On the file adapter that needs a driver whose `stat` reports `size` and `mtimeMs`, as `node:fs/promises` does; up to 6.0.1 the file adapter read the file once, and a node never caught up. Only the subject cache is sized by `maxCacheSize`; the other four hold a single entry each. See [caching](/duck-iam/advanced/engine/caching).
+For most deployments `cacheTTL: 30` plus a cross-instance invalidator is the right balance. There are five caches - policies, roles, the generated RBAC policy, the merged policy set, and subjects - and they all share the TTL. What is built from a cached list lapses with that list, so a node is never more than one `cacheTTL` behind. On the file adapter that needs a driver whose `stat` reports `size` and `mtimeMs`, as `node:fs/promises` does; up to 6.0.0 the file adapter read the file once, and a node never caught up. Only the subject cache is sized by `maxCacheSize`; the other four hold a single entry each. See [caching](/duck-iam/advanced/engine/caching).
 
 ## Multi-instance cache invalidation
 
@@ -119,16 +119,24 @@ const engine = new IamEngine({
   }),
 })
 
-process.on('SIGTERM', () => engine.dispose())
+// On shutdown, stop taking requests first, then let the subscription go. `server` is your app's HTTP server.
+process.once('SIGTERM', () =>
+  server.close(() => {
+    engine.dispose()
+    process.exit(0)
+  }),
+)
 ```
+
+Dispose the engine only once the server has stopped taking requests. A `SIGTERM` handler replaces Node's own exit, so a handler that only calls `engine.dispose()` leaves the process serving checks that hear no revoke and publish none, and each revoke is honored up to `cacheTTL` there and on every peer. Since 6.0.1 `healthCheck()` of a disposed engine reports `invalidator: { subscribed: false }`.
 
 The Redis helper:
 
 - Embeds an instance UUID in every published event so a node never re-applies its own invalidate (no echo storm).
-- Delivers at-least-once; `engine.cache.invalidate*()` is idempotent.
+- Delivers at-least-once while the subscriber is connected; `engine.cache.invalidate*()` is idempotent. Redis keeps no message for a subscriber that is away, so a revoke published while it reconnects never arrives. Clear the local caches once it is back, as [reconnection behaviour](/duck-iam/integrations/invalidators/redis#reconnection-behaviour) shows.
 - Defaults to the channel `'duck-iam:invalidate'`.
 - Signs each envelope with HMAC-SHA256 when `secret` is set - the signature covers the channel, so an envelope signed for one tenant is refused on another's - and drops anything unverified, outside a 30-second replay window, or over the 16 KiB pre-auth wire cap.
-- Surfaces publish failures through `onPublishError` (a throw **or** a rejection), subscribe failures through `onSubscribeError`, and refused inbound messages through `onMessageDropped`. Without a hook, each falls back to `console.warn`. Publish failures and refused messages are limited to one line per invalidator and kind a minute, which counts the ones it held back. A failed subscribe warns every time.
+- Surfaces publish failures through `onPublishError` (a throw **or** a rejection), subscribe failures through `onSubscribeError`, and refused inbound messages through `onMessageDropped`. Without a hook, each falls back to `console.warn`. Publish failures and refused messages are limited to one line per invalidator and reason a minute, and the line that closes the minute counts the ones it held back. So `1 + suppressed` in the sample counts every drop. A failed subscribe warns every time.
 
 Every inbound `reason` is a fixed string from the module, safe as a metric label. The outbound `publish failed (<message>)` reason interpolates the driver's error text and is not; collapse it to a constant before labelling with it.
 
@@ -138,15 +146,17 @@ subscribe has succeeded. `ok` stays `true`, so alert on that field. Only the nex
 `publish()` tries a failed subscribe again, at most every five seconds, so a node
 that never writes stays deaf until you restart it.
 
-It cannot see a connection that drops later. The invalidator does not subscribe
-twice, so after a `CLIENT KILL`, a failover or a Redis restart the node is deaf
-unless the client library resubscribes - ioredis and node-redis do, a
-hand-rolled client may not - and it serves revoked grants for up to one
-`cacheTTL`. Monitor `PUBSUB NUMSUB <channel>` and alert when it sits below the
+It sees a connection that drops later only through the client's `isSubscribed`,
+which the [invalidator page's wrappers](/duck-iam/integrations/invalidators/redis#setup)
+have. The invalidator does not subscribe twice, so after a `CLIENT KILL`, a
+failover or a Redis restart the node is deaf unless the client library
+resubscribes. node-redis and ioredis do, but ioredis drops a refused resubscribe
+without a word, so use the ioredis wrapper, which subscribes again itself. A
+deaf node serves revoked grants for up to one `cacheTTL`. Monitor `PUBSUB NUMSUB <channel>` and alert when it sits below the
 replica count for longer than one `cacheTTL`.
 </Callout>
 
-`createIamRedisInvalidator` needs only `publish`, `subscribe`, and an optional `unsubscribe`. node-redis v4+ has that shape; ioredis needs a few lines around it, because its `subscribe` hands messages to an event instead of a callback. Redis wants a second connection for the subscriber either way. Detail: [Redis invalidator](/duck-iam/integrations/invalidators/redis).
+`createIamRedisInvalidator` needs only `publish`, `subscribe`, and an optional `unsubscribe`. node-redis v4+ has that shape. ioredis needs the page's wrapper, made with `autoResubscribe: false`, because its `subscribe` hands messages to an event instead of a callback, and its own resubscribe drops a refusal. Redis wants a second connection for the subscriber either way. Detail: [Redis invalidator](/duck-iam/integrations/invalidators/redis).
 
 <Callout tone="warning" title="SECURITY - multi-tenant Redis">
 On a shared Redis instance, pass `tenantId` so the channel is auto-prefixed
