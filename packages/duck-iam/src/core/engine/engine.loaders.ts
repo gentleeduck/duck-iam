@@ -5,7 +5,7 @@ import { textListProblem } from '../../shared/text-list'
 import { assertWellFormedId, illFormedGrantProblem } from '../../shared/well-formed'
 import { hasIamErrorCode, throwIamError } from '../errors'
 import { toErrorMessage } from '../errors/normalize'
-import { assertReadableRows, bagProblem } from '../evaluate/evaluate.libs'
+import { assertReadableRows, bagProblem, markHeldGrantKey } from '../evaluate/evaluate.libs'
 import { resolveEffectiveRoles, rolesToPolicy } from '../rbac'
 import { MAX_INHERITANCE_DEPTH, namedScope, roleOutOfReach } from '../rbac/rbac.libs'
 import type { AccessControl, IamAdapter, IamPrimitives, IamRequest } from '../types'
@@ -1541,8 +1541,14 @@ function unboundedBy(subjectId: string, why: string): number {
  */
 export function rbacPolicyOf(roles: AccessControl.IRole[], scopeMode: 'flat' | 'hierarchical'): AccessControl.IPolicy {
   const policy = rolesToPolicy(roles, scopeMode)
-  // In place, as the rule keeps the role it came from under a mark no spread copies.
-  for (const rule of policy.rules) Object.assign(rule, { conditions: detachedConditions(rule.conditions) })
+  for (const rule of policy.rules) {
+    // The permission's conditions as the role holds them, before they are copied: the compiled table keys the grant's
+    // share of the pattern budget by them, so each grant a check holds counts once on both paths.
+    const own = (rule.conditions as { all?: unknown[] }).all
+    if (own?.length === 2 && typeof own[1] === 'object' && own[1] !== null) markHeldGrantKey(rule, own[1])
+    // In place, as the rule keeps the role it came from under a mark no spread copies.
+    Object.assign(rule, { conditions: detachedConditions(rule.conditions) })
+  }
   return deepFreezePolicy(policy)
 }
 

@@ -33,3 +33,14 @@ the change in this release that keeps the grants `beforeEvaluate` leaves out. Wh
 `scopedRoles`, the engine kept the grants it had handed over, and the hooks after it were handed the engine's own
 cached rows. A hook that cleared a flag on one cleared it for every later check of that person until the cache entry
 ended. They now get a copy. Nothing changes for an app.
+
+**The role permissions a check holds share the pattern budget of the check.** This is a security weakness that 6.0.0
+has. Each role is held to the step limit of one `matches` pattern when it is saved, but a check ran the patterns of
+every role permission it held, so a subject holding two roles each just under the limit cost twice what one check may
+spend, and the policies after them were charged as if the roles cost nothing. Now the compiled table and the
+interpreter both count the patterns of the role permissions the request holds, for its action and resource, of the
+roles the subject holds, at a scope where they hold, each once however many held roles pass it on, before the policies.
+Past the budget, every held role permission whose conditions hold a pattern abstains, which can only lose access, and
+`onPolicyError` is told once with `IAM_POLICY_COMPILE_FAILED` for `__rbac__`. A grant without a pattern still allows.
+Only roles whose patterns come near the limit together see a change; an app that sees the error should give such a
+permission a narrower pattern.

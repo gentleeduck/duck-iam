@@ -1,3 +1,4 @@
+import type { IHeldGrantSteps } from '../../evaluate/evaluate.libs'
 import type { IGrantOrigin } from '../../rbac/rbac.libs'
 import type { AccessControl } from '../../types'
 import type { PatternMap } from './compiled.patterns'
@@ -45,6 +46,12 @@ export interface RbacGrant {
   readonly conditions?: AccessControl.IConditionGroup
   /** The last pass over held grants that tried it. A subject meets it once per held role that has or inherits it. */
   triedBy: number
+  /**
+   * Its share of the pattern budget of a check, when its conditions hold a literal `matches` pattern: one for each
+   * permission's conditions, as the roles' policy keeps one, so a grant held through many roles counts once. See
+   * `heldGrantsRefusal`.
+   */
+  readonly steps?: IHeldGrantSteps
 }
 
 /** Grants by the id of the role holding them, so a check reads only those of the roles its subject holds. */
@@ -101,4 +108,6 @@ export interface CompiledTable {
    * one out. Excludes RBAC; see `rbacWildcard`.
    */
   readonly residualPolicies: readonly AccessControl.IPolicy[]
+  /** Whether a role permission's conditions hold a literal `matches` pattern, so a check counts the ones it holds. */
+  readonly rbacPatterns: boolean
 }

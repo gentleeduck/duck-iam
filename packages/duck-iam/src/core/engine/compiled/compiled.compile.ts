@@ -5,6 +5,7 @@ import { throwIamError } from '../../errors'
 import {
   addToBucket,
   assertReadableRows,
+  type IHeldGrantSteps,
   indexEntriesOf,
   isAlgorithm,
   isRuleEffect,
@@ -257,6 +258,8 @@ export function compileTable(
   const rbacDynamic: (Map<string, RbacGrant[]> | undefined)[] = new Array(n)
   const rbacWildcard = new PatternMap<Map<string, Map<string, RbacGrant[]>>>(':')
   const rbacWildcardResources = new PatternMap<string>(':.')
+  // One share of the pattern budget for each permission's conditions, keyed as the roles' policy keys it.
+  const shares = new Map<object, IHeldGrantSteps>()
   for (let i = 0; i < roles.length; i++) {
     const role = roles[i]!
     for (const perm of role.permissions) {
@@ -281,7 +284,9 @@ export function compileTable(
       }
 
       const origin = { permission: { action: perm.action, resource: perm.resource }, roleId: role.id }
-      const grant: RbacGrant = { conditions, origin, scope, triedBy: 0 }
+      const steps = conditions === undefined ? undefined : shareOf(shares, perm.conditions)
+      // PERF: one shape for every grant, so the lookup reads each field at one place.
+      const grant: RbacGrant = { conditions, origin, scope, steps, triedBy: 0 }
       for (const holder of holders[i]!) addToBucket(byRole, roles[holder]!.id, grant)
     }
   }
@@ -348,7 +353,24 @@ export function compileTable(
     rbacWildcard,
     rbacWildcardResources,
     residualPolicies,
+    rbacPatterns: shares.size > 0,
   }
+}
+
+/**
+ * The share of the pattern budget of the permission whose conditions are `own`, as the role holds them, or `undefined`
+ * when they hold no literal `matches` pattern. Its steps are counted as the interpreter counts the rule `rolesToPolicy`
+ * makes of the permission: its conditions one level below the role and scope tests, which hold none.
+ */
+function shareOf(shares: Map<object, IHeldGrantSteps>, own: unknown): IHeldGrantSteps | undefined {
+  if (typeof own !== 'object' || own === null) return undefined
+  const held = shares.get(own)
+  if (held !== undefined) return held
+  const steps = rulesPatternSteps([{ conditions: { all: [{ all: [] }, own] } }])
+  if (steps === 0) return undefined
+  const share: IHeldGrantSteps = { countedBy: 0, steps }
+  shares.set(own, share)
+  return share
 }
 
 export { CellKind }

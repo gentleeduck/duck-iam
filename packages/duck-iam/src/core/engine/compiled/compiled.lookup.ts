@@ -5,6 +5,9 @@ import { evaluatePolicyFast, type IVoteSource } from '../../evaluate/evaluate'
 import {
   closePatternBudget,
   combiners,
+  heldGrantsBudgetError,
+  heldGrantsStepsRefusal,
+  nextHeldGrantCount,
   openPatternBudget,
   policyHasDenyRule,
   safeErrorReport,
@@ -86,6 +89,7 @@ function heldGrantApplies(
   byRole: RbacGrantsByRole,
   req: IamRequest.IAccessRequest,
   scopeMode: 'flat' | 'hierarchical',
+  overBudget: boolean,
   caches?: Caches,
   onPolicyError?: AccessControl.PolicyErrorHandler,
 ): boolean {
@@ -99,6 +103,8 @@ function heldGrantApplies(
       const grant = grants[k]!
       if (grant.triedBy === pass) continue
       grant.triedBy = pass
+      // Past the pattern budget a grant with a pattern abstains; see `heldPatternSteps`.
+      if (overBudget && grant.steps !== undefined) continue
       if (grant.scope !== undefined && !scopeCovers(grant.scope, req.scope, scopeMode)) continue
       if (grant.conditions === undefined) return true
       conditional ??= []
@@ -134,6 +140,15 @@ function rbacVote(
   caches?: Caches,
   onPolicyError?: AccessControl.PolicyErrorHandler,
 ): number {
+  // SECURITY: charged before any grant is tried, and before the policies, as the interpreter reads the roles first.
+  let overBudget = false
+  if (table.rbacPatterns) {
+    const refused = heldGrantsStepsRefusal(heldPatternSteps(table, idx, action, resource, req))
+    if (refused !== undefined) {
+      overBudget = true
+      safeErrorReport(onPolicyError, heldGrantsBudgetError(refused), RBAC_POLICY)
+    }
+  }
   const { roles } = req.subject
   // Whether any role at all grants this pair, this subject's or not.
   let granted = false
@@ -154,7 +169,7 @@ function rbacVote(
     const byRole = table.rbacDynamic[idx]
     if (byRole) {
       granted = true
-      if (heldGrantApplies(byRole, req, table.scopeMode, caches, onPolicyError)) return ALLOW
+      if (heldGrantApplies(byRole, req, table.scopeMode, overBudget, caches, onPolicyError)) return ALLOW
     }
   }
 
@@ -167,10 +182,64 @@ function rbacVote(
       const byRole = pattern === undefined ? undefined : byResource.get(pattern)
       if (byRole === undefined) continue
       granted = true
-      if (heldGrantApplies(byRole, req, table.scopeMode, caches, onPolicyError)) return ALLOW
+      if (heldGrantApplies(byRole, req, table.scopeMode, overBudget, caches, onPolicyError)) return ALLOW
     }
   }
   return granted ? UNDECIDED : 0
+}
+
+/**
+ * The steps the patterns of the role permissions the request holds take together: those for its action and resource,
+ * of a role the subject holds, at a scope where they hold, each counted once however many roles held pass it on, as
+ * `heldGrantsRefusal` counts them in the interpreter.
+ * SECURITY: each role is held to the limit when it is saved, but a check ran the patterns of every grant it holds, so
+ * two roles each just under it cost twice what one check may spend.
+ * PERF: run only when a role permission holds a pattern.
+ */
+function heldPatternSteps(
+  table: CompiledTable,
+  idx: number,
+  action: string,
+  resource: string,
+  req: IamRequest.IAccessRequest,
+): number {
+  const count = nextHeldGrantCount()
+  let steps = idx === -1 ? 0 : stepsIn(table.rbacDynamic[idx], req, table.scopeMode, count)
+  const { rbacWildcard, rbacWildcardResources } = table
+  for (let i = 0; i < rbacWildcard.places; i++) {
+    const byResource = rbacWildcard.at(i, action)
+    if (byResource === undefined) continue
+    for (let j = 0; j < rbacWildcardResources.places; j++) {
+      const pattern = rbacWildcardResources.at(j, resource)
+      if (pattern !== undefined) steps += stepsIn(byResource.get(pattern), req, table.scopeMode, count)
+    }
+  }
+  return steps
+}
+
+/** {@link heldPatternSteps} of the grants in `byRole`, those of `count` already counted left out. */
+function stepsIn(
+  byRole: RbacGrantsByRole | undefined,
+  req: IamRequest.IAccessRequest,
+  scopeMode: 'flat' | 'hierarchical',
+  count: number,
+): number {
+  if (byRole === undefined) return 0
+  const { roles } = req.subject
+  let steps = 0
+  for (let i = 0; i < roles.length; i++) {
+    const grants = byRole.get(roles[i]!)
+    if (!grants) continue
+    for (let k = 0; k < grants.length; k++) {
+      const share = grants[k]!.steps
+      if (share === undefined || share.countedBy === count) continue
+      const scope = grants[k]!.scope
+      if (scope !== undefined && !scopeCovers(scope, req.scope, scopeMode)) continue
+      share.countedBy = count
+      steps += share.steps
+    }
+  }
+  return steps
 }
 
 /** The votes of the policies that fit no cell, each run against the request. */
@@ -213,11 +282,12 @@ export function lookup(
   const idx = a === undefined || r === undefined ? -1 : a * table.nResources + r
 
   let votes = idx === -1 ? 0 : flatVotes(table, idx, req, defaultEffect, caches, onPolicyError)
-  votes |= rbacVote(table, idx, action, resource, req, caches, onPolicyError)
-  // SECURITY: the patterns of the policies one check reads share one budget, as in `evaluate`. Every policy that holds
-  // one is residual, and is charged here in the order the interpreter charges it.
+  // SECURITY: the patterns of the policies one check reads share one budget, as in `evaluate`, with those of the role
+  // permissions it holds, which the interpreter reads first. Every policy that holds one is residual, and is charged
+  // here in the order the interpreter charges it.
   const outer = openPatternBudget()
   try {
+    votes |= rbacVote(table, idx, action, resource, req, caches, onPolicyError)
     votes |= residualVotes(table.residualPolicies, req, defaultEffect, caches, onPolicyError)
   } finally {
     closePatternBudget(outer)
