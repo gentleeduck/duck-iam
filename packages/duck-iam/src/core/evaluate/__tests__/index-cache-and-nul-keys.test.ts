@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { tableVerdict } from '../../../test/table-verdict'
+import { IAM_RBAC_POLICY_ID } from '../../rbac/rbac'
 import type { AccessControl, IamRequest } from '../../types'
-import { evaluate, evaluatePolicyFast } from '../evaluate'
+import { evaluate, evaluatePolicy, evaluatePolicyFast } from '../evaluate'
 import { indexPolicy } from '../evaluate.libs'
 import { iamEvaluate, iamEvaluatePolicyFast, iamIndexPolicy } from '../index'
 
@@ -87,6 +88,40 @@ describe('indexPolicy memo tracks the rules array, not the policy object', () =>
 
 // The cache saw an append, through `length`, but not a rule swapped for another in place: the public fast path kept
 // answering from the old rules.
+describe('indexPolicy memo tracks the policy id the rules were indexed under', () => {
+  // `level gt 5` throws for a level that is text, which no index can see coming. Under `__rbac__` that grant abstains.
+  const rules: AccessControl.IRule[] = [
+    {
+      actions: ['read'],
+      conditions: { all: [{ field: 'subject.attributes.level', operator: 'gt', value: 5 }] },
+      effect: 'allow',
+      id: 'g',
+      priority: 10,
+      resources: ['post'],
+    },
+  ]
+  const req: IamRequest.IAccessRequest = {
+    action: 'read',
+    resource: { attributes: {}, type: 'post' },
+    subject: { attributes: { level: 'high' }, id: 'u1', roles: [] },
+  }
+
+  it('answers as the interpreter does under __rbac__ after the same rules were indexed under another id', () => {
+    const authored: AccessControl.IPolicy = { algorithm: 'allow-overrides', id: 'p', name: 'p', rules }
+    const roles: AccessControl.IPolicy = { ...authored, id: IAM_RBAC_POLICY_ID }
+    expect(() => evaluatePolicyFast(authored, req, 'deny')).toThrow()
+    expect(evaluatePolicy(roles, req, 'deny').allowed).toBe(false)
+    expect(evaluatePolicyFast(roles, req, 'deny')).toBe(false)
+  })
+
+  it('throws again under the other id after the rules were indexed under __rbac__', () => {
+    const own = [...rules]
+    const roles: AccessControl.IPolicy = { algorithm: 'allow-overrides', id: IAM_RBAC_POLICY_ID, name: 'r', rules: own }
+    expect(evaluatePolicyFast(roles, req, 'deny')).toBe(false)
+    expect(() => evaluatePolicyFast({ ...roles, id: 'p' }, req, 'deny')).toThrow()
+  })
+})
+
 describe('iamEvaluatePolicyFast answers from the rules the array holds now', () => {
   const allow = rule('r-allow', 'read', 'post')
   const deny = rule('r-deny', 'read', 'post', 'deny')

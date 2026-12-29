@@ -625,11 +625,12 @@ function isExpansivePattern(p: string): boolean {
 
 /**
  * Cached rule indexes, keyed on the `rules` array so a replaced array cannot serve a stale index, and weak so an
- * index dies with its rules. `length` and `algorithm` are stored alongside, so an append invalidates too.
+ * index dies with its rules. `length` and `algorithm` are stored alongside, so an append invalidates too, and so is the
+ * policy `id`, on which whether a rule that throws abstains depends.
  */
 const indexCache = new WeakMap<
   readonly AccessControl.IRule[],
-  { algorithm: AccessControl.CombiningAlgorithm; index: Evaluate.IPolicyRuleIndex; length: number }
+  { algorithm: AccessControl.CombiningAlgorithm; id: string; index: Evaluate.IPolicyRuleIndex; length: number }
 >()
 
 /** Push `entry` onto `map.get(key)`, creating the bucket on first use. */
@@ -758,13 +759,20 @@ export function indexEntriesOf(policy: AccessControl.IPolicy): number {
   return entries
 }
 
-/** Builds, or retrieves from cache, the {@link Evaluate.IPolicyRuleIndex} for a policy. */
+/**
+ * Builds, or retrieves from cache, the {@link Evaluate.IPolicyRuleIndex} for a policy.
+ * SECURITY: the index of one rules array under another policy id is built again. Under `__rbac__` a rule that throws
+ * abstains, so `mayThrow` hands its policy to the interpreter, and the index the same rules got under another id threw
+ * on the fast path where the interpreter skipped the grant.
+ */
 export function indexPolicy(policy: AccessControl.IPolicy): Evaluate.IPolicyRuleIndex {
   const rules = policy.rules
   const cached = indexCache.get(rules)
-  if (cached && cached.length === rules.length && cached.algorithm === policy.algorithm) return cached.index
+  if (cached && cached.length === rules.length && cached.algorithm === policy.algorithm && cached.id === policy.id) {
+    return cached.index
+  }
   const idx = buildPolicyIndex(policy)
-  indexCache.set(rules, { algorithm: policy.algorithm, index: idx, length: rules.length })
+  indexCache.set(rules, { algorithm: policy.algorithm, id: policy.id, index: idx, length: rules.length })
   return idx
 }
 
