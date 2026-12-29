@@ -195,7 +195,7 @@ if (await can('update', 'post', post.id, undefined, { ownerId: post.ownerId })) 
 }
 ```
 
-The third argument becomes `resource.id` and the fifth `resource.attributes`. Without the fifth, the resource is a type and an id. A condition on `resource.attributes.*` that needs a value is then false, so a deny written with it does not fire. A negated one (`neq`, `nin`, `not_contains`, `not_exists`) is true on a missing field and does fire, so pair it with `exists`.
+The third argument becomes `resource.id` and the fifth `resource.attributes`. Without the fifth, the resource is a type and an id. A condition on `resource.attributes.*` that needs a value is then false, so a deny written with it does not fire. A negated one (`neq`, `nin`, `not_contains`, `not_exists`) is true on a missing field and does fire. Pair `neq`, `nin` or `not_contains` with `exists` on the same field only in an allow, so the allow needs the value. Never in a deny: a deny written with a negated operator already fires on a missing field, and an `exists` beside it turns it off there, so a non-owner gets through. For a deny, pass the record as the fifth argument, or check again with the loaded row.
 
 ## Generate a permission map
 
