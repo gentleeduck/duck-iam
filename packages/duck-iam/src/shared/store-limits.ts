@@ -53,11 +53,18 @@ export const IAM_EXACT_JSON_EXPONENT = 22
 /**
  * Whether a JSON parser reads `n` back as `n` where it is shown to: a whole number below 2^63, which MySQL and Prisma's
  * query engine keep as a 64-bit integer, or `d * 10^e` with `d` of at most {@link IAM_EXACT_JSON_DIGITS} digits and `e`
- * within {@link IAM_EXACT_JSON_EXPONENT} either way, where a double parse is exact.
+ * within {@link IAM_EXACT_JSON_EXPONENT} either way, where a double parse is exact. A whole number from 2^63 up to
+ * 1e21, which JavaScript writes with no exponent, is refused.
  * SECURITY: fails closed. A number such as 1.5e-30 or 5e-324 may well be kept, but no run has shown it, so it is refused.
+ * Up to 6.0.1 a whole number from 2^63 up to 1e21 whose digits end in zeros, such as 1e20, passed as `d * 10^e`, though
+ * those stores keep it as no 64-bit integer; no run has shown them keep it either.
  */
 export function iamKeepsJsonNumber(n: number): boolean {
-  if (Number.isInteger(n) && Math.abs(n) < 2 ** 63) return true
+  if (Number.isInteger(n)) {
+    const size = Math.abs(n)
+    if (size < 2 ** 63) return true
+    if (size < 1e21) return false
+  }
   const [mantissa = '', exponent = '0'] = String(Math.abs(n)).split('e')
   const [whole = '', fraction = ''] = mantissa.split('.')
   const digits = `${whole}${fraction}`.replace(/^0+/, '')
