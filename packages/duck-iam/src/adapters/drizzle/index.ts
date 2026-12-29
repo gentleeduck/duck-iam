@@ -249,6 +249,9 @@ function readJsonColumn(value: unknown): unknown {
 /** A field in which a held grant and the grant a call asks for differ. */
 type GrantField = 'startsAt' | 'expiresAt' | 'attributes'
 
+/** The fields of {@link GrantField}, in the order an `IAM_ASSIGN_GRANT_HELD` names them. */
+const GRANT_FIELDS: readonly GrantField[] = ['startsAt', 'expiresAt', 'attributes']
+
 /** A bag a stored grant holds that cannot be read, so it is the same as no bag a call asks for. */
 const UNREADABLE_BAG = Symbol('unreadable bag')
 
@@ -2067,15 +2070,58 @@ export class IamDrizzleAdapter<
       })
     }
     if (!this._charsetOk) await this._assertCharset()
+    // SECURITY: on Postgres and MySQL the move's reads and writes run in one transaction, a savepoint inside one of
+    // yours, and its reads lock the rows they find (`FOR UPDATE`), so no revoke or grant lands between them.
+    // WARN: not on SQLite, whose better-sqlite3 and bun:sqlite drivers refuse an async transaction callback, nor where
+    // the driver opens none, as neon-http and the Postgres proxy: there a grant stored at the target between the reads
+    // and the writes stays, as `_clearEnded` says. Run the move in `engine.withTransaction` to make it atomic there.
+    const transaction: unknown = this._dialect === 'sqlite' ? undefined : Reflect.get(this._db, 'transaction')
+    if (typeof transaction === 'function') {
+      let started = false
+      try {
+        return await Reflect.apply(transaction, this._db, [
+          (tx: unknown) => {
+            started = true
+            return this._lockingOn(tx)._moveScope(subjectId, roleId, fromScope, toScope, actor)
+          },
+        ])
+      } catch (err) {
+        // A driver that opens no transaction refuses before the callback runs, and nothing is written.
+        if (started) throw err
+      }
+    }
+    return await this._moveScope(subjectId, roleId, fromScope, toScope, actor)
+  }
+
+  /** Whether the move's reads lock the rows they find: on the adapter `_lockingOn` makes for its transaction. */
+  private _lockReads = false
+
+  /** This adapter on `tx`, a transaction the move opened, with its reads locking the rows they find. */
+  private _lockingOn(tx: unknown): IamDrizzleAdapter<TAction, TResource, TRole, TScope, TDb, TType> {
+    const bound = this.withClient(tx)
+    bound._lockReads = true
+    bound._charsetOk = this._charsetOk
+    return bound
+  }
+
+  /** The body of {@link IamDrizzleAdapter.updateAssignmentScope}, after its checks. */
+  private async _moveScope(
+    subjectId: string,
+    roleId: TRole,
+    fromScope: TScope | undefined,
+    toScope: TScope | undefined,
+    actor?: string,
+  ): Promise<boolean> {
     // SECURITY: on SQLite the ids and scopes reach what a revoke reaches, the rows bun:sqlite wrote in 6.0.0 for half of
     // a surrogate pair too, and two stored forms of one are refused before any write. See `_asListed`.
     const fromCondition = await this._grantAsListed(subjectId, roleId, fromScope, 'fromScope')
     const source = await this._grantAt(fromCondition, subjectId, roleId, fromScope, 'fromScope')
-    if (source.row === undefined) return false
+    if (source.rows.length === 0) return false
     if (source.otherSpelling !== undefined) iamRefuseOtherSpelling(source.otherSpelling)
     const now = Date.now()
-    const moving = this._storedTerms(source.row, now)
-    if (toScope === undefined && !sameJson(moving.attributes, {})) {
+    // Each row at the source moves: a table of your own without the unique key can hold the grant twice there.
+    const moving = source.rows.map((row) => this._storedTerms(row, now))
+    if (toScope === undefined && moving.some((terms) => !sameJson(terms.attributes, {}))) {
       throwIamError('IAM_ASSIGN_OPTIONS_UNSUPPORTED', { adapter: 'drizzle', fields: ['attributes'] })
     }
 
@@ -2092,19 +2138,26 @@ export class IamDrizzleAdapter<
       if (this._mayBeListed(subjectId)) listed.push(['subjectId', 'subjectId'])
       if (this._mayBeListed(roleId)) listed.push(['roleId', 'roleId'])
       await this._assertOneForm(this._t.assignments, sql`(${fromCondition}) or (${toCondition})`, listed)
-      const target = await this._grantAt(toCondition, subjectId, roleId, toScope, 'toScope', source.row)
+      const target = await this._grantAt(toCondition, subjectId, roleId, toScope, 'toScope', source.rows)
       if (target.otherSpelling !== undefined) iamRefuseOtherSpelling(target.otherSpelling)
-      // With the source row there, the column takes the two scopes for one: every row it finds there moves below.
-      const conflict = target.holdsSource ? undefined : target.row
-      if (conflict && !this._hasEnded(conflict, now)) {
-        // The target scope holds the grant: the same grant moves by dropping the source row; another is refused.
-        const fields = this._termsDiffer(this._storedTerms(conflict, now), moving)
+      // With a source row there, the column takes the two scopes for one: every row it finds there moves below.
+      const conflicts = target.holdsSource ? [] : target.rows
+      const held = conflicts.filter((row) => !this._hasEnded(row, now))
+      if (held.length > 0) {
+        // The target scope holds the grant: the same grant moves by dropping the source rows. One that differs from
+        // any source row, on any row at either scope, is refused.
+        const differ = new Set<GrantField>()
+        for (const row of held) {
+          const kept = this._storedTerms(row, now)
+          for (const terms of moving) for (const field of this._termsDiffer(kept, terms)) differ.add(field)
+        }
+        const fields = GRANT_FIELDS.filter((field) => differ.has(field))
         if (fields.length > 0) throwIamError('IAM_ASSIGN_GRANT_HELD', { adapter: 'drizzle', fields })
         return await this._touched(this._db.delete(this._t.assignments).where(fromCondition))
       }
-      // NOTE: an ended grant at the target goes first, so the source row can move into its place. Should the source be
-      // gone by the update, no grant was lost: the one cleared had ended.
-      if (conflict) await this._db.delete(this._t.assignments).where(toCondition)
+      // NOTE: the ended grants at the target go first, each alone, so the source rows can move into their place.
+      // Should the source be gone by the update, no grant was lost: the ones cleared had ended.
+      for (const row of conflicts) await this._clearEnded(row, toCondition)
     }
 
     const update = this._db
@@ -2129,11 +2182,13 @@ export class IamDrizzleAdapter<
   }
 
   /**
-   * The assignment row of exactly `(subjectId, roleId, scope)`, or of it as the store keeps it, among the rows `where`
-   * matches, and on MySQL the parameter whose id another of those rows spells otherwise, if one does. Elsewhere the
-   * first row is the grant.
-   * With `source`, a row that stores the same grant as `source` is left out of both, and `holdsSource` says one was
-   * found: the column then takes this scope for the one `source` holds.
+   * Every assignment row of exactly `(subjectId, roleId, scope)`, or of it as the store keeps it, among the rows `where`
+   * matches, and on MySQL the parameter whose id another of those rows spells otherwise, if one does. Elsewhere every
+   * row `where` matches is the grant.
+   * With `sources`, a row that stores the same grant as one of them is left out of both, and `holdsSource` says one was
+   * found: the column then takes this scope for the one the sources hold.
+   * NOTE: every row, not the first: a table of your own without the unique key can hold the grant twice at one scope,
+   * and another spelling of it, and the move checks each of them.
    */
   private async _grantAt(
     where: SQLWrapper | undefined,
@@ -2141,35 +2196,47 @@ export class IamDrizzleAdapter<
     roleId: string,
     scope: string | undefined,
     scopeName: 'fromScope' | 'toScope',
-    source?: IamDrizzle.AssignmentRow,
+    sources: readonly IamDrizzle.AssignmentRow[] = [],
   ): Promise<{
-    readonly row: IamDrizzle.AssignmentRow | undefined
+    readonly rows: readonly IamDrizzle.AssignmentRow[]
     readonly otherSpelling: string | undefined
     readonly holdsSource: boolean
   }> {
     const query = this._db.select().from(this._t.assignments).where(where)
-    if (!this._exactIds && source === undefined) {
-      const first: IamDrizzle.AssignmentRow[] = await query.limit(1)
-      return { holdsSource: false, otherSpelling: undefined, row: first[0] }
-    }
-    // No `LIMIT 1`: a table of your own without the unique key can hold the grant and another spelling of it, and the
-    // source row can be any of the rows there.
-    const rows: IamDrizzle.AssignmentRow[] = await query
-    let row: IamDrizzle.AssignmentRow | undefined
+    // A builder without `for`, as SQLite's, takes no row lock.
+    const locks = this._lockReads && typeof query.for === 'function'
+    const found: IamDrizzle.AssignmentRow[] = await (locks ? query.for('update') : query)
+    const rows: IamDrizzle.AssignmentRow[] = []
     let otherSpelling: string | undefined
     let holdsSource = false
-    for (const candidate of rows) {
-      if (source !== undefined && isSameStoredGrant(candidate, source)) {
+    for (const candidate of found) {
+      if (sources.some((source) => isSameStoredGrant(candidate, source))) {
         holdsSource = true
         continue
       }
       const other = this._exactIds
         ? grantSpelledOtherIn(candidate, subjectId, roleId, scope, scopeName, 'as-kept')
         : undefined
-      if (other === undefined) row ??= candidate
+      if (other === undefined) rows.push(candidate)
       else otherSpelling ??= other
     }
-    return { holdsSource, otherSpelling, row }
+    return { holdsSource, otherSpelling, rows }
+  }
+
+  /**
+   * Deletes `row`, a grant at the move's target whose end had passed when it was read, and no other row: by its `id`
+   * where the table has one, else by its key and the end it was read with.
+   * SECURITY: a delete of every row at the target also erased a grant stored there between the move's reads and this
+   * delete, such as a ban. That row has another `id`, or another end, and stays; the move's `UPDATE` then meets it at
+   * the grant's unique key and fails rather than drop it.
+   */
+  private async _clearEnded(row: IamDrizzle.AssignmentRow, toCondition: SQLWrapper): Promise<void> {
+    const t = this._t.assignments
+    const which =
+      t.id !== undefined && row.id !== undefined && row.id !== null
+        ? this._eq(t.id, row.id)
+        : this._eq(t.expiresAt, row.expiresAt)
+    await this._db.delete(t).where(this._and(toCondition, which))
   }
 
   /**

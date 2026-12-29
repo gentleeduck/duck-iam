@@ -1,8 +1,11 @@
 // INFO: `eq(col, null)` is not `IS NULL` in SQL, so `updateAssignmentScope` needs `ops.isNull` for unscoped rows.
 // Without it the method returns false and the engine writes nothing.
+import { and, eq, isNull, or } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/pg-proxy'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { type IamError, metaOf } from '../../../core/errors'
 import { type IamDrizzle, IamDrizzleAdapter } from '../index'
+import { iamAssignments, iamPolicies, iamRoles, iamSubjectAttrs } from '../pg'
 import { fakeSql } from './fake-sql'
 
 type A = 'read'
@@ -26,10 +29,12 @@ function rowMatches(row: Row, cond: Condition | undefined): boolean {
   return row[cond.col] === cond.val
 }
 
-function makeMock() {
+/** `withoutId`: a table of your own with no `id` column, and no key on the grant. */
+function makeMock({ withoutId = false }: { withoutId?: boolean } = {}) {
   const assignments: Row[] = []
-  /** Runs once, after the first read: a writer that changes the rows between the move's reads and its writes. */
+  /** Runs once, after the read it counts down to: a writer that changes the rows between the move's reads and writes. */
   let afterRead: (() => void) | undefined
+  let readsLeft = 0
   const col = (name: string) => ({ __col: name })
   const colName = (c: unknown): string => (c as { __col: string }).__col
 
@@ -37,7 +42,7 @@ function makeMock() {
     assignments: {
       attributes: col('attributes'),
       expiresAt: col('expiresAt'),
-      id: col('id'),
+      ...(!withoutId && { id: col('id') }),
       roleId: col('roleId'),
       scope: col('scope'),
       startsAt: col('startsAt'),
@@ -49,9 +54,12 @@ function makeMock() {
     let where: Condition | undefined
     const run = () => {
       const rows = assignments.filter((r) => rowMatches(r, where))
-      const racer = afterRead
-      afterRead = undefined
-      racer?.()
+      readsLeft--
+      if (readsLeft === 0) {
+        const racer = afterRead
+        afterRead = undefined
+        racer?.()
+      }
       return rows
     }
     const chain = {
@@ -110,8 +118,9 @@ function makeMock() {
   return {
     assignments,
     config,
-    raceAfterRead: (racer: () => void) => {
+    raceAfterRead: (racer: () => void, reads = 1) => {
       afterRead = racer
+      readsLeft = reads
     },
   }
 }
@@ -262,6 +271,88 @@ describe('IamDrizzleAdapter.updateAssignmentScope onto a grant the subject holds
     expect(await adapter.updateAssignmentScope('sub-1', 'editor', 'org-1', 'org-2')).toBe(false)
   })
 
+  // SECURITY: the clearing delete took every row at the target, so a ban granted there between the move's reads and
+  // its writes was erased with the ended grant the move had read.
+  it.each([
+    ['by its id', false],
+    ['by its key and its end, on a table without an id', true],
+  ])(
+    'clears only the ended row it read, %s, so a grant stored at the target meanwhile stays',
+    async (_l, withoutId) => {
+      mock = makeMock({ withoutId })
+      const id = (value: string) => (withoutId ? {} : { id: value })
+      const ended = new Date(Date.now() - HOUR)
+      mock.assignments.push({ ...id('a1'), roleId: 'editor', scope: 'org-1', subjectId: 'sub-1' })
+      mock.assignments.push({ ...id('a2'), expiresAt: ended, roleId: 'editor', scope: 'org-2', subjectId: 'sub-1' })
+      // After the second read, of the target: a writer clears the ended grant there and stores a ban that never ends.
+      mock.raceAfterRead(() => {
+        mock.assignments.splice(1, 1)
+        mock.assignments.push({ ...id('a3'), createdBy: 'racer', roleId: 'editor', scope: 'org-2', subjectId: 'sub-1' })
+      }, 2)
+      const adapter = new IamDrizzleAdapter<A, R, Ro, S>(mock.config)
+
+      await adapter.updateAssignmentScope('sub-1', 'editor', 'org-1', 'org-2')
+
+      expect(mock.assignments.filter((r) => r.createdBy === 'racer')).toEqual([
+        { ...id('a3'), createdBy: 'racer', roleId: 'editor', scope: 'org-2', subjectId: 'sub-1' },
+      ])
+    },
+  )
+
+  // A table of your own without the unique key can hold the grant twice at one scope.
+  it('refuses when any held row at the target differs from the source, not only the first row read', async () => {
+    mock.assignments.push({ id: 'a1', roleId: 'editor', scope: 'org-1', subjectId: 'sub-1' })
+    const ended = new Date(Date.now() - HOUR)
+    mock.assignments.push({ expiresAt: ended, id: 'a2', roleId: 'editor', scope: 'org-2', subjectId: 'sub-1' })
+    const later = new Date(Date.now() + HOUR)
+    mock.assignments.push({ expiresAt: later, id: 'a3', roleId: 'editor', scope: 'org-2', subjectId: 'sub-1' })
+    const before = structuredClone(mock.assignments)
+    const adapter = new IamDrizzleAdapter<A, R, Ro, S>(mock.config)
+
+    expect(await code(adapter.updateAssignmentScope('sub-1', 'editor', 'org-1', 'org-2'))).toEqual({
+      code: 'IAM_ASSIGN_GRANT_HELD',
+      meta: { adapter: 'drizzle', fields: ['expiresAt'] },
+    })
+    expect(mock.assignments).toEqual(before)
+  })
+
+  it('refuses when a held row at the target differs from any of two source rows', async () => {
+    const later = new Date(Date.now() + HOUR)
+    mock.assignments.push({ id: 'a1', roleId: 'editor', scope: 'org-1', subjectId: 'sub-1' })
+    mock.assignments.push({ expiresAt: later, id: 'a2', roleId: 'editor', scope: 'org-1', subjectId: 'sub-1' })
+    mock.assignments.push({ id: 'a3', roleId: 'editor', scope: 'org-2', subjectId: 'sub-1' })
+    const before = structuredClone(mock.assignments)
+    const adapter = new IamDrizzleAdapter<A, R, Ro, S>(mock.config)
+
+    expect(await code(adapter.updateAssignmentScope('sub-1', 'editor', 'org-1', 'org-2'))).toMatchObject({
+      code: 'IAM_ASSIGN_GRANT_HELD',
+    })
+    expect(mock.assignments).toEqual(before)
+  })
+
+  it('clears every ended row at the target, and only those, then moves the source', async () => {
+    const ended = new Date(Date.now() - HOUR)
+    mock.assignments.push({ id: 'a1', roleId: 'editor', scope: 'org-1', subjectId: 'sub-1' })
+    mock.assignments.push({ expiresAt: ended, id: 'a2', roleId: 'editor', scope: 'org-2', subjectId: 'sub-1' })
+    mock.assignments.push({ expiresAt: ended, id: 'a3', roleId: 'editor', scope: 'org-2', subjectId: 'sub-1' })
+    const adapter = new IamDrizzleAdapter<A, R, Ro, S>(mock.config)
+
+    expect(await adapter.updateAssignmentScope('sub-1', 'editor', 'org-1', 'org-2')).toBe(true)
+    expect(mock.assignments).toEqual([{ id: 'a1', roleId: 'editor', scope: 'org-2', subjectId: 'sub-1' }])
+  })
+
+  it('checks the bag of every source row on a move to no scope', async () => {
+    mock.assignments.push({ id: 'a1', roleId: 'editor', scope: 'org-1', subjectId: 'sub-1' })
+    mock.assignments.push({ attributes: { risk: 90 }, id: 'a2', roleId: 'editor', scope: 'org-1', subjectId: 'sub-1' })
+    const adapter = new IamDrizzleAdapter<A, R, Ro, S>(mock.config)
+
+    expect(await code(adapter.updateAssignmentScope('sub-1', 'editor', 'org-1', undefined))).toEqual({
+      code: 'IAM_ASSIGN_OPTIONS_UNSUPPORTED',
+      meta: { adapter: 'drizzle', fields: ['attributes'] },
+    })
+    expect(mock.assignments.map((r) => r.scope)).toEqual(['org-1', 'org-1'])
+  })
+
   // A grant's bag reaches conditions through `scopedRoles` only, so a move to no scope quietly unflagged the grant.
   it('refuses a move to no scope of a grant that holds a bag', async () => {
     mock.assignments.push({ attributes: { risk: 90 }, id: 'a1', roleId: 'editor', scope: 'org-1', subjectId: 'sub-1' })
@@ -283,5 +374,75 @@ describe('IamDrizzleAdapter.updateAssignmentScope onto a grant the subject holds
       code: 'IAM_VALIDATION_FAILED',
     })
     expect(mock.assignments[0]?.scope).toBe('org-1')
+  })
+})
+
+describe('IamDrizzleAdapter.updateAssignmentScope on Postgres, through the driver', () => {
+  /** A Postgres stand-in that holds one grant at org-1, answering each statement's columns by name. */
+  const postgres = () => {
+    const statements: string[] = []
+    const grant: Record<string, unknown> = {
+      attributes: null,
+      created_at: '2026-01-01 00:00:00+00',
+      created_by: null,
+      expires_at: null,
+      id: 'a1',
+      role_id: 'editor',
+      scope: 'org-1',
+      starts_at: null,
+      subject_id: 'sub-1',
+      updated_at: '2026-01-01 00:00:00+00',
+      updated_by: null,
+    }
+    const columnsOf = (list: string) => list.split(', ').map((c) => c.replace(/^.*"(\w+)"$/, '$1'))
+    const db = drizzle(async (query, params) => {
+      statements.push(query)
+      const select = /^select (.*?) from "iam_assignments"/.exec(query)
+      // The source read finds the grant; the target read, by org-2, finds none.
+      if (select) return { rows: params.includes('org-2') ? [] : [columnsOf(select[1] ?? '').map((c) => grant[c])] }
+      const returning = / returning (.*)$/.exec(query)?.[1]
+      return { rows: returning === undefined ? [] : [columnsOf(returning).map((c) => grant[c])] }
+    })
+    const adapter = (on: unknown) =>
+      new IamDrizzleAdapter({
+        db: on as typeof db,
+        dialect: 'pg',
+        ops: { and, eq, isNull, or },
+        tables: { assignments: iamAssignments, attrs: iamSubjectAttrs, policies: iamPolicies, roles: iamRoles },
+      })
+    return { adapter, db, statements }
+  }
+
+  // SECURITY: a revoke or a grant that landed between the move's reads and its writes was moved over or erased.
+  it('reads with FOR UPDATE and writes inside one transaction where the driver opens one', async () => {
+    const pg = postgres()
+    const withTransactions = Object.assign(Object.create(pg.db), {
+      transaction: async (body: (tx: unknown) => Promise<unknown>) => {
+        pg.statements.push('begin')
+        const result = await body(pg.db)
+        pg.statements.push('commit')
+        return result
+      },
+    })
+
+    expect(await pg.adapter(withTransactions).updateAssignmentScope('sub-1', 'editor', 'org-1', 'org-2')).toBe(true)
+    expect(pg.statements.map((q) => q.replace(/^(\w+).*?( for update)?$/, '$1$2'))).toEqual([
+      'begin',
+      'select for update',
+      'select for update',
+      'update',
+      'commit',
+    ])
+  })
+
+  it('CONTROL: still moves the grant on a driver that opens no transaction, as the Postgres proxy', async () => {
+    const pg = postgres()
+
+    expect(await pg.adapter(pg.db).updateAssignmentScope('sub-1', 'editor', 'org-1', 'org-2')).toBe(true)
+    expect(pg.statements.map((q) => q.replace(/^(\w+).*?( for update)?$/, '$1$2'))).toEqual([
+      'select',
+      'select',
+      'update',
+    ])
   })
 })
