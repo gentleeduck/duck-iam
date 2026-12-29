@@ -12,7 +12,7 @@ All six built-in adapters pass the same compliance suite, so under `policyCombin
 |---|---|---|---|---|---|---|
 | Persistence | none | one JSON file | PG / MySQL / SQLite | PG / MySQL / SQLite | Redis, no TTL | remote service |
 | Peer dependency | none | none, you pass `fs` | none, you pass the client | `drizzle-orm` | none, you pass the client | none, uses `fetch` |
-| Survives restart | no | yes | yes | yes | with AOF/RDB | yes |
+| Survives restart | no | yes | yes | yes | with AOF and no eviction | yes |
 | Safe with many writers | n/a | **no** | yes, except two `setSubjectAttributes` at once | yes; on MySQL and SQLite, except two `setSubjectAttributes` at once | yes with `eval`; without it, except two `setSubjectAttributes` at once | depends on the service |
 | Idempotent `assignRole` | yes, in-memory check | yes, in-memory check | yes, read-then-write, `P2002` is success | yes, `onConflictDoNothing`, or an `ON DUPLICATE KEY UPDATE` that changes nothing on MySQL | yes, `SADD` set semantics | depends on the service |
 | `onPolicyError` hook | no | yes | no, `console.warn` | yes | yes | yes |
@@ -353,7 +353,10 @@ Engine, builder, server middleware, and client code are unchanged. The construct
     <AccordionContent className="text-muted-foreground">
       No. Stored values are persistent. Engine-level caching is the in-process LRU with its
       <code className="rounded bg-muted px-2 py-1">cacheTTL</code> - Redis is the source of truth, not a TTL cache.
-      Configure AOF or RDB persistence if you do not want data loss on restart.
+      So run it as one: <code>maxmemory-policy noeviction</code>, and <code>appendonly yes</code> with
+      <code>appendfsync everysec</code> or <code>always</code>. A Redis that evicts keys can drop a ban role or a
+      suspension, and one with RDB snapshots alone loses every write since the last snapshot on a crash, a revoke
+      included. See the <a href="/duck-iam/integrations/adapters/redis">Redis adapter</a> page.
     </AccordionContent>
   </AccordionItem>
 
