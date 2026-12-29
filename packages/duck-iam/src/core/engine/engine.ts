@@ -2572,6 +2572,10 @@ export class IamEngine<
    * savepoint is released, which hands them to the outer `pending`, whose flush sends them after the commit. A nested
    * `pending.discard()` after a rollback to the savepoint drops them, or takes back what its flush handed up, and an
    * outer discard drops them all. A savepoint never flushed sends no event.
+   * WARN: on one connection shared by the process, as one SQLite connection, an open transaction takes in every
+   * statement the process sends, from other requests too: its rollback undoes their writes, a ban that already
+   * resolved included, `discard()` cannot mend that, and their reads see its middle state. Give each transaction a
+   * connection of its own, make other statements wait while one is open, or do not use `withTransaction` there.
    *
    * @param client - Opaque driver handle, passed straight to the adapter.
    * @throws When the adapter has no `withClient`, rather than writing outside the transaction.
