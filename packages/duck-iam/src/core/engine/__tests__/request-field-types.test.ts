@@ -910,3 +910,136 @@ describe('a request the engine cannot read is denied as input', () => {
     expect(failureOf(await engine.check('u1', 'read', REQUEST.resource))).toEqual([false, 'evaluation'])
   })
 })
+
+// The conditions read a resource's attributes from `resource.attributes`. A key put beside `type`, as a guard's
+// getResource may return it, or a bag nested under `attributes`, as code copied from a getResourceAttributes returns
+// it, read as absent, so a deny on it, a locked post, never fired, and nothing said so.
+describe('a resource whose attributes the conditions cannot see', () => {
+  const locked: AccessControl.IPolicy = policyDenying(is('resource.attributes.locked', 'yes'))
+
+  function engineWarned(mode: 'development' | 'production') {
+    const engine = new IamEngine({ adapter: new IamMemoryAdapter({ policies: [locked] }), mode })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const lines = () => warn.mock.calls.map((args) => args.map(String).join(' '))
+    return { engine, lines, restore: () => warn.mockRestore() }
+  }
+
+  it.each(['development', 'production'] as const)(
+    'a key beside type is warned of, once per engine: %s',
+    async (mode) => {
+      const { engine, lines, restore } = engineWarned(mode)
+      try {
+        const beside = { attributes: {}, id: 'p1', locked: 'yes', type: 'post' }
+        expect(await engine.can('u1', 'read', beside)).toBe(true)
+        expect(await engine.can('u1', 'read', beside)).toBe(true)
+        const said = lines().filter((line) => line.includes('outside its attributes'))
+        expect(said).toHaveLength(1)
+        expect(said[0]).toContain('the key locked')
+      } finally {
+        restore()
+      }
+    },
+  )
+
+  it.each(['development', 'production'] as const)(
+    'a bag nested under attributes is warned of, once: %s',
+    async (mode) => {
+      const { engine, lines, restore } = engineWarned(mode)
+      try {
+        const nested = { attributes: { attributes: { locked: 'yes' } }, id: 'p1', type: 'post' }
+        expect(
+          await engine.authorize({
+            action: 'read',
+            resource: nested,
+            subject: { attributes: {}, id: 'u1', roles: [] },
+          }),
+        ).toBeTruthy()
+        await engine.can('u1', 'read', nested)
+        expect(lines().filter((line) => line.includes('nested a level down'))).toHaveLength(1)
+      } finally {
+        restore()
+      }
+    },
+  )
+
+  it.each([
+    ['can', false],
+    ['check', false],
+    ['authorize', false],
+    ['can', true],
+    ['check', true],
+    ['authorize', true],
+  ] as const)('a key beside type is warned of through %s, with a hook handed the request: %s', async (call, hooked) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const engine = new IamEngine({
+        adapter: new IamMemoryAdapter({ policies: [locked] }),
+        ...(hooked && { hooks: { afterEvaluate: () => {} } }),
+        mode: 'production',
+      })
+      const beside = { attributes: {}, locked: 'yes', type: 'post' }
+      const subject = { attributes: {}, id: 'u1', roles: [] }
+      if (call === 'can') await engine.can('u1', 'read', beside)
+      else if (call === 'check') await engine.check('u1', 'read', beside)
+      else await engine.authorize({ action: 'read', resource: beside, subject })
+      const said = warn.mock.calls
+        .map((args) => String(args[0]))
+        .filter((line) => line.includes('outside its attributes'))
+      expect(said).toHaveLength(1)
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('reads no getter of the caller to say so', async () => {
+    const { engine, restore } = engineWarned('production')
+    try {
+      let reads = 0
+      const resource = {
+        get attributes() {
+          reads++
+          return { locked: 'no' }
+        },
+        type: 'post',
+      }
+      await engine.can('u1', 'read', resource)
+      expect(reads).toBe(1)
+    } finally {
+      restore()
+    }
+  })
+
+  it('runs no getter of a bag of a class to say so', async () => {
+    const { engine, lines, restore } = engineWarned('production')
+    try {
+      let reads = 0
+      class Bag {
+        constructor() {
+          Object.defineProperty(this, 'attributes', {
+            enumerable: true,
+            get: () => {
+              reads++
+              return { locked: 'yes' }
+            },
+          })
+        }
+      }
+      await engine.can('u1', 'read', { attributes: new Bag() as never, type: 'post' })
+      expect(lines().filter((line) => line.includes('nested a level down'))).toEqual([])
+      expect(reads).toBe(0)
+    } finally {
+      restore()
+    }
+  })
+
+  it('CONTROL: a resource laid out as the conditions read it says nothing', async () => {
+    const { engine, lines, restore } = engineWarned('production')
+    try {
+      expect(await engine.can('u1', 'read', { attributes: { locked: 'yes' }, id: 'p1', type: 'post' })).toBe(false)
+      expect(await engine.can('u1', 'read', { attributes: { attributes: 'x', locked: 'no' }, type: 'post' })).toBe(true)
+      expect(lines()).toEqual([])
+    } finally {
+      restore()
+    }
+  })
+})

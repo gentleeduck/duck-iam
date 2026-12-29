@@ -293,6 +293,23 @@ function handedRequest<TAction extends string, TResource extends string, TScope 
 }
 
 /**
+ * Whether `bag`'s one own enumerable key is `attributes`, and it holds an object that is no list. A bag of a class is
+ * the caller's, so its `attributes` is read only as a value, and a getter is not run.
+ */
+function nestsOneBag(bag: object): boolean {
+  const field = Object.getOwnPropertyDescriptor(bag, 'attributes')
+  const inner: unknown = field !== undefined && 'value' in field ? field.value : undefined
+  if (typeof inner !== 'object' || inner === null || Array.isArray(inner)) return false
+  for (const key in bag) if (key !== 'attributes' && Object.hasOwn(bag, key)) return false
+  return true
+}
+
+/** `key`, a key of the caller's, as a warning names it: printable ASCII only, and at most 64 characters. */
+function printable(key: string): string {
+  return key.slice(0, 64).replace(/[^\x20-\x7e]/g, '?')
+}
+
+/**
  * `request`, the caller's, read into a request of the engine's own, each field once, as {@link readField} reads it
  * once assertOwnRequest has passed it, and what decides the check copied one level deep; see {@link resourceRead},
  * {@link subjectRead} and {@link bagRead}.
@@ -301,12 +318,13 @@ function handedRequest<TAction extends string, TResource extends string, TScope 
  */
 function requestRead<TAction extends string, TResource extends string, TScope extends string>(
   request: IamRequest.IAccessRequest<TAction, TResource, TScope>,
+  onKeyBeside: (key: string) => void,
 ): IamRequest.IAccessRequest<TAction, TResource, TScope> {
   const { action, environment, resource, scope, subject } = request
   return {
     action,
     environment: bagRead(environment),
-    resource: resourceRead(resource),
+    resource: resourceRead(resource, onKeyBeside),
     scope,
     subject: subjectRead(subject),
   }
@@ -378,9 +396,12 @@ function grantsRead(grants: unknown): unknown {
  * SECURITY: see bagRead. A resource the caller reused for its next check while this one ran, its id and its attributes
  * set again, was checked as that one.
  * PERF: a plain resource that holds no key besides these three, the usual one, is read into an object of one shape.
+ * `onKeyBeside` is handed the first other key of a plain resource, which the conditions never read; see
+ * IamEngine._reportKeyBeside. It costs nothing on the usual path, whose keys are walked already.
  */
 function resourceRead<TResource extends string>(
   resource: IamRequest.IResource<TResource>,
+  onKeyBeside: (key: string) => void,
 ): IamRequest.IResource<TResource> {
   if (typeof resource !== 'object' || resource === null) return resource
   if (!isPlain(resource)) {
@@ -401,9 +422,12 @@ function resourceRead<TResource extends string>(
   const keys = Object.getOwnPropertyNames(resource)
   let held = 0
   for (let i = 0; i < keys.length; i++) {
-    const key = keys[i]
+    const key = keys[i] as string
     if (key === 'type' || key === 'attributes') held++
-    else if (key !== 'id') return withBag(ownCopy(resource))
+    else if (key !== 'id') {
+      onKeyBeside(key)
+      return withBag(ownCopy(resource))
+    }
   }
   if (held !== 2) return withBag(ownCopy(resource))
   const { type } = resource
@@ -1577,7 +1601,10 @@ export class IamEngine<
     try {
       if (caller === 'authorize') {
         assertOwnRequest(request)
-        req = copied ? plainRequest(request, detachedSubject(request.subject)) : requestRead(request)
+        if (copied) {
+          req = plainRequest(request, detachedSubject(request.subject))
+          this._noticeKeysBeside(req.resource)
+        } else req = requestRead(request, this._reportKeyBeside)
       }
       if (req.subject.roles == null) req = withSubject(req, withRoles(req.subject, []))
       // SECURITY: see closedSubject. One this engine loaded is closed already. The roles are closed over the rows the
@@ -1911,9 +1938,73 @@ export class IamEngine<
       }
     }
     assertReadableRequest(req, loaded && !hooked)
+    if (!this._reportedNestedBag) this._noticeNestedBag(req.resource)
     // What `beforeEvaluate` returned is the engine's own too: pinnedRequest copies an environment other than the one the
     // hook was handed, and the one it was handed is a copy.
     return withNow(req, this._reportSecondsClock)
+  }
+
+  private _reportedKeyBeside = false
+  private _reportedNestedBag = false
+
+  /**
+   * Warns, once per engine, of a resource that holds `key` beside `type`, `id` and `attributes`.
+   * SECURITY: the conditions read `resource.attributes`, so an attribute put beside `type`, as a guard's `getResource`
+   * may return it, reads as absent, and a deny on it, such as a locked post, never fires. Advisory: the check runs with
+   * the resource as given.
+   */
+  private _reportKeyBeside = (key: string): void => {
+    if (this._reportedKeyBeside) return
+    this._reportedKeyBeside = true
+    try {
+      console.warn(
+        `[@gentleduck/iam:engine] a check was handed a resource with the key ${printable(key)} outside its ` +
+          'attributes. Conditions read only resource.attributes, so that key reads as absent, and a deny on it never ' +
+          'fires. Put it under attributes. Reported once per engine.',
+      )
+    } catch {}
+  }
+
+  /**
+   * {@link _reportKeyBeside} for a resource the engine copied whole, where no key was walked: `resource` is the copy, so
+   * no getter of the caller's runs.
+   */
+  private _noticeKeysBeside(resource: IamRequest.IResource<TResource>): void {
+    if (this._reportedKeyBeside || typeof resource !== 'object' || resource === null) return
+    for (const key in resource) {
+      if (key === 'type' || key === 'id' || key === 'attributes' || !Object.hasOwn(resource, key)) continue
+      this._reportKeyBeside(key)
+      return
+    }
+  }
+
+  /** `parts`, once {@link _noticeKeysBeside} has looked at its resource. */
+  private _noticedParts(
+    parts: IamRequest.IAccessRequest<TAction, TResource, TScope>,
+  ): IamRequest.IAccessRequest<TAction, TResource, TScope> {
+    this._noticeKeysBeside(parts.resource)
+    return parts
+  }
+
+  /**
+   * Warns, once per engine, of a resource whose `attributes` holds nothing but a bag under `attributes`.
+   * SECURITY: the conditions read `resource.attributes.<name>`, so attributes nested a level down, as code copied from a
+   * `getResourceAttributes` returns them, read as absent, and a deny on one never fires. Advisory, as above.
+   * NOTE: `resource` is the engine's copy, and a bag of a class is read as a value only, so no getter of the caller's
+   * runs. PERF: one lookup while nothing is wrong; the bag's keys are walked only when it holds one named `attributes`.
+   */
+  private _noticeNestedBag(resource: IamRequest.IResource<TResource>): void {
+    if (typeof resource !== 'object' || resource === null) return
+    try {
+      const bag: unknown = resource.attributes
+      if (typeof bag !== 'object' || bag === null || !Object.hasOwn(bag, 'attributes') || !nestsOneBag(bag)) return
+      this._reportedNestedBag = true
+      console.warn(
+        '[@gentleduck/iam:engine] a check was handed a resource whose attributes are nested a level down, at ' +
+          'resource.attributes.attributes. Conditions read resource.attributes.<name>, so each of them reads as ' +
+          'absent, and a deny on one never fires. Hand over the attributes themselves. Reported once per engine.',
+      )
+    } catch {}
   }
 
   /** The last `onPolicyError` seen and its wrapper. */
@@ -2033,8 +2124,14 @@ export class IamEngine<
     let req: IamRequest.IAccessRequest<TAction, TResource, TScope> | undefined
     try {
       req = copied
-        ? plainParts(action, resource, environment, scope, NO_SUBJECT)
-        : { action, environment: bagRead(environment), resource: resourceRead(resource), scope, subject: NO_SUBJECT }
+        ? this._noticedParts(plainParts(action, resource, environment, scope, NO_SUBJECT))
+        : {
+            action,
+            environment: bagRead(environment),
+            resource: resourceRead(resource, this._reportKeyBeside),
+            scope,
+            subject: NO_SUBJECT,
+          }
       ;(req as Own<typeof req>).subject = await this._resolveSubject(subjectId)
       const result = await this._authorize(req, 'can', copied)
       return typeof result === 'boolean' ? result : result.allowed
@@ -2086,8 +2183,14 @@ export class IamEngine<
     let req: IamRequest.IAccessRequest<TAction, TResource, TScope> | undefined
     try {
       req = copied
-        ? plainParts(action, resource, environment, scope, NO_SUBJECT)
-        : { action, environment: bagRead(environment), resource: resourceRead(resource), scope, subject: NO_SUBJECT }
+        ? this._noticedParts(plainParts(action, resource, environment, scope, NO_SUBJECT))
+        : {
+            action,
+            environment: bagRead(environment),
+            resource: resourceRead(resource, this._reportKeyBeside),
+            scope,
+            subject: NO_SUBJECT,
+          }
       ;(req as Own<typeof req>).subject = await this._resolveSubject(subjectId)
       return await this._authorize(req, 'check', copied)
     } catch (error) {
@@ -2138,7 +2241,7 @@ export class IamEngine<
     }
     assertNonEmptyStringParam('explain(): subjectId', subjectId)
     // SECURITY: see can(): copied before the subject is loaded.
-    const parts = plainParts(action, resource, environment, scope, NO_SUBJECT)
+    const parts = this._noticedParts(plainParts(action, resource, environment, scope, NO_SUBJECT))
     const early = this._hooks.beforeEvaluate !== undefined
     const loaded = await this._resolveSubject(subjectId)
     // SECURITY: the trace hands the subject's attributes to the caller, and `beforeEvaluate` gets them too.
