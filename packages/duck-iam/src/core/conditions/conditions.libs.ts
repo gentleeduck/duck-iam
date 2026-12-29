@@ -730,6 +730,8 @@ function kindOf(v: unknown): string {
  * Why `operator` cannot compare the present field `f` with the operand `v`, or `undefined` when it can. `eq` and
  * `neq` need a scalar of the operand's type, except against a literal `null`, which tests whether the field is there.
  * `in` and `nin` need a list, or a scalar of a type the list holds.
+ * SECURITY: a number that is `NaN` is refused by every operator that compares it, in a list too. It equals nothing, so
+ * a deny on `dayOfWeek in [0, 6]` was skipped for the `NaN` an Invalid Date gives.
  */
 function fieldProblem(
   operator: AccessControl.Operator,
@@ -741,7 +743,8 @@ function fieldProblem(
     case 'neq':
       if (v === null) return undefined
       if (!iamIsScalar(f)) return `is ${kindOf(f)}, not a scalar`
-      return typeof f === typeof v ? undefined : `is ${kindOf(f)} and the operand ${kindOf(v)}`
+      if (typeof f !== typeof v) return `is ${kindOf(f)} and the operand ${kindOf(v)}`
+      return Number.isNaN(f) ? 'is NaN' : undefined
     case 'gt':
     case 'gte':
     case 'lt':
@@ -752,22 +755,34 @@ function fieldProblem(
     case 'matches':
       return typeof f === 'string' ? undefined : `is ${kindOf(f)}, not a string`
     case 'contains':
-    case 'not_contains':
+    case 'not_contains': {
       if (!Array.isArray(f)) return `is ${kindOf(f)}, not a list`
-      return disjoint(typeBits(f), typeBit(v)) ? `is a list without ${kindOf(v)}` : undefined
+      const bits = typeBits(f)
+      if ((bits & NAN_BIT) !== 0) return 'is a list that holds NaN'
+      return disjoint(bits, typeBit(v)) ? `is a list without ${kindOf(v)}` : undefined
+    }
     case 'subset_of':
-    case 'superset_of':
+    case 'superset_of': {
       if (!Array.isArray(f)) return `is ${kindOf(f)}, not a list`
-      return Array.isArray(v) && disjoint(typeBits(f), typeBits(v))
-        ? 'is a list of other types than the operand'
-        : undefined
+      const bits = typeBits(f)
+      return (
+        listProblem(bits) ??
+        (Array.isArray(v) && disjoint(bits, typeBits(v)) ? 'is a list of other types than the operand' : undefined)
+      )
+    }
     case 'in':
-    case 'nin':
+    case 'nin': {
       if (!Array.isArray(v)) return undefined
-      if (Array.isArray(f))
-        return disjoint(typeBits(f), typeBits(v)) ? 'is a list of other types than the operand' : undefined
+      if (Array.isArray(f)) {
+        const bits = typeBits(f)
+        return (
+          listProblem(bits) ?? (disjoint(bits, typeBits(v)) ? 'is a list of other types than the operand' : undefined)
+        )
+      }
       if (!iamIsScalar(f)) return `is ${kindOf(f)}, not a scalar or a list`
+      if (Number.isNaN(f)) return 'is NaN'
       return disjoint(typeBit(f), typeBits(v)) ? `is ${kindOf(f)} and the list holds none` : undefined
+    }
     case 'before':
     case 'after':
       return unreadable(operator, f)
@@ -814,11 +829,22 @@ function referenceProblem(operator: AccessControl.Operator, v: IamPrimitives.Att
   return unreadable(operator, v)
 }
 
-/** One bit for each scalar type, so that the types two sides hold compare without allocating. `null` has none. */
+/**
+ * One bit for each scalar type, so that the types two sides hold compare without allocating. `null` has none. A number
+ * that is `NaN` adds {@link NAN_BIT}, which no type shares, so that {@link disjoint} reads past it.
+ */
 function typeBit(v: unknown): number {
   if (typeof v === 'string') return 1
-  if (typeof v === 'number') return 2
+  if (typeof v === 'number') return Number.isNaN(v) ? 2 | NAN_BIT : 2
   return typeof v === 'boolean' ? 4 : 0
+}
+
+/** What {@link typeBit} adds for a number that is `NaN`. */
+const NAN_BIT = 8
+
+/** Why a list field a set operator compares cannot be compared, or `undefined`. `bits` are its {@link typeBits}. */
+function listProblem(bits: number): string | undefined {
+  return (bits & NAN_BIT) === 0 ? undefined : 'is a list that holds NaN'
 }
 
 /** The {@link typeBit}s of every element of a list. */

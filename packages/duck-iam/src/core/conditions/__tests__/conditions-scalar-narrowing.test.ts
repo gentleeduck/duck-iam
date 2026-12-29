@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import type { IamPrimitives } from '../../types'
-import { ops } from '../conditions.libs'
+import { evaluate } from '../../evaluate/evaluate'
+import type { AccessControl, IamPrimitives, IamRequest } from '../../types'
+import { evalCondition, ops } from '../conditions.libs'
 
 const asAV = (v: unknown): IamPrimitives.AttributeValue => v as IamPrimitives.AttributeValue
 
@@ -79,5 +80,72 @@ describe('condition ops Scalar narrowing', () => {
     it('returns true for an absent field', () => {
       expect(ops.not_contains(null, 'gold')).toBe(true)
     })
+  })
+})
+
+// SECURITY: `NaN` equals nothing, so `eq`, `in`, `contains` and the set operators answered as if it were any other
+// number that is not in the list. An app's own weekday helper gives `NaN` for an Invalid Date, so a deny on
+// `environment.dayOfWeek in [0, 6]` was skipped on any day for it, though the comparing operators refused it.
+describe('a NaN in the field is refused by every operator that compares it', () => {
+  const requestWith = (dayOfWeek: unknown): IamRequest.IAccessRequest => ({
+    action: 'read',
+    environment: { dayOfWeek } as IamRequest.IAccessRequest['environment'],
+    resource: { attributes: {}, type: 'report' },
+    subject: { attributes: {}, id: 'u', roles: [] },
+  })
+  const leaf = (operator: AccessControl.Operator, value: unknown): AccessControl.ICondition =>
+    ({ field: 'environment.dayOfWeek', operator, value }) as AccessControl.ICondition
+
+  it.each([
+    ['eq', 6],
+    ['neq', 6],
+    ['in', [0, 6]],
+    ['nin', [0, 6]],
+  ] as const)('%s, on a field that is NaN', (operator, value) => {
+    expect(() => evalCondition(requestWith(Number.NaN), leaf(operator, value))).toThrow('IAM_CONDITION_OPERAND_TYPE')
+  })
+
+  it.each([
+    ['in', [0, 6]],
+    ['nin', [0, 6]],
+    ['contains', 6],
+    ['not_contains', 6],
+    ['subset_of', [0, 6]],
+    ['superset_of', [0, 6]],
+  ] as const)('%s, on a list field that holds NaN', (operator, value) => {
+    expect(() => evalCondition(requestWith([1, Number.NaN]), leaf(operator, value))).toThrow(
+      'IAM_CONDITION_OPERAND_TYPE',
+    )
+  })
+
+  it('the weekend deny denies on a NaN day', () => {
+    const policy: AccessControl.IPolicy = {
+      algorithm: 'deny-overrides',
+      id: 'hours',
+      name: 'hours',
+      rules: [
+        { actions: ['read'], conditions: { all: [] }, effect: 'allow', id: 'a', priority: 0, resources: ['report'] },
+        {
+          actions: ['read'],
+          conditions: { all: [leaf('in', [0, 6])] },
+          effect: 'deny',
+          id: 'weekend',
+          priority: 0,
+          resources: ['report'],
+        },
+      ],
+    }
+    expect(evaluate([policy], requestWith(Number.NaN), 'deny').allowed).toBe(false)
+    // CONTROL: a weekday is let in, and a weekend day is not.
+    expect(evaluate([policy], requestWith(3), 'deny').allowed).toBe(true)
+    expect(evaluate([policy], requestWith(6), 'deny').allowed).toBe(false)
+  })
+
+  it('CONTROL: a number that is not NaN still compares', () => {
+    expect(evalCondition(requestWith(6), leaf('eq', 6))).toBe(true)
+    expect(evalCondition(requestWith(3), leaf('in', [0, 6]))).toBe(false)
+    expect(evalCondition(requestWith([1, 6]), leaf('contains', 6))).toBe(true)
+    expect(evalCondition(requestWith([0, 6]), leaf('subset_of', [0, 6]))).toBe(true)
+    expect(evalCondition(requestWith(Number.POSITIVE_INFINITY), leaf('neq', 6))).toBe(true)
   })
 })
