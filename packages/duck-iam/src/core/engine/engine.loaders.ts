@@ -831,11 +831,12 @@ function holdsAnHeir(
 }
 
 /**
- * A subject the caller built, as `authorize()` gets it, with its roles closed over `inherits` as {@link resolveSubject}
- * closes a loaded one, and its scoped roles too when `scoped`, as the request names a scope. The same subject when none
- * of the roles it holds inherits another.
+ * A subject the caller built, as `authorize()` gets it, with its roles and its scoped roles closed over `inherits` as
+ * {@link resolveSubject} closes a loaded one. The same subject when none of the roles it holds inherits another.
  * SECURITY: a policy's `targets.roles` and a condition on `subject.roles` read the role ids the subject holds. Without
- * the inherited ones, a deny that targets one of them is skipped.
+ * the inherited ones, a deny that targets one of them is skipped. The scoped roles are closed whether or not the request
+ * names a scope, as a loaded subject's are: closed only with a scope, a condition that read a grant by its place, as
+ * `subject.scopedRoles.1.role`, answered one way in `can()` and another in `authorize()`.
  * NOTE: roles that are not a list of text are passed on as they are. `beforeEvaluate` may repair them, and
  * `authorize()` closes what it returns, or refuses them. A role nothing defines is reported by
  * {@link reportUndefinedGiven}.
@@ -844,7 +845,6 @@ export function closedSubject(
   deps: IClosingDeps,
   subject: IamRequest.ISubject,
   allRoles: readonly AccessControl.IRole[],
-  scoped: boolean,
 ): IamRequest.ISubject {
   const held = subject.roles
   const byId = rolesById(allRoles)
@@ -856,7 +856,7 @@ export function closedSubject(
   }
   const assigned = subject.scopedRoles
   // What cannot be read is passed on as it is: `enrichSubjectWithScopedRoles` refuses it.
-  if (!scoped || !Array.isArray(assigned) || !holdsAnHeir(byId, assigned)) {
+  if (!Array.isArray(assigned) || !holdsAnHeir(byId, assigned)) {
     return roles === held ? subject : withRoles(subject, roles)
   }
   return withHeldRoles(subject, roles, closedScopedRows(deps, allRoles, byId, assigned) ?? [...assigned])
@@ -1010,7 +1010,8 @@ export interface IHandedRoles {
  *   given, as the merge does.
  * - For a subject with another id, nothing the engine added for the one handed over stays, unless the hook made a
  *   new list of roles, and the scoped roles merged are the ones it returns.
- * `closeScoped` when the scoped roles are closed with no scope too, as for a subject {@link resolveSubject} made.
+ * The scoped roles are closed whether or not there is a scope, as {@link resolveSubject} and {@link closedSubject} close
+ * them.
  * SECURITY: closed before the hook, against the rows read then, the roles kept an `inherits` edge a write removed
  * while the hook ran or the table loaded, a role the hook pushed missed the denies aimed at the roles it inherits, and
  * a scope the hook set was evaluated with the scoped roles of the one the call named. A role held without one it
@@ -1024,7 +1025,6 @@ export function rederivedSubject(
   inputs: IHandedRoles,
   hooked: boolean,
   scope: string | undefined,
-  closeScoped: boolean,
 ): IamRequest.ISubject {
   const byId = rolesById(allRoles)
   const held = subject.roles
@@ -1062,7 +1062,7 @@ export function rederivedSubject(
       ? heldThenInherited(deps, allRoles, byId, base)
       : base
   const scoped =
-    (closeScoped || scope != null) && Array.isArray(grants) && holdsAnHeir(byId, grants)
+    Array.isArray(grants) && holdsAnHeir(byId, grants)
       ? (closedScopedRows(deps, allRoles, byId, grants) ?? grants)
       : grants
   let merged = roles

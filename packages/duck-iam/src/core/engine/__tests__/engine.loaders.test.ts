@@ -602,3 +602,47 @@ it('says a scoped grant that lost its scope needs it back, not a move to the glo
   ).catch((err: IamError) => JSON.stringify(metaOf(err, 'IAM_VALIDATION_FAILED')))
   expect(subjectProblem).toContain('a scoped grant needs its scope')
 })
+
+// can() closes a loaded subject's scoped grants over `inherits` whether or not the request names a scope. authorize()
+// closed the grants of a subject it was handed only when the request named one, so with no scope a condition that reads
+// a grant by its place, as `subject.scopedRoles.1.role`, answered one way in can() and another in authorize().
+describe('the scoped grants with no scope on the request, in can() and authorize()', () => {
+  const ROLES: AccessControl.IRole[] = [
+    { id: 'lead', inherits: ['member'], name: 'Lead', permissions: [] },
+    { id: 'member', name: 'Member', permissions: [] },
+  ]
+  /** Allows reading a post, unless the second grant the subject holds is `member`. */
+  const POLICY: AccessControl.IPolicy = {
+    algorithm: 'deny-overrides',
+    id: 'p',
+    name: 'p',
+    rules: [
+      { actions: ['read'], conditions: { all: [] }, effect: 'allow', id: 'read', priority: 1, resources: ['post'] },
+      {
+        actions: ['read'],
+        conditions: { all: [{ field: 'subject.scopedRoles.1.role', operator: 'eq', value: 'member' }] },
+        effect: 'deny',
+        id: 'no-inherited-member',
+        priority: 10,
+        resources: ['post'],
+      },
+    ],
+  }
+  const POST = { attributes: {}, type: 'post' }
+
+  it.each(['production', 'development'] as const)('answer alike, %s', async (mode) => {
+    const { IamMemoryAdapter } = await import('../../../adapters/memory')
+    const { IamEngine } = await import('../engine')
+    const adapter = new IamMemoryAdapter({ policies: [POLICY], roles: ROLES })
+    await adapter.assignRole('u1', 'lead', 'org-1')
+    const engine = new IamEngine({ adapter, mode })
+    const given = { attributes: {}, id: 'u1', roles: [], scopedRoles: [{ role: 'lead', scope: 'org-1' }] }
+
+    const viaCan = await engine.can('u1', 'read', POST)
+    const viaAuthorize = await engine.authorize({ action: 'read', resource: POST, subject: given })
+
+    expect(viaCan).toBe(false)
+    // Production answers a boolean, development the decision.
+    expect(typeof viaAuthorize === 'boolean' ? viaAuthorize : viaAuthorize.allowed).toBe(false)
+  })
+})

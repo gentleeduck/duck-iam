@@ -1653,7 +1653,7 @@ export class IamEngine<
             typeof grant === 'object' && grant !== null && isPlain(grant) ? { ...grant } : grant,
           )
         : subject.scopedRoles
-      req = this._closedGiven(req, cachedRoles(this._loaderDeps()) ?? (await this._loadRoles()), true)
+      req = this._closedGiven(req, cachedRoles(this._loaderDeps()) ?? (await this._loadRoles()))
     } else {
       ;({ given, givenScoped } = this._givenOf(signals.loaded))
     }
@@ -1668,15 +1668,14 @@ export class IamEngine<
   }
 
   /**
-   * `req` with the subject its caller built closed over `inherits`, against `allRoles`; see closedSubject. `scoped`
-   * before its scoped roles are merged, so that they are closed too.
+   * `req` with the subject its caller built closed over `inherits`, against `allRoles`, its scoped roles included; see
+   * closedSubject. Before its scoped roles are merged, so that they are closed too.
    */
   private _closedGiven(
     req: IamRequest.IAccessRequest<TAction, TResource, TScope>,
     allRoles: readonly AccessControl.IRole[],
-    scoped: boolean,
   ): IamRequest.IAccessRequest<TAction, TResource, TScope> {
-    const closed = closedSubject(this._loaderDeps(), req.subject, allRoles, scoped && req.scope != null)
+    const closed = closedSubject(this._loaderDeps(), req.subject, allRoles)
     return closed === req.subject ? req : withSubject(req, closed)
   }
 
@@ -1711,10 +1710,10 @@ export class IamEngine<
       if (signals.loaded === undefined) {
         reportUndefinedGiven(deps, subject.id, allRoles, handed.given, handed.givenScoped)
       }
-      subject = rederivedSubject(deps, subject, allRoles, handed, true, scope, signals.loaded !== undefined)
+      subject = rederivedSubject(deps, subject, allRoles, handed, true, scope)
     } else if (signals.loaded === undefined) {
       reportUndefinedGiven(deps, subject.id, allRoles, subject.roles, subject.scopedRoles)
-      subject = closedSubject(deps, subject, allRoles, scope != null)
+      subject = closedSubject(deps, subject, allRoles)
       // PERF: spares most subjects the call. Only an empty list is passed over: what is no list must be refused.
       if (scope != null && subject.scopedRoles?.length !== 0) {
         subject = enrichSubjectWithScopedRoles(subject, scope, this._scopeMode, this._scopeCombine)
@@ -1730,7 +1729,7 @@ export class IamEngine<
         list: [],
         scope,
       }
-      subject = rederivedSubject(deps, subject, allRoles, given, false, scope, true)
+      subject = rederivedSubject(deps, subject, allRoles, given, false, scope)
     }
     return subject === req.subject && isPlain(req) ? req : requestAt(req, subject, scope)
   }
@@ -2157,10 +2156,10 @@ export class IamEngine<
     const inputs = signals.handed ?? { ...this._givenOf(loaded), handed: [], id: loaded.id, list: [], scope }
     const hooked = signals.handed !== undefined
     const deps = this._loaderDeps()
-    const unscoped = rederivedSubject(deps, req.subject, allRoles, inputs, hooked, undefined, true)
+    const unscoped = rederivedSubject(deps, req.subject, allRoles, inputs, hooked, undefined)
     const evaluated = requestAt(
       req,
-      rederivedSubject(deps, req.subject, allRoles, inputs, hooked, req.scope, true),
+      rederivedSubject(deps, req.subject, allRoles, inputs, hooked, req.scope),
       req.scope,
     )
     const originalRoles = unscoped.roles
