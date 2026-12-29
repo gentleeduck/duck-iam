@@ -106,6 +106,8 @@ const engine = new IamEngine({ adapter })
 const allowed = await engine.can('user-1', 'read', { type: 'post', attributes: {} })
 ```
 
+The `allow-all` rule is there so the `default` policy allows when nobody is banned. Without it the policy has no rule that matches a check of anyone not banned, so it votes `defaultEffect`, a deny, and denies everyone, `admin` included. It grants nothing beyond the roles here only because `admin` grants `*` on `*`. The roles vote only on an action and resource that some role grants, and on any other pair the policy's allow is the only vote. Drop `admin`, and `allow-all` lets everyone, a subject with no role included, do what no role names, such as `delete` a `user`. Name in the rule only the actions and resources your roles grant; see [A catch-all allow is a real grant](/duck-iam/core/cross-policy) and [when no rule matched](/duck-iam/core/policies/combining-algorithms#when-no-rule-matched).
+
 The factory is equivalent if you prefer functions to `new`:
 
 ```ts
