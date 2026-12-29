@@ -110,18 +110,18 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | File | Tests | Covers |
 |---|---|---|
 | `client/__tests__/client-parity.test.ts` | 46 | the three clients answer the same map identically |
-| `client/react/__tests__/react-shared-and-stale-closures.test.ts` | 7 | the loading placeholder is not shared writable state |
+| `client/react/__tests__/react-shared-and-stale-closures.test.ts` | 8 | the loading placeholder is not shared writable state |
 | `client/react/__tests__/react-use-permissions-stale.test.ts` | 12 | usePermissions does not serve a previous subject |
 | `client/react/__tests__/react.test.ts` | 22 | createIamAccessControl |
-| `client/vanilla/__tests__/vanilla-fail-closed.test.ts` | 11 | vanilla client: a non-boolean map value denies |
+| `client/vanilla/__tests__/vanilla-fail-closed.test.ts` | 21 | vanilla client: a non-boolean map value denies |
 | `client/vanilla/__tests__/vanilla-map-ownership.test.ts` | 4 | the client owns its permission map |
 | `client/vanilla/__tests__/vanilla-partial-map.test.ts` | 2 | IamAccessClient partial permission map |
 | `client/vanilla/__tests__/vanilla.test.ts` | 31 | IamAccessClient |
-| `client/vue/__tests__/vue-itself.test.ts` | 16 | createIamVueAccess with Vue itself |
+| `client/vue/__tests__/vue-itself.test.ts` | 19 | createIamVueAccess with Vue itself |
 | `client/vue/__tests__/vue-partial-map.test.ts` | 1 | createIamVueAccess partial permission map |
 | `client/vue/__tests__/vue-reactivity-triggers.test.ts` | 6 | every vue state change the client makes is one a real ref would notify on |
 | `client/vue/__tests__/vue.test.ts` | 14 | createIamVueAccess - createAccessState |
-| **Subtotal** | **172** | |
+| **Subtotal** | **186** | |
 
 ---
 
@@ -142,23 +142,23 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/builder/__tests__/inherits-replaces.test.ts` | 4 | RoleBuilder.inherits replaces |
 | `core/builder/__tests__/rule-untouched-refusal.test.ts` | 27 | RuleBuilder refuses an untouched builder |
 | `core/conditions/__tests__/conditions-polynomial-redos.test.ts` | 19 | detectCatastrophicRegex: adjacent unbounded quantifiers |
-| `core/conditions/__tests__/conditions-scalar-narrowing.test.ts` | 16 | condition ops Scalar narrowing |
-| `core/conditions/__tests__/conditions-temporal.test.ts` | 40 | temporal operators: after / before |
+| `core/conditions/__tests__/conditions-scalar-narrowing.test.ts` | 28 | condition ops Scalar narrowing |
+| `core/conditions/__tests__/conditions-temporal.test.ts` | 46 | temporal operators: after / before |
 | `core/conditions/__tests__/conditions.errors.test.ts` | 66 | evalMatchesOp throws IamError with the real field the first time |
-| `core/conditions/__tests__/conditions.test.ts` | 85 | condition operators |
+| `core/conditions/__tests__/conditions.test.ts` | 99 | condition operators |
 | `core/conditions/__tests__/dangling-operand-reference.test.ts` | 30 | B-F1 a $-reference that resolves to nothing has no operand |
 | `core/conditions/__tests__/inherited-operator-names.test.ts` | 111 | an inherited name is not an operator |
-| `core/conditions/__tests__/matches-operand-type.test.ts` | 10 | `matches` is bound by the operand-type guard |
+| `core/conditions/__tests__/matches-operand-type.test.ts` | 17 | `matches` is bound by the operand-type guard |
 | `core/conditions/__tests__/matches-user-sourced-value.test.ts` | 13 | `matches` refuses a $-resolved pattern |
 | `core/conditions/__tests__/redos-separated-quantifiers.test.ts` | 8 | unbounded quantifiers separated by characters they can match |
-| `core/conditions/__tests__/regex-detector-corners.test.ts` | 45 | the pattern screen reads every spelling of a quantifier |
+| `core/conditions/__tests__/regex-detector-corners.test.ts` | 50 | the pattern screen reads every spelling of a quantifier |
 | `core/conditions/__tests__/regex-detector-false-positives.test.ts` | 20 | detectCatastrophicRegex accepts safe lookaround guards |
-| `core/conditions/__tests__/regex-safety-agreement.test.ts` | 37 | regex safety: one predicate, two call sites |
-| `core/conditions/__tests__/regex-steps.test.ts` | 142 | a pattern that can take too many steps is refused |
+| `core/conditions/__tests__/regex-safety-agreement.test.ts` | 43 | regex safety: one predicate, two call sites |
+| `core/conditions/__tests__/regex-steps.test.ts` | 159 | a pattern that can take too many steps is refused |
 | `core/conditions/__tests__/unrecognised-node.test.ts` | 50 | an unrecognised condition node does not read as "no conditions" |
 | `core/conditions/regex/__tests__/regex.chars.test.ts` | 11 | charReader |
 | `core/conditions/regex/__tests__/regex.parse.test.ts` | 32 | parseRegex |
-| `core/conditions/regex/__tests__/regex.steps.test.ts` | 4 | countSteps |
+| `core/conditions/regex/__tests__/regex.steps.test.ts` | 18 | countSteps |
 | `core/config/__tests__/config.test.ts` | 56 | createIam() |
 | `core/config/__tests__/declared-surface.test.ts` | 17 | createIam().validateRoles checks grants against the declared vocabulary |
 | `core/engine/__tests__/a-flush-across-builds.test.ts` | 3 | iamFlushSharedCaches |
@@ -177,7 +177,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/admin-write-cache-coherence.test.ts` | 7 | a long-lived engine after every admin write |
 | `core/engine/__tests__/admin.batch.test.ts` | 20 | IAdmin batch writes |
 | `core/engine/__tests__/broken-adapter-fail-closed.test.ts` | 30 | a broken store read |
-| `core/engine/__tests__/compile-failure-is-reported.test.ts` | 149 | a compile failure fails closed and is reported |
+| `core/engine/__tests__/compile-failure-is-reported.test.ts` | 152 | a compile failure fails closed and is reported |
 | `core/engine/__tests__/compiled.errors.test.ts` | 31 | compileTable throws IAM_POLICY_COMPILE_FAILED for a shape it cannot walk |
 | `core/engine/__tests__/condition-path-dead-on-arrival.test.ts` | 16 | a condition reading a path that can never resolve is reported |
 | `core/engine/__tests__/dead-rule-reports-do-not-suppress-each-other.test.ts` | 5 | a rule dead for two unrelated reasons at once reports both |
@@ -309,7 +309,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/rbac/__tests__/role-scope-not-text.test.ts` | 34 | a scope that is left out, null or text |
 | `core/resolve/__tests__/empty-scope-contract.test.ts` | 16 | matchesScope treats an empty scope as a value, not a wildcard |
 | `core/resolve/__tests__/resolve-attribute-value-contract.test.ts` | 19 | resolve() returns only values that conform to AttributeValue |
-| `core/resolve/__tests__/resolve-own-properties.test.ts` | 39 | resolve reads own properties only |
+| `core/resolve/__tests__/resolve-own-properties.test.ts` | 49 | resolve reads own properties only |
 | `core/resolve/__tests__/resolve.test.ts` | 43 | resolve() |
 | `core/schema/__tests__/policy.schema.test.ts` | 8 | POLICY_JSON_SCHEMA |
 | `core/schema/__tests__/schema-validator-agreement.test.ts` | 58 | the mini evaluator is able to fail |
@@ -338,7 +338,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/validate/__tests__/validate-unreachable-target.test.ts` | 18 | validatePolicy() - unreachable targets |
 | `core/validate/__tests__/validate-value-length.test.ts` | 8 | validatePolicy condition value length cap |
 | `core/validate/__tests__/validate.test.ts` | 91 | validateRoles() |
-| **Subtotal** | **5842** | |
+| **Subtotal** | **5936** | |
 
 ---
 
@@ -357,12 +357,12 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `dt/__tests__/json-trees.test.tsx` | 6 |  |
 | `dt/__tests__/list-panels.test.tsx` | 16 |  |
 | `dt/__tests__/metrics-panel.test.tsx` | 6 |  |
-| `dt/__tests__/panels-render.test.tsx` | 34 | every exported panel renders against a real engine |
+| `dt/__tests__/panels-render.test.tsx` | 36 | every exported panel renders against a real engine |
 | `dt/__tests__/shell.test.tsx` | 38 |  |
-| `dt/__tests__/subjects-panel.test.tsx` | 18 |  |
+| `dt/__tests__/subjects-panel.test.tsx` | 24 |  |
 | `dt/v2/__tests__/v2-contract.test.tsx` | 12 | v2 is a real, separate devtools built on duck-ui |
 | `dt/v2/__tests__/v2-render.test.tsx` | 66 | every v2 export renders against a real engine and real duck-ui |
-| **Subtotal** | **329** | |
+| **Subtotal** | **337** | |
 
 ---
 
@@ -404,20 +404,20 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 
 | File | Tests | Covers |
 |---|---|---|
-| `server/__tests__/adapter-failure-mode-parity.test.ts` | 39 | a throwing getUserId denies through the adapter, not the framework |
+| `server/__tests__/adapter-failure-mode-parity.test.ts` | 56 | a throwing getUserId denies through the adapter, not the framework |
 | `server/__tests__/admin-actor-parity.test.ts` | 36 | the actor an admin router authenticated |
 | `server/__tests__/admin-cross-adapter.test.ts` | 364 | a csrfCheck that is neither a function nor a boolean is refused at setup |
 | `server/__tests__/admin-request-validation-parity.test.ts` | 52 | the four admin routers refuse a write that a page on another site could send |
 | `server/__tests__/cross-adapter.test.ts` | 145 | the path-deriving integrations build the same tuple |
 | `server/__tests__/development-engine.test.ts` | 19 | the admin helpers with an engine in development mode |
 | `server/__tests__/e2e-http-servers.e2e.test.ts` | 173 | harness |
-| `server/__tests__/guard-resource-attributes.test.ts` | 17 | a guard and the row it has not loaded |
+| `server/__tests__/guard-resource-attributes.test.ts` | 45 | a guard and the row it has not loaded |
 | `server/__tests__/guard-resource-id.test.ts` | 34 | a guard and the instance it names |
 | `server/__tests__/guard-scope.test.ts` | 23 | a guard and the scope it runs under |
-| `server/__tests__/guard-wildcard-id.test.ts` | 153 | the Express guard reads the id a wildcard route matched |
+| `server/__tests__/guard-wildcard-id.test.ts` | 159 | the Express guard reads the id a wildcard route matched |
 | `server/__tests__/proceed-runs-outside-the-guard.test.ts` | 6 | an error from downstream is the framework’s, not the guard’s |
 | `server/__tests__/unknown-option-keys.test.ts` | 84 | every server integration refuses an option key it does not read |
-| `server/express/__tests__/express-path-bypass.test.ts` | 33 | iamAccessMiddleware refuses a path it cannot map, even for a wildcard admin |
+| `server/express/__tests__/express-path-bypass.test.ts` | 39 | iamAccessMiddleware refuses a path it cannot map, even for a wildcard admin |
 | `server/express/__tests__/express.test.ts` | 293 | iamAccessMiddleware (express) |
 | `server/generic/__tests__/admin-audit-target-id.test.ts` | 9 | admin audit targetId is read, not asserted |
 | `server/generic/__tests__/admin-authorize-actor-typing.test.ts` | 8 | an admin authorize may return the actor, in the type as well as at runtime |
@@ -430,15 +430,15 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `server/generic/__tests__/iam-read-json-body.test.ts` | 3 | iamReadJsonBody |
 | `server/generic/__tests__/method-action-and-path.test.ts` | 28 | iamActionForMethod |
 | `server/hono/__tests__/hono.test.ts` | 94 | iamAccessMiddleware (hono) |
-| `server/nest/__tests__/nest-authorize-meta-validation.test.ts` | 41 | a handler decorated with unreadable metadata is denied, not allowed |
+| `server/nest/__tests__/nest-authorize-meta-validation.test.ts` | 97 | a handler decorated with unreadable metadata is denied, not allowed |
 | `server/nest/__tests__/nest-guard-registration.test.ts` | 10 | the Nest guard body registered as it is still checks every route |
 | `server/nest/__tests__/nest-infer-resource-parity.test.ts` | 66 | no route template: agrees with iamDefaultResource |
-| `server/nest/__tests__/nest.test.ts` | 80 | @IamAuthorize decorator |
+| `server/nest/__tests__/nest.test.ts` | 85 | @IamAuthorize decorator |
 | `server/next/__tests__/next-middleware-encoded-path.test.ts` | 6 | next middleware: a path with encoding residue |
 | `server/next/__tests__/next-middleware-environment.test.ts` | 8 | createIamNextMiddleware environment |
-| `server/next/__tests__/next-middleware-rule-matching.test.ts` | 55 | next middleware: a string rule pattern matches as a prefix |
+| `server/next/__tests__/next-middleware-rule-matching.test.ts` | 63 | next middleware: a string rule pattern matches as a prefix |
 | `server/next/__tests__/next.test.ts` | 63 | withIamAccess |
-| **Subtotal** | **2276** | |
+| **Subtotal** | **2402** | |
 
 ---
 
@@ -452,13 +452,13 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `shared/__tests__/duplicate-json-key.test.ts` | 13 | iamDuplicateJsonKey |
 | `shared/__tests__/json-number-kept.test.ts` | 19 | iamKeepsJsonNumber and large whole numbers |
 | `shared/__tests__/keys-canonical-image.test.ts` | 17 | iamParsePermissionKey rejects anything outside the builder image |
-| `shared/__tests__/keys.test.ts` | 29 | iamBuildPermissionKey() |
+| `shared/__tests__/keys.test.ts` | 31 | iamBuildPermissionKey() |
 | `shared/__tests__/permission-map-scope-blindness.test.ts` | 7 | allowedActions and hasAnyOn ignore scope and record id; can() does not |
 | `shared/__tests__/pg-grant-key.test.ts` | 4 | iamAssertPgGrantKeyFits |
 | `shared/__tests__/row-copy-realm.test.ts` | 4 | row copies and errors of another realm |
 | `shared/__tests__/row-error-reporter.test.ts` | 7 | iamRowErrorReporter |
 | `shared/__tests__/shared-errors.test.ts` | 15 | iamAssertAssignableScope |
-| **Subtotal** | **207** | |
+| **Subtotal** | **209** | |
 
 ---
 
@@ -499,13 +499,13 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 |---|---|---|
 | Core / compiled engine | 13 | 286 |
 | Adapters | 61 | 3504 |
-| Clients | 12 | 172 |
-| Core | 209 | 5842 |
-| Devtools | 16 | 329 |
+| Clients | 12 | 186 |
+| Core | 209 | 5936 |
+| Devtools | 16 | 337 |
 | Invalidators | 15 | 191 |
 | Observability | 3 | 24 |
-| Server | 34 | 2276 |
-| Shared | 12 | 207 |
+| Server | 34 | 2402 |
+| Shared | 12 | 209 |
 | Package surface | 14 | 233 |
 | Other | 1 | 4 |
-| **Total** | **390** | **13068** |
+| **Total** | **390** | **13312** |
