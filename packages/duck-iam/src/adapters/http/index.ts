@@ -232,6 +232,87 @@ function discardResponse(res: Response): void {
     .catch(() => {})
 }
 
+/**
+ * `headers` as the adapter sends them: a plain object, of prototype `Object.prototype` or none, whose keys are all
+ * enumerable text, each value text of one line. Anything else throws `IAM_HTTP_OPTION_INVALID`, before a request.
+ * SECURITY: the adapter spread the headers into a plain object, which keeps own enumerable fields only, so a token in a
+ * `Headers` object, a `Map`, a class getter or an inherited field was never sent, and every check was denied with
+ * nothing pointing at the headers. And Node's fetch quotes a value it refuses, one with a line break inside it such as a
+ * wrapped base64 Basic credential, whole in its `TypeError`, which reached `onError` and `healthCheck().lastError`. The
+ * refusal here names the header, never its value.
+ * NOTE: space and line breaks at either end are taken off by fetch, so a token read from a file with its newline is
+ * sent as before.
+ */
+function sendableHeaders(headers: unknown): Record<string, string> {
+  if (!isPlainTextRecord(headers)) {
+    return throwIamError('IAM_HTTP_OPTION_INVALID', {
+      constraint: 'a plain object of header names to text',
+      field: 'headers',
+      got: describeHeaders(headers),
+    })
+  }
+  for (const name of Object.keys(headers)) {
+    const value: unknown = Reflect.get(headers, name)
+    if (typeof value !== 'string') {
+      throwIamError('IAM_HTTP_OPTION_INVALID', {
+        constraint: 'a plain object of header names to text',
+        field: 'headers',
+        got: `a ${typeof value} value`,
+      })
+    }
+    if (breaksInside(value)) {
+      throwIamError('IAM_HTTP_OPTION_INVALID', {
+        constraint: 'one line of text, with no CR, LF or NUL inside it',
+        field: `headers.${name}`,
+        got: 'a line break or NUL inside the value',
+      })
+    }
+  }
+  return headers as Record<string, string>
+}
+
+/** Whether `value` is an object of prototype `Object.prototype` or none whose own keys are all enumerable text. */
+function isPlainTextRecord(value: unknown): value is object {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const proto: unknown = Object.getPrototypeOf(value)
+  if (proto !== Object.prototype && proto !== null) return false
+  return Reflect.ownKeys(value).length === Object.keys(value).length
+}
+
+/** What a `headers` value that is no plain object is, as a refusal names it. Never the value itself. */
+function describeHeaders(value: unknown): string {
+  if (value === null) return 'null'
+  if (Array.isArray(value)) return 'an array'
+  if (typeof value !== 'object') return `a ${typeof value}`
+  if (typeof Headers === 'function' && value instanceof Headers) return 'a Headers object'
+  if (value instanceof Map) return 'a Map'
+  return 'an object that is not plain'
+}
+
+/** Whether `value` holds a CR, an LF or a NUL once the space and line breaks fetch takes off either end are gone. */
+function breaksInside(value: string): boolean {
+  let start = 0
+  let end = value.length
+  while (start < end && isHttpWhitespace(value.charCodeAt(start))) start++
+  while (end > start && isHttpWhitespace(value.charCodeAt(end - 1))) end--
+  for (let i = start; i < end; i++) {
+    const unit = value.charCodeAt(i)
+    if (unit === 0x0a || unit === 0x0d || unit === 0x00) return true
+  }
+  return false
+}
+
+/** Tab, LF, CR and space: what fetch takes off either end of a header value. */
+function isHttpWhitespace(unit: number): boolean {
+  return unit === 0x09 || unit === 0x0a || unit === 0x0d || unit === 0x20
+}
+
+/** Whether `headers` names a Content-Type, in any case. */
+function namesContentType(headers: Record<string, string>): boolean {
+  for (const name of Object.keys(headers)) if (name.toLowerCase() === 'content-type') return true
+  return false
+}
+
 /** Combines AbortSignals into one that aborts when any does (request timeout, engine timeout, caller signal). */
 function anySignal(signals: AbortSignal[]): AbortSignal | undefined {
   if (signals.length === 0) return undefined
@@ -261,7 +342,15 @@ export namespace IamHttp {
     onPolicyError?: IamAdapter.RowErrorHandler<'http'>
     /** Overrides the default `globalThis.fetch` implementation. */
     fetch?: typeof globalThis.fetch
-    /** Provides headers (e.g. auth tokens) merged into every request. */
+    /**
+     * Provides headers (e.g. auth tokens) merged into every request, over a `Content-Type: application/json` the
+     * adapter adds unless they name one: a plain object of header names to text, or a function answering one before
+     * each request.
+     * SECURITY: anything else, such as a `Headers` object, a `Map` or a class, is refused with `IAM_HTTP_OPTION_INVALID`
+     * (at construction, or before a request for what a function answers), as is a value with a CR, LF or NUL inside
+     * it. The refusal names the header, never its value. Space and line breaks at either end are taken off, as fetch
+     * does.
+     */
     headers?: Record<string, string> | (() => Record<string, string> | Promise<Record<string, string>>)
     /**
      * Per-request timeout in ms, the body included, layered with the engine's `adapterTimeoutMs` (first to fire wins).
@@ -610,7 +699,9 @@ export class IamHttpAdapter<
       )
     }
     this._fetch = config.fetch ?? globalThis.fetch.bind(globalThis)
-    this._headers = config.headers
+    const headers = config.headers
+    this._headers =
+      headers === undefined || headers === null || typeof headers === 'function' ? headers : sendableHeaders(headers)
     // SECURITY: past what `setTimeout` takes, the timer runs after 1 ms and every request times out at once.
     this._timeoutMs = IamHttpAdapter._number('timeoutMs', config.timeoutMs, 5_000, { max: 2_147_483_647, min: 0 })
     this._retries = IamHttpAdapter._number('retries', config.retries, 2, { integer: true, min: 0 })
@@ -891,13 +982,15 @@ export class IamHttpAdapter<
       try {
         if (signal?.aborted) throw signal.reason
         const given = typeof this._headers === 'function' ? this._headers() : (this._headers ?? {})
-        own = await untilAborted(Promise.resolve(given), signal)
+        own = sendableHeaders(await untilAborted(Promise.resolve(given), signal))
         if (signal?.aborted) throw signal.reason
       } catch (err) {
         // Nothing has gone out yet, so even a write may be tried again.
         throw notSent(err)
       }
-      const headers: Record<string, string> = { 'Content-Type': 'application/json', ...own }
+      const headers: Record<string, string> = namesContentType(own)
+        ? { ...own }
+        : { 'Content-Type': 'application/json', ...own }
       // SECURITY: `redirect: 'manual'`, and the redirect refused below, keep requests on the validated base URL (SSRF).
       // workerd refuses `redirect: 'error'`, so every request failed on Workers. `cache: 'no-store'` keeps a fetch
       // cache, such as Next's Data Cache under `fetchCache = 'default-cache'`, from keeping the store's answers, which

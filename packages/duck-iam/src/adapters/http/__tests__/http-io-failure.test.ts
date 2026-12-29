@@ -734,6 +734,76 @@ describe('IamHttpAdapter I/O failure handling', () => {
     })
   })
 
+  // SECURITY: Node's fetch refuses a header value with a line break inside it and quotes the value whole in its
+  // TypeError, which reached healthCheck().lastError and onError: a wrapped Basic credential on an open /healthz.
+  describe('a header value with a line break or NUL inside it', () => {
+    const SECRET = 'aWFtLXNlcnZpY2UtYWNjb3VudDpQdy05ZDJm'
+    const values: Array<[string, string]> = [
+      ['a wrapped base64 value', `Basic ${SECRET.slice(0, 20)}\n${SECRET.slice(20)}`],
+      ['two tokens on two lines', `Bearer ${SECRET}\nsvc_old_BBBB`],
+      ['a CR inside', `Bearer ${SECRET}\rXYZ`],
+      ['a NUL inside', `Bearer ${SECRET}\u0000`],
+    ]
+
+    it.each(values)('refuses %s, naming the header and not its value, before anything is sent', async (_l, value) => {
+      const fetch = vi.fn(async () => new Response('[]', { status: 200 }))
+      const adapter = new IamHttpAdapter<A, R, Ro, S>({
+        ...BASE,
+        fetch: fetch as unknown as typeof globalThis.fetch,
+        headers: () => ({ Authorization: value }),
+        retries: 0,
+      })
+      const err: unknown = await adapter.listRoles().then(
+        () => undefined,
+        (e: unknown) => e,
+      )
+      expect(hasIamErrorCode(err, 'IAM_HTTP_OPTION_INVALID')).toBe(true)
+      expect(err).toMatchObject({ meta: { field: 'headers.Authorization' } })
+      expect(JSON.stringify(err)).not.toContain(SECRET.slice(0, 12))
+      expect(String((err as Error).message)).not.toContain(SECRET.slice(0, 12))
+      expect(fetch).not.toHaveBeenCalled()
+    })
+
+    it.each(values)('keeps %s out of healthCheck().lastError', async (_l, value) => {
+      const adapter = new IamHttpAdapter<A, R, Ro, S>({
+        ...BASE,
+        // As Node's own fetch does: it builds a Headers, which refuses such a value and quotes it in the TypeError.
+        fetch: (async (_url: string, init: RequestInit) => {
+          new Headers(init.headers)
+          return new Response('[]', { status: 200 })
+        }) as unknown as typeof globalThis.fetch,
+        headers: async () => ({ Authorization: value }),
+        retries: 0,
+      })
+      const engine = new IamEngine({ adapter, mode: 'production' })
+      const health = await engine.healthCheck()
+      expect(health.ok).toBe(false)
+      expect(JSON.stringify(health)).not.toContain(SECRET.slice(0, 12))
+    })
+
+    it('refuses such a value in static headers at construction', () => {
+      expect(
+        () => new IamHttpAdapter<A, R, Ro, S>({ ...BASE, headers: { Authorization: `Bearer ${SECRET}\nnext` } }),
+      ).toThrow(expect.objectContaining({ code: 'IAM_HTTP_OPTION_INVALID' }))
+    })
+
+    // A token read from a file keeps its newline; fetch takes the space and line breaks at either end off.
+    it.each([
+      ['a trailing LF', `Bearer ${SECRET}\n`],
+      ['a trailing CRLF', `Bearer ${SECRET}\r\n`],
+      ['a leading space', ` Bearer ${SECRET}`],
+    ])('CONTROL: still sends a value with %s', async (_l, value) => {
+      const fetch = vi.fn(async () => new Response('[]', { status: 200 }))
+      const adapter = new IamHttpAdapter<A, R, Ro, S>({
+        ...BASE,
+        fetch: fetch as unknown as typeof globalThis.fetch,
+        headers: { Authorization: value },
+      })
+      await expect(adapter.listRoles()).resolves.toEqual([])
+      expect(fetch).toHaveBeenCalledTimes(1)
+    })
+  })
+
   describe('circuit breaker half-open', () => {
     it('rejects a concurrent caller while the half-open probe is in flight', async () => {
       let release: (() => void) | undefined
