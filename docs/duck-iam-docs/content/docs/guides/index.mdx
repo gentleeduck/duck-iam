@@ -361,7 +361,7 @@ export class PostsController {
 }
 ```
 
-`iamNestAccessGuard` returns a `canActivate` body that is a guard itself as well, so `@UseGuards` takes it with no cast; handlers with no `IamAuthorize` metadata pass through.
+`iamNestAccessGuard` returns a `canActivate` body that is a guard itself, and that Nest can construct into one, so `@UseGuards` takes it with no cast, and so does `{ provide: APP_GUARD, useClass: accessGuard }`. Handlers with no `IamAuthorize` metadata pass through.
 
 ### Next.js
 
