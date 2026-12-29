@@ -15,6 +15,9 @@ changed the check. `permissions()` handed the caller's environment and attribute
 not be loaded, read the clock and spread the environment once per check, and handed a `beforeEvaluate` wired during the
 batch the cached subject. Now `authorize()`, `can()`, `check()`, `explain()` and `permissions()` copy the request before
 their first await, each field read once and every own key kept, and every hook is handed that copy or one of its own.
-A batch reads one clock. A request whose environment or attributes are nested more than 1,024 levels deep, or hold a
-getter that throws, is now denied also when no hook is wired. An app that relied on a hook writing to its own request
+The copy keeps a field of a list other than its items, as `tags.owner`, and keeps a list of a class, as a subclass of
+`Array`, as it keeps any object of a class, so a deny that reads one applies. A list with holes is copied by the items
+it holds, where one of length `2 ** 32 - 1` cost seconds with a hook wired. A batch reads one clock. A request whose
+environment or attributes are nested more than 1,024 levels deep, or hold a getter that throws, is now denied also when
+no hook is wired. An app that relied on a hook writing to its own request
 objects must return the changed request from `beforeEvaluate` instead.

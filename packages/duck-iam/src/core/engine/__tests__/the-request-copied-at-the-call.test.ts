@@ -151,6 +151,58 @@ describe('development: a key that is not enumerable', () => {
   })
 })
 
+describe.each(MODES)('%s: a list that holds more than its items', (mode) => {
+  class Tags extends Array<string> {
+    get owner(): string {
+      return 'u2'
+    }
+  }
+  const lists: [what: string, make: (owner: string) => unknown][] = [
+    ['a field of its own', (owner) => Object.assign(['news'], { owner })],
+    ['a field of its own that is not enumerable', (owner) => hidden(['news'], 'owner', owner)],
+    ['a field of its own, and holes', (owner) => Object.assign([, , 'news'], { owner })],
+    ['a getter of its class', (owner) => (owner === 'u2' ? Tags.from(['news']) : Object.assign(['news'], { owner }))],
+  ]
+  const HOOKS: [what: string, hooks: IamEngineTypes.IHooks<string, string, string>][] = [
+    ['no hook', {}],
+    ['`beforeEvaluate`', { beforeEvaluate: identity }],
+    ['`afterEvaluate`', { afterEvaluate: () => undefined }],
+  ]
+
+  it.each(lists)('read by a deny, denies on every path: %s', async (_what, make) => {
+    for (const [what, hooks] of HOOKS) {
+      for (const [owner, allowed] of [
+        ['u2', false],
+        ['u3', true],
+      ] as const) {
+        const { engine, errors } = build(mode, 'resource.attributes.tags.owner', 'u2', hooks)
+        const resource = () => ({ attributes: { tags: make(owner) }, type: 'post' }) as IamRequest.IResource
+        const subject = { attributes: {}, id: 'u1', roles: ['viewer'] }
+        const answers = [
+          await engine.can('u1', 'read', resource()),
+          allowedOf(await engine.authorize({ action: 'read', resource: resource(), subject })),
+          Object.values(
+            await engine.permissions('u1', [{ action: 'read', attributes: resource().attributes, resource: 'post' }]),
+          )[0],
+        ]
+        expect([what, owner, answers]).toEqual([what, owner, [allowed, allowed, allowed]])
+        expect(errors).toEqual([])
+      }
+    }
+  })
+
+  it('with a length of 2 ** 32 - 1 and one item, is copied by the item', async () => {
+    const { engine, errors } = build(mode, 'resource.attributes.tags.owner', 'u2', { beforeEvaluate: identity })
+    const tags: unknown[] = []
+    tags[2 ** 32 - 2] = 'news'
+    const resource = { attributes: { tags: Object.assign(tags, { owner: 'u2' }) }, type: 'post' }
+    const started = Date.now()
+    expect(await engine.can('u1', 'read', resource)).toBe(false)
+    expect(Date.now() - started).toBeLessThan(1000)
+    expect(errors).toEqual([])
+  })
+})
+
 describe.each(MODES)('%s: a hook that writes to the request', (mode) => {
   const redact = (req: IamRequest.IAccessRequest) => {
     const subject = req.subject as { attributes: Record<string, unknown>; roles: string[] }

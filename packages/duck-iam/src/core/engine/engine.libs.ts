@@ -395,9 +395,10 @@ const MAX_COPY_DEPTH = 1024
 /**
  * {@link detachedSubject} of any value. `path` holds what is being copied, and `copies` its copies, so a cycle gets
  * the copy being made.
- * SECURITY: every own text key is copied, one that is not enumerable too, as a condition reads it. A deny on such a key
- * missed in the copy. The copy holds it as a plain, enumerable field, so a spread of the copy keeps it too. An object
- * without a prototype is copied too. Rows of `node:sqlite` have none, and so does anything made with
+ * SECURITY: every own text key is copied, one that is not enumerable too, as a condition reads it, also a field of a list
+ * other than its items. A deny on such a key missed in the copy. The copy holds it as a plain, enumerable field, so a
+ * spread of the copy keeps it too. An object of a class, a list of one too, is kept, as a condition reads its getters,
+ * which a copy lacks. An object without a prototype is copied too. Rows of `node:sqlite` have none, and so does anything made with
  * `Object.create(null)`. A value nested more than {@link MAX_COPY_DEPTH} levels deep is refused with
  * `IAM_VALIDATION_FAILED`, before the calls run out of stack, which threw a `RangeError` wherever it was caught.
  * PERF: a path rather than a map of everything copied, which made a copy take twice as long. A subject is shallow, and
@@ -413,16 +414,33 @@ function copyPlain(value: unknown, path: object[], copies: unknown[]): unknown {
       issues: [`a value the hooks are handed is nested more than ${MAX_COPY_DEPTH} levels deep`],
     })
   }
+  const proto = Object.getPrototypeOf(value)
   if (Array.isArray(value)) {
+    // SECURITY: a list of a class, as a subclass of `Array` makes, is kept, as any other object of a class is. A
+    // condition reads its getters too, as `tags.owner`, and a copy has none.
+    if (proto !== Array.prototype) return value
     const list: unknown[] = []
     path.push(value)
     copies.push(list)
-    for (let i = 0; i < value.length; i++) list.push(copyPlain(value[i], path, copies))
+    // SECURITY: every own field of the list, as a condition reads `tags.owner` on it too. The indices come first, in
+    // order, then `length`, then the other fields, so a list with no hole and no other field is copied item by item.
+    // PERF: one with holes is copied by the fields it holds, so a list of length 2 ** 32 - 1 with one item costs one.
+    const keys = Object.getOwnPropertyNames(value)
+    const length = value.length
+    if (keys.length === length + 1 && keys[length] === 'length') {
+      for (let i = 0; i < length; i++) list.push(copyPlain(value[i], path, copies))
+    } else {
+      for (let i = 0; i < keys.length; i++) {
+        const key = keys[i] as string
+        if (key !== 'length')
+          put(list as unknown as Record<string, unknown>, key, copyPlain(Reflect.get(value, key), path, copies))
+      }
+      list.length = length
+    }
     path.pop()
     copies.pop()
     return list
   }
-  const proto = Object.getPrototypeOf(value)
   if (proto !== Object.prototype && proto !== null) return value
   const copy: Record<string, unknown> = proto === null ? Object.create(null) : {}
   path.push(value)
