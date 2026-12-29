@@ -730,9 +730,10 @@ describe('Engine.authorize() - roles held through inherits', () => {
   )
 
   // `override` reads only the most specific level that holds a grant, and an inherited role is held at the scope it
-  // declares. There it displaces the role that confers it, and a deny that targets that role with it. Up to 6.0.0
-  // `authorize()` held no inherited role, so it still denied there. An allow that needs a role to be absent grants
-  // there too, as the level `override` drops takes the role with it. See "Override shadowing" in the scoped roles guide.
+  // declares. There it displaces the role that confers it, but a deny that targets that role still counts there, as one
+  // aimed at a role between a grant and a role that declares a scope does. An allow that needs a role to be absent
+  // grants there, as the level `override` drops takes the role with it. See "Override shadowing" in the scoped roles
+  // guide.
   it.each(['production', 'development'] as const)(
     'under override, a role inherited at a narrower scope displaces the one assigned there, as in can() (%s)',
     async (mode) => {
@@ -776,12 +777,12 @@ describe('Engine.authorize() - roles held through inherits', () => {
         'can@org-1': false,
         'can@org-1.team-a': false,
       })
-      // At org-1.team-a the subject holds `team-writer` alone, so the deny on `admin` does not apply.
+      // At org-1.team-a the subject holds `team-writer` alone, and the deny on `admin`, which grants it, counts there.
       expect(await verdicts('override')).toEqual({
         'authorize@org-1': false,
-        'authorize@org-1.team-a': true,
+        'authorize@org-1.team-a': false,
         'can@org-1': false,
-        'can@org-1.team-a': true,
+        'can@org-1.team-a': false,
       })
 
       // Members read, unless they are suspended. `suspended` is held at org-a and `member` at org-a.team-1.
@@ -833,6 +834,46 @@ describe('Engine.authorize() - roles held through inherits', () => {
 // SECURITY: a role held through `inherits` is held at its own declared scope, else at the grant's. Its permissions also
 // reach the scope of every role above it, through that role's rules, and there a deny on it missed: every path agreed
 // on the allow. Each shape below grants the permission at that scope, and the deny must hold there too.
+// `top` inherits `mid`, which inherits `dir`, and only `dir` declares a scope. `peer` inherits `dir` too, and nobody holds
+// it. A grant of `top` holds `dir` at org-a, where `top` and `mid` are not held.
+const BETWEEN: AccessControl.IRole[] = [
+  { id: 'dir', name: 'Dir', permissions: [{ action: 'read', resource: 'user' }], scope: 'org-a' },
+  { id: 'mid', inherits: ['dir'], name: 'Mid', permissions: [{ action: 'read', resource: 'doc' }] },
+  { id: 'top', inherits: ['mid'], name: 'Top', permissions: [{ action: 'update', resource: 'doc' }] },
+  { id: 'peer', inherits: ['dir'], name: 'Peer', permissions: [] },
+]
+type BetweenConfig = { scopeMode?: 'flat' | 'hierarchical'; scopeCombine?: 'union' | 'override' }
+const BETWEEN_CONFIGS: readonly [name: string, config: BetweenConfig][] = [
+  ['flat', {}],
+  ['union', { scopeCombine: 'union', scopeMode: 'hierarchical' }],
+  ['override', { scopeCombine: 'override', scopeMode: 'hierarchical' }],
+]
+const HIERARCHICAL_CONFIGS = BETWEEN_CONFIGS.slice(1)
+// A deny aimed at a role between the assigned role and a role that declares its own scope counts at that scope, and so
+// does one aimed at the assigned role. A grant from another tenant, and in hierarchical mode one below the scope, at it
+// and at a scope beside the grant's.
+const BETWEEN_SHAPES = (['mid', 'top'] as const).flatMap((denied) => [
+  ...BETWEEN_CONFIGS.map(([name, config]) => ({
+    checks: [['read', 'user', 'org-a']] as [string, string, string][],
+    config,
+    denied,
+    grant: ['top', 'org-b'] as [string, string],
+    name: `a deny on ${denied}, between the grant and a role that declares a scope, from another tenant, ${name}`,
+    roles: BETWEEN,
+  })),
+  ...HIERARCHICAL_CONFIGS.map(([name, config]) => ({
+    checks: [
+      ['read', 'user', 'org-a'],
+      ['read', 'user', 'org-a.team-2'],
+    ] as [string, string, string][],
+    config,
+    denied,
+    grant: ['top', 'org-a.team-1'] as [string, string],
+    name: `a deny on ${denied}, between the grant and a role that declares a scope above it, ${name}`,
+    roles: BETWEEN,
+  })),
+])
+
 describe('a deny on an inherited role holds wherever its permissions reach', () => {
   // `contractor` and `vendor-ops` inherit each other, and only `vendor-ops` declares a scope.
   const CONTRACTOR: AccessControl.IRole[] = [
@@ -1026,6 +1067,7 @@ describe('a deny on an inherited role holds wherever its permissions reach', () 
         ],
       }),
     ),
+    ...BETWEEN_SHAPES,
     {
       // The diamond scoped.mdx shows: an unscoped inner role reached through an org-a parent and an org-b parent.
       checks: [
@@ -1059,6 +1101,14 @@ describe('a deny on an inherited role holds wherever its permissions reach', () 
     await adapter.assignRole('alice', role, scope)
     const prod = new IamEngine({ adapter, ...shape.config })
     const dev = new IamEngine({ adapter, mode: 'development', ...shape.config })
+    const uncached = new IamEngine({ adapter, cacheTTL: 0, ...shape.config })
+    const firstApplicable = new IamEngine({
+      adapter,
+      mode: 'development',
+      policyCombine: 'first-applicable',
+      ...shape.config,
+    })
+    const hooked = new IamEngine({ adapter, hooks: { beforeEvaluate: (req) => req }, ...shape.config })
     const subject = { attributes: {}, id: 'alice', roles: [], scopedRoles: [{ role, scope }] }
     const out: [string, string, boolean][] = []
     for (const [action, type, at] of shape.checks) {
@@ -1067,6 +1117,14 @@ describe('a deny on an inherited role holds wherever its permissions reach', () 
       const permissions = await prod.permissions('alice', [{ action, resource: type, resourceId: 'x1', scope: at }])
       out.push(
         ['can', check, await prod.can('alice', action, resource, undefined, at)],
+        ['can, cacheTTL 0', check, await uncached.can('alice', action, resource, undefined, at)],
+        [
+          'check, first-applicable',
+          check,
+          (await firstApplicable.check('alice', action, resource, undefined, at)).allowed,
+        ],
+        ['can, beforeEvaluate', check, await hooked.can('alice', action, resource, undefined, at)],
+        ['authorize, beforeEvaluate', check, await hooked.authorize({ action, resource, scope: at, subject })],
         ['check', check, (await dev.check('alice', action, resource, undefined, at)).allowed],
         ['permissions', check, Object.values(permissions)[0] === true],
         ['explain', check, (await dev.explain('alice', action, resource, undefined, at)).decision.allowed],
@@ -1084,6 +1142,108 @@ describe('a deny on an inherited role holds wherever its permissions reach', () 
     const allowed = await answers(shape, [])
     expect(allowed.filter(([, , yes]) => !yes)).toEqual([])
   })
+
+  // The roles between count at the declared scope for a deny alone. Neither their own permissions nor a policy aimed at
+  // them grant there.
+  it.each(BETWEEN_CONFIGS)(
+    'the roles between grant nothing at the scope a role below declares, %s',
+    async (_n, config) => {
+      const exportFor = (role: string): AccessControl.IPolicy => ({
+        algorithm: 'allow-overrides',
+        id: `export-${role}`,
+        name: `Export for ${role}`,
+        rules: [
+          {
+            actions: ['export'],
+            conditions: { all: [] },
+            effect: 'allow',
+            id: 'a',
+            priority: 0,
+            resources: ['report'],
+          },
+        ],
+        targets: { roles: [role] },
+      })
+      const viaCondition: AccessControl.IPolicy = {
+        algorithm: 'allow-overrides',
+        id: 'export-when-mid',
+        name: 'Export when mid',
+        rules: [
+          {
+            actions: ['export'],
+            conditions: { all: [{ field: 'subject.roles', operator: 'contains', value: 'mid' }] },
+            effect: 'allow',
+            id: 'a',
+            priority: 0,
+            resources: ['invoice'],
+          },
+        ],
+      }
+      const shape: IShape = {
+        checks: [
+          ['read', 'doc', 'org-a'],
+          ['update', 'doc', 'org-a'],
+          ['export', 'report', 'org-a'],
+          ['export', 'invoice', 'org-a'],
+        ],
+        config,
+        denied: 'mid',
+        grant: ['top', 'org-b'],
+        name: 'grants',
+        roles: BETWEEN,
+      }
+      const policies = [exportFor('mid'), exportFor('top'), viaCondition]
+      expect((await answers(shape, policies)).filter(([, , allowed]) => allowed)).toEqual([])
+      // Control: each is granted at the grant's scope.
+      const atGrant = await answers({ ...shape, checks: shape.checks.map(([a, r]) => [a, r, 'org-b']) }, policies)
+      expect(atGrant.filter(([, , allowed]) => !allowed)).toEqual([])
+    },
+  )
+
+  it.each(BETWEEN_CONFIGS)('a deny on a role the subject does not hold leaves the answer, %s', async (_n, config) => {
+    const shape: IShape = {
+      checks: [['read', 'user', 'org-a']],
+      config,
+      denied: 'peer',
+      grant: ['top', 'org-b'],
+      name: 'peer',
+      roles: BETWEEN,
+    }
+    expect((await answers(shape, [deny('peer')])).filter(([, , allowed]) => !allowed)).toEqual([])
+  })
+
+  it.each(BETWEEN_CONFIGS)(
+    'a deny on a condition that names a role between holds there too, %s',
+    async (_n, config) => {
+      const freezeWhen = (role: string): AccessControl.IPolicy => ({
+        algorithm: 'deny-overrides',
+        id: `freeze-${role}-when`,
+        name: `Freeze ${role} (when)`,
+        rules: [
+          {
+            actions: ['*'],
+            conditions: { all: [{ field: 'subject.roles', operator: 'contains', value: role }] },
+            effect: 'deny',
+            id: 'd',
+            priority: 0,
+            resources: ['*'],
+          },
+          { actions: ['*'], conditions: { all: [] }, effect: 'allow', id: 'rest', priority: 0, resources: ['*'] },
+        ],
+      })
+      const shape: IShape = {
+        checks: [['read', 'user', 'org-a']],
+        config,
+        denied: 'mid',
+        grant: ['top', 'org-b'],
+        name: 'when',
+        roles: BETWEEN,
+      }
+      expect((await answers(shape, [freezeWhen('mid')])).filter(([, , allowed]) => allowed)).toEqual([])
+      // Control: one that names a role the subject does not hold leaves the answer.
+      expect((await answers(shape, [freezeWhen('peer')])).filter(([, , allowed]) => !allowed)).toEqual([])
+    },
+  )
 
   it('holds the inherited role nowhere its permissions do not reach', async () => {
     const [shape] = SHAPES

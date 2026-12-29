@@ -204,10 +204,10 @@ at `''` nowhere, so an app's own reach check for a grant should not use it.
 6.0.0 has. A check joined a subject load already in flight, and took its answer even when it came in after the moment
 the store said a grant changes, so a grant that had ended kept granting, and a ban that had started stayed off, for as
 long as the load took: up to twice `adapterTimeoutMs`, or without end at `0`. Such a check now loads the subject again
-when the load it joined began before a change the store named, at or before the check came in, or when the store
-could not name one. It takes that answer when its load began after the check came in, or read nothing older, and is
-denied otherwise. A load is also joined only while both the steady clock and the wall clock say
-it is on time, so one begun before the host slept is not joined after it.
+when the load it joined began before a change the store named, at or before the check came in, or when the store could
+not name one. It takes that answer when its load began after the check came in, or read nothing older, and is denied
+otherwise. A load is also joined only while both the steady clock and the wall clock say it is on time, so one begun
+before the host slept is not joined after it.
 
 **`can()` lays out a subject's roles as `authorize()` does when one role held is also inherited.** A subject granted
 `member`, `suspended` and `viewer`, with `member` inheriting `viewer`, was evaluated by `can()` as `member`, `viewer`,
@@ -218,3 +218,12 @@ Both now keep each role granted in its place.
 milliseconds it reads as 1970, so a deny on a date before the clock never fired and an expired share link still
 opened. The engine now warns once when a `now` it is given is below `1e11`, which no clock in milliseconds reads. The
 check still runs with the clock as given.
+
+**A deny aimed at a role between a grant and a role that declares its own scope holds at that scope.** This is a
+weakness that 6.0.0 has. A role held through `inherits` that declares a scope is held there, and the roles above it,
+the one granted among them, are not. So a freeze aimed at the granted role, or at a role between, missed at that
+scope, and the permission of the role below was granted, on every path. A check that allows is now evaluated again with
+those roles held there too, and a deny it then answers stands, also for a condition that names one of them. They grant
+nothing there: their own permissions, and a policy aimed at them, still answer only where they are held. Under
+`scopeCombine: 'override'` a deny aimed at the granted role now also holds at the narrower scope a role it inherits
+declares, where that role displaces it.

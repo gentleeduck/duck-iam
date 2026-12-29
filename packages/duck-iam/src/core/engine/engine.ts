@@ -82,6 +82,7 @@ import {
   cachedRoles,
   closedSubject,
   closureInputsOf,
+  deniedAlong,
   expiryOf,
   type IAdapterReads,
   type IHandedRoles,
@@ -1303,10 +1304,45 @@ export class IamEngine<
   }
 
   /**
+   * The verdict of `built` for `req`, as {@link _tableVerdictOf} answers it, and when that allows, for `req` with the
+   * roles a deny aimed at counts against; see {@link _deniedAlong}.
+   */
+  private _tableVerdict(
+    built: IBuiltTable,
+    req: IamRequest.IAccessRequest<TAction, TResource, TScope>,
+    onPolicyError: ((err: Error, policy: AccessControl.IPolicy) => void) | undefined,
+    signals: ICheckSignals<TAction, TResource, TScope>,
+  ): IVerdict {
+    const verdict = this._tableVerdictOf(built, req, onPolicyError, signals)
+    const along = verdict.allowed ? this._deniedAlong(req, built.roles) : undefined
+    if (along === undefined) return verdict
+    const failOpen = signals.failOpen
+    signals.failOpen = undefined
+    const denied = this._tableVerdictOf(built, along, onPolicyError, signals)
+    if (!denied.allowed) return denied
+    signals.evaluated = req
+    signals.failOpen = failOpen
+    return verdict
+  }
+
+  /**
+   * `req` with the roles a deny aimed at counts against at its scope added to its subject's, or `undefined` for none.
+   * SECURITY: see deniedAlong. Evaluated after an allow, and a deny it answers stands. An allow it answers is not taken,
+   * so these roles grant nothing.
+   */
+  private _deniedAlong(
+    req: IamRequest.IAccessRequest<TAction, TResource, TScope>,
+    allRoles: readonly AccessControl.IRole[],
+  ): IamRequest.IAccessRequest<TAction, TResource, TScope> | undefined {
+    const along = deniedAlong(this._loaderDeps(), allRoles, req.subject, req.scope)
+    return along === undefined ? undefined : withSubject(req, withRoles(req.subject, [...req.subject.roles, ...along]))
+  }
+
+  /**
    * The verdict of `built` for `req`, as the check evaluates it: the table's, and in development the interpreter's too,
    * which must agree. Sets `signals.evaluated`.
    */
-  private _tableVerdict(
+  private _tableVerdictOf(
     built: IBuiltTable,
     req: IamRequest.IAccessRequest<TAction, TResource, TScope>,
     onPolicyError: ((err: Error, policy: AccessControl.IPolicy) => void) | undefined,
@@ -1363,13 +1399,26 @@ export class IamEngine<
   ): Promise<IVerdict> {
     const drops = this._tableDrops
     let policies = await this._loadAllPolicies()
-    let evaluated = this._evaluated(req, rolesMergedInto(policies) ?? (await this._loadRoles()), signals)
+    let allRoles = rolesMergedInto(policies) ?? (await this._loadRoles())
+    let evaluated = this._evaluated(req, allRoles, signals)
     if (drops !== this._tableDrops) {
       policies = await this._loadAllPolicies()
-      evaluated = this._evaluated(req, rolesMergedInto(policies) ?? (await this._loadRoles()), signals)
+      allRoles = rolesMergedInto(policies) ?? (await this._loadRoles())
+      evaluated = this._evaluated(req, allRoles, signals)
     }
     signals.evaluated = evaluated
     const decision = this._interpret(policies, evaluated, onPolicyError, signals)
+    // See _tableVerdict.
+    const along = decision.allowed ? this._deniedAlong(evaluated, allRoles) : undefined
+    if (along !== undefined) {
+      const alongSignals: { failOpen?: boolean } = {}
+      const denied = this._interpret(policies, along, onPolicyError, alongSignals)
+      if (!denied.allowed) {
+        signals.evaluated = along
+        signals.failOpen = alongSignals.failOpen
+        return { allowed: false, decision: denied }
+      }
+    }
     return { allowed: decision.allowed, decision }
   }
 
@@ -2111,19 +2160,30 @@ export class IamEngine<
     // PERF: imported lazily so production bundles can split the explain chunk out.
     const { explainEvaluation } = await import('../explain')
 
-    // SECURITY: see detachedTrace.
-    return detachedTrace(
+    const traced = (request: typeof evaluated, applied: string[]): Explain.IResult =>
       explainEvaluation(
         allPolicies,
-        evaluated,
+        request,
         this._defaultEffect,
-        { subjectId, originalRoles, scopedRolesApplied },
+        { subjectId, originalRoles, scopedRolesApplied: applied },
         this._policyCombine,
         this._config.allowFailOpen === true,
         // PERF: the checks' own caches, so neither compiles a pattern the other kept.
         this._caches,
-      ),
-    )
+      )
+    let trace = traced(evaluated, scopedRolesApplied)
+    // SECURITY: as a check answers; see _tableVerdict. A deny the roles a deny aimed at count against answer is traced
+    // with them.
+    const along = trace.decision.allowed ? this._deniedAlong(evaluated, allRoles) : undefined
+    if (along !== undefined) {
+      const denied = traced(
+        along,
+        along.subject.roles.filter((r) => !originalRoles.includes(r)),
+      )
+      if (!denied.decision.allowed) trace = denied
+    }
+    // SECURITY: see detachedTrace.
+    return detachedTrace(trace)
   }
 
   /**

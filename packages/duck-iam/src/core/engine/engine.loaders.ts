@@ -487,8 +487,9 @@ function inheritedPlaces(
  * Holding a role there grants nothing more: every role a role above reaches is within {@link MAX_INHERITANCE_DEPTH} of
  * it, see {@link belowsOf}, so each permission of the role below is one of the role above already, gated alike.
  * NOTE: the assigned role keeps the scope it was assigned at, as in 6.0.0, and is held elsewhere only where its own
- * permissions come back to it. A role that declares its own scope is held there, but the roles above it, the assigned
- * one among them, are not, so a deny that should hold there must target that role.
+ * permissions come back to it. A role that declares its own scope is held there, and the roles above it, the assigned
+ * one among them, are not, as holding one there would fire its own permissions. A deny aimed at one of them still
+ * counts there: see {@link deniedAlong}.
  */
 function placesOf(
   deps: IClosingDeps,
@@ -545,6 +546,107 @@ function placesOf(
     }
   }
   return places
+}
+
+/** A role, a role below it that declares a scope, and that scope; see {@link aboveDeclared}. */
+type IAbove = readonly [above: string, below: string, declared: string]
+
+/** {@link aboveDeclared}, per role list and role. */
+const aboves = new WeakMap<readonly AccessControl.IRole[], Map<string, readonly IAbove[]>>()
+
+/** Whether a role of each role list inherits one that declares a scope; see {@link deniedAlong}. */
+const declaredBelow = new WeakMap<readonly AccessControl.IRole[], boolean>()
+
+/** Whether a role of `allRoles` lists one that declares a scope among those it inherits. Kept in {@link declaredBelow}. */
+function inheritsADeclared(
+  allRoles: readonly AccessControl.IRole[],
+  byId: ReadonlyMap<string, AccessControl.IRole>,
+): boolean {
+  let known = declaredBelow.get(allRoles)
+  if (known !== undefined) return known
+  known = false
+  for (let i = 0; i < allRoles.length && !known; i++) {
+    const inherits: unknown = allRoles[i]?.inherits
+    if (!Array.isArray(inherits)) continue
+    for (const id of inherits as unknown[]) {
+      if (typeof id === 'string' && namedScope(byId.get(id)?.scope) !== undefined) known = true
+    }
+  }
+  declaredBelow.set(allRoles, known)
+  return known
+}
+
+/**
+ * For a grant of `assigned`: each role from `assigned` down that inherits a role declaring its own scope, with that role
+ * and its scope. `assigned` and the roles between it and the one that declares are all listed. Kept in {@link aboves}.
+ * PERF: walks what {@link placesOf} walks for the grant, so it throws nothing the grant's closing did not.
+ */
+function aboveDeclared(
+  deps: IClosingDeps,
+  allRoles: readonly AccessControl.IRole[],
+  byId: ReadonlyMap<string, AccessControl.IRole>,
+  assigned: string,
+): readonly IAbove[] {
+  let byRole = aboves.get(allRoles)
+  if (byRole === undefined) {
+    byRole = new Map()
+    aboves.set(allRoles, byRole)
+  }
+  const known = byRole.get(assigned)
+  if (known !== undefined) return known
+  const found: IAbove[] = []
+  for (const above of closureOfOne(deps, allRoles, byId, assigned)) {
+    const belows = belowsOf(allRoles, byId, above)
+    for (let i = 0; i < belows.length; i++) {
+      const below = (belows[i] as IReached)[0]
+      const declared = namedScope(byId.get(below)?.scope)
+      if (declared !== undefined) found.push([above, below, declared])
+    }
+  }
+  const frozen = Object.freeze(found)
+  // Checked here, as for closureOfOne, so no id a caller makes up gets an entry.
+  if (byId.has(assigned)) byRole.set(assigned, frozen)
+  return frozen
+}
+
+/**
+ * The roles a deny aimed at counts against at `scope`, beyond `subject.roles`, those it holds there; `undefined` for
+ * none. For each of its scoped grants: the role granted and each role between it and a role below that declares its
+ * own scope, where that role is held, at `scope`, through a scope it declares that reaches `scope`.
+ * SECURITY: such a role is held at the scope it declares, and the roles above it are not, as holding one there would
+ * fire its own permissions. So a deny aimed at the assigned role, or at one between, missed there, and the permission
+ * of the role below was granted. The check is evaluated again with these roles too, and a deny it then answers stands;
+ * an allow it answers grants nothing.
+ * PERF: run on an allow alone, after a lookup that a role list with no such role answers.
+ */
+export function deniedAlong(
+  deps: IClosingDeps,
+  allRoles: readonly AccessControl.IRole[],
+  subject: IamRequest.ISubject,
+  scope: string | undefined,
+): string[] | undefined {
+  if (typeof scope !== 'string' || scope === '') return undefined
+  const rows: unknown = subject.scopedRoles
+  const held: unknown = subject.roles
+  if (!Array.isArray(rows) || rows.length === 0 || !Array.isArray(held)) return undefined
+  const byId = rolesById(allRoles)
+  if (!inheritsADeclared(allRoles, byId)) return undefined
+  let along: string[] | undefined
+  for (let i = 0; i < rows.length; i++) {
+    const row: unknown = rows[i]
+    if (typeof row !== 'object' || row === null) continue
+    // As closedScopedRows reads it: a row at `''` or at no scope is held nowhere, so it holds nothing it inherits.
+    const { role, scope: at } = row as IamRequest.IScopedRole
+    if (typeof role !== 'string' || typeof at !== 'string' || at === '' || !inheritsAny(byId, role)) continue
+    const found = aboveDeclared(deps, allRoles, byId, role)
+    for (let j = 0; j < found.length; j++) {
+      const [above, below, declared] = found[j] as IAbove
+      if (!grantReaches(declared, scope, deps.scopeMode) || !held.includes(below) || held.includes(above)) continue
+      if (along === undefined) along = [above]
+      else if (!along.includes(above)) along.push(above)
+    }
+  }
+  return along
 }
 
 /** A role below another, and the scopes the permissions it passes on are gated at; see {@link belowsOf}. */
