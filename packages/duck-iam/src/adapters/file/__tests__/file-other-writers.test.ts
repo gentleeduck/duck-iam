@@ -491,3 +491,112 @@ describe('one file store spelled two ways in one process', () => {
     expect(await linked.getSubjectRoles('alice')).toEqual([])
   })
 })
+
+describe('one file store spelled two ways, before and after the file is there', () => {
+  /**
+   * A disk with stamps where `/link` is a link to the folder `/data`, and, with `foldCase`, names differ in case only
+   * as on a case-insensitive volume. `realpath` answers the name as the file has it.
+   */
+  const disk = (opts: { foldCase?: boolean; stamps?: boolean } = {}) => {
+    const files = new Map<string, { data: string; ino: number; mtimeMs: number }>()
+    let ino = 1
+    let clock = 1
+    const key = (path: string) => {
+      const real = path === '/link' ? '/data' : path.replace(/^\/link\//, '/data/')
+      return opts.foldCase ? real.toLowerCase() : real
+    }
+    const missing = (): never => {
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+    }
+    const fs: IamFile.IFS = {
+      async mkdir() {
+        throw Object.assign(new Error('EEXIST'), { code: 'EEXIST' })
+      },
+      async readFile(path: string) {
+        return (files.get(key(path)) ?? missing()).data
+      },
+      async realpath(path: string) {
+        const at = key(path)
+        if (at === '/data' || files.has(at)) return at
+        return missing()
+      },
+      async rename(from: string, to: string) {
+        const file = files.get(key(from)) ?? missing()
+        files.delete(key(from))
+        files.set(key(to), file)
+      },
+      ...(opts.stamps !== false && {
+        async stat(path: string) {
+          const file = files.get(key(path)) ?? missing()
+          return { ino: file.ino, mode: 0o600, mtimeMs: file.mtimeMs, size: file.data.length }
+        },
+      }),
+      async unlink(path: string) {
+        files.delete(key(path))
+      },
+      async writeFile(path: string, data: string) {
+        files.set(key(path), { data, ino: ino++, mtimeMs: clock++ })
+      },
+    }
+    return { files, fs }
+  }
+  const role = { id: 'viewer', name: 'Viewer', permissions: [] }
+
+  it('two adapters made before the file is there, one through a linked folder, see each other', async () => {
+    const { fs } = disk()
+    const direct = new IamFileAdapter({ fs, path: PATH })
+    const linked = new IamFileAdapter({ fs, path: '/link/iam.json' })
+    expect(await linked.getSubjectRoles('alice')).toEqual([])
+    await direct.saveRole(role)
+    await direct.assignRole('alice', 'viewer')
+    expect(await linked.getSubjectRoles('alice')).toEqual(['viewer'])
+    await linked.revokeRole('alice', 'viewer')
+    expect(await direct.getSubjectRoles('alice')).toEqual([])
+  })
+
+  // With no stamps each adapter trusts the state it shares, so two stores for one file never saw each other's writes.
+  it('two adapters made before the file is there, in two cases, see each other once it is', async () => {
+    const { fs } = disk({ foldCase: true, stamps: false })
+    const lower = new IamFileAdapter({ fs, path: PATH })
+    const upper = new IamFileAdapter({ fs, path: '/data/IAM.json' })
+    expect(await upper.getSubjectRoles('alice')).toEqual([])
+    await lower.saveRole(role)
+    await lower.assignRole('alice', 'viewer')
+    expect(await upper.getSubjectRoles('alice')).toEqual(['viewer'])
+    await upper.revokeRole('alice', 'viewer')
+    expect(await lower.getSubjectRoles('alice')).toEqual([])
+  })
+
+  it('an adapter that moves to the store of the file once it is there refuses it gone', async () => {
+    const { files, fs } = disk({ foldCase: true })
+    const lower = new IamFileAdapter({ fs, path: PATH })
+    const upper = new IamFileAdapter({ fs, path: '/data/IAM.json' })
+    expect(await upper.listRoles()).toEqual([])
+    await lower.saveRole(role)
+    expect((await upper.listRoles()).map((r) => r.id)).toEqual(['viewer'])
+    files.delete('/data/iam.json')
+    expect(hasIamErrorCode(await upper.listRoles().catch((e: unknown) => e), 'IAM_FILE_READ_FAILED')).toBe(true)
+    expect(hasIamErrorCode(await lower.listRoles().catch((e: unknown) => e), 'IAM_FILE_READ_FAILED')).toBe(true)
+  })
+
+  // The store that knew the file was there was the one for the path as written; after the move to the file's own
+  // path, a file gone read as one that never was, so as an empty store with no denies.
+  it('refuses a file gone after a write, through either spelling', async () => {
+    const { files, fs } = disk()
+    const direct = new IamFileAdapter({ fs, path: PATH })
+    const linked = new IamFileAdapter({ fs, path: '/link/iam.json' })
+    await direct.saveRole(role)
+    expect(await linked.getRole('viewer')).not.toBeNull()
+    files.delete('/data/iam.json')
+    for (const adapter of [direct, linked]) {
+      const err = await adapter.listRoles().then(
+        () => undefined,
+        (e: unknown) => e,
+      )
+      expect(hasIamErrorCode(err, 'IAM_FILE_READ_FAILED') && err.meta.code).toBe('ENOENT')
+    }
+    // A new adapter with the first spelling shares the store that saw the file.
+    const later = new IamFileAdapter({ fs, path: PATH })
+    expect(hasIamErrorCode(await later.listRoles().catch((e: unknown) => e), 'IAM_FILE_READ_FAILED')).toBe(true)
+  })
+})

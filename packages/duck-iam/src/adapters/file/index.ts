@@ -328,6 +328,23 @@ function sharedStoreFor(fs: object, path: string): ISharedStore {
   return store
 }
 
+/**
+ * Makes `store` the one the registry gives for `path` read through `fs`, so every adapter made after with that path
+ * shares it.
+ */
+function aliasStore(fs: object, path: string, store: ISharedStore): void {
+  const registry = sharedStores()
+  const driver = driverIdentity(fs)
+  let byPath = registry.get(driver)
+  if (byPath === undefined) {
+    byPath = new Map()
+    registry.set(driver, byPath)
+  }
+  if (byPath.get(path)?.deref() === store) return
+  byPath.set(path, refTo(store))
+  _forgetStore?.register(store, { byPath, path })
+}
+
 /** The stamp of a store file that is not there. */
 const ABSENT = 'absent'
 
@@ -434,12 +451,14 @@ export class IamFileAdapter<
   private readonly _fs: TFS
   private readonly _reportPolicyError: (err: Error, rowId: string) => void
   /**
-   * What this adapter shares with every other over the same file in this realm: the one for the path as written until
-   * {@link IamFileAdapter._sharedByIdentity} has found the file's own path, before the adapter's first read or write.
+   * What this adapter shares with every other over the same file in this realm: the one for the file's own path once
+   * {@link IamFileAdapter._resolveShared} has found it, and the one for the path as written before.
    */
   private _shared: ISharedStore
-  /** {@link IamFileAdapter._sharedByIdentity} while it runs; `null` once the shared store is the file's own. */
-  private _identity: Promise<void> | null | undefined
+  /** The store for the path as written, made at construction; see {@link IamFileAdapter._wasSeen}. */
+  private readonly _asWritten: ISharedStore
+  /** Whether the file itself has resolved: until it has, each call looks for its own path again. */
+  private _ownFound = false
   /** The {@link ISharedStore.gen} whose state this adapter checked `rootDir` for; another adapter may have read it. */
   private _rootCheckedGen = -1
   /** Whether this adapter has read the file, or used what another read; without a stamp, its first call reads it. */
@@ -494,44 +513,68 @@ export class IamFileAdapter<
     }
     this._fs = init.fs
     this._reportPolicyError = iamRowErrorReporter('file', init.onPolicyError)
-    this._shared = sharedStoreFor(init.fs, resolved)
+    this._asWritten = sharedStoreFor(init.fs, resolved)
+    this._shared = this._asWritten
   }
 
   /**
-   * Makes {@link IamFileAdapter._shared} the store for the file's own path: the store with every link resolved, or,
-   * when it is not there yet, its folder's with the name joined on. Runs once, before the adapter's first read or
-   * write; a driver without `realpath`, or a path that does not resolve, keeps the path as written.
+   * Makes {@link IamFileAdapter._shared} the store for the file's own path, with every link resolved, and answers it.
+   * Before the file is there, the store is its folder's own path with the name joined on, and each call looks again;
+   * once the file resolves, the path as written leads to its store for every adapter made after. Every write looks
+   * again too, so a link pointed elsewhere moves the adapter at its next write. A driver without `realpath` keeps the
+   * path as written. Any failure but ENOENT propagates.
    * SECURITY: up to 6.0.1 the registry was keyed by the path as written, so two adapters in one process on one file
    * spelled two ways, through a link or in another case on a case-insensitive volume, kept two states and two queues,
    * and one's write could put back a grant the other revoked.
-   * NOTE: a store not there yet, spelled in two cases, is two stores until a new adapter finds the file.
    */
-  private _sharedByIdentity(): Promise<void> {
-    this._identity ??= (async () => {
-      const realpath = this._fs.realpath
-      let own: string | null = null
-      if (realpath) {
-        for (const [at, name] of [
-          [this._path, ''],
-          [this._parentDir, nodePath.basename(this._path)],
-        ] as const) {
-          try {
-            own = nodePath.join(await realpath.call(this._fs, at), name)
-            break
-          } catch (err) {
-            const code = errorCode(err)
-            if (code && code !== 'ENOENT') throw err
-          }
-        }
+  private async _resolveShared(): Promise<ISharedStore> {
+    const realpath = this._fs.realpath
+    if (!realpath) {
+      this._ownFound = true
+      return this._shared
+    }
+    let own: string | null = null
+    let ofFile = false
+    for (const [at, name] of [
+      [this._path, ''],
+      [this._parentDir, nodePath.basename(this._path)],
+    ] as const) {
+      try {
+        own = nodePath.join(await realpath.call(this._fs, at), name)
+        ofFile = name === ''
+        break
+      } catch (err) {
+        const code = errorCode(err)
+        if (code && code !== 'ENOENT') throw err
       }
-      if (own !== null && own !== this._path) this._shared = sharedStoreFor(this._fs, own)
-      this._identity = null
-    })().catch((err: unknown) => {
-      // Not resolved: the next call tries again, and this one fails rather than share a store it could not name.
-      this._identity = undefined
-      throw err
-    })
-    return this._identity
+    }
+    if (own !== null) {
+      const next = sharedStoreFor(this._fs, own)
+      if (next !== this._shared) {
+        // What this adapter read and checked is of another store: it reads afresh, and keeps what it has seen.
+        if (this._wasSeen()) next.seen = true
+        this._shared = next
+        this._hasRead = false
+        this._rootCheckedGen = -1
+      }
+      if (ofFile) aliasStore(this._fs, this._path, next)
+    }
+    if (ofFile) this._ownFound = true
+    return this._shared
+  }
+
+  /**
+   * Whether this adapter's store file has been read or written in this realm, under its own path or as written.
+   * See {@link ISharedStore.seen}.
+   */
+  private _wasSeen(shared: ISharedStore = this._shared): boolean {
+    return shared.seen || this._shared.seen || this._asWritten.seen
+  }
+
+  /** Marks the store file read or written, under its own path and as written. */
+  private _markSeen(shared: ISharedStore): void {
+    shared.seen = true
+    this._asWritten.seen = true
   }
 
   /**
@@ -559,22 +602,20 @@ export class IamFileAdapter<
    * in the queue. `rootDir` is checked for this adapter either way.
    */
   private async _base(): Promise<IBase> {
-    if (this._identity !== null) await this._sharedByIdentity()
-    const shared = this._shared
+    const shared = this._ownFound ? this._shared : await this._resolveShared()
     const stamp = await this._stampNow()
     const known = shared.state
     // Without a stamp nothing can be seen, so each adapter reads the file once and then trusts the shared state.
     const base =
       known !== null && (stamp === null ? this._hasRead : stamp === shared.stamp)
         ? { stamp, state: known }
-        : await this._inQueue(this._fresh(shared.gen))
-    await this._checkedFor()
+        : await this._inQueue(shared, this._fresh(shared, shared.gen))
+    await this._checkedFor(shared)
     return base
   }
 
-  /** Runs `op` in the shared queue, after every read and write already in it. */
-  private _inQueue<T>(op: () => Promise<T>): Promise<T> {
-    const shared = this._shared
+  /** Runs `op` in the queue of `shared`, after every read and write already in it. */
+  private _inQueue<T>(shared: ISharedStore, op: () => Promise<T>): Promise<T> {
     const next = shared.queue.then(op, op)
     // The queue's copy swallows rejections so one failure does not hold up later ones; the caller still gets `next`.
     shared.queue = next.catch(() => undefined)
@@ -586,41 +627,40 @@ export class IamFileAdapter<
    * stamp, when this adapter has read before or another read or write published since `arrivedGen`; else the file
    * read and published.
    */
-  private _fresh(arrivedGen: number): () => Promise<IBase> {
+  private _fresh(shared: ISharedStore, arrivedGen: number): () => Promise<IBase> {
     return async () => {
-      const shared = this._shared
       const stamp = await this._stampNow()
       const known = shared.state
       if (known !== null && (stamp === null ? this._hasRead || shared.gen !== arrivedGen : stamp === shared.stamp)) {
         return { stamp, state: known }
       }
       await this._assertWithinRoot()
-      const state = await this._readState()
-      this._publish(state, stamp)
+      const state = await this._readState(shared)
+      this._publish(shared, state, stamp)
       return { stamp, state }
     }
   }
 
   /** Makes `state`, read or written at `stamp`, the one every adapter over the file answers from. */
-  private _publish(state: IAnyState, stamp: string | null): void {
-    const shared = this._shared
+  private _publish(shared: ISharedStore, state: IAnyState, stamp: string | null): void {
     shared.state = state
     shared.stamp = stamp
     shared.gen++
-    this._rootCheckedGen = shared.gen
+    // Checked for this adapter, unless it has moved to another store since the call began.
+    if (shared === this._shared) this._rootCheckedGen = shared.gen
   }
 
   /** Checks `rootDir` for this adapter when another read or wrote the state it answers from. */
-  private async _checkedFor(): Promise<void> {
-    const gen = this._shared.gen
-    if (this._rootCheckedGen !== gen) {
+  private async _checkedFor(shared: ISharedStore): Promise<void> {
+    const gen = shared.gen
+    if (this._rootCheckedGen !== gen || shared !== this._shared) {
       // Another adapter read it, maybe with no rootDir or another one: this adapter checks its own before it answers.
       await this._assertWithinRoot()
       // SECURITY: the generation from before the check. Taken after it, a state another adapter read through a link
       // out of the root while the check ran counted as checked, and was answered from at the next call.
-      this._rootCheckedGen = gen
+      if (shared === this._shared) this._rootCheckedGen = gen
     }
-    this._hasRead = true
+    if (shared === this._shared) this._hasRead = true
   }
 
   /** The state to answer a read from. */
@@ -639,12 +679,12 @@ export class IamFileAdapter<
   private async _mutate(
     apply: (draft: IamFile.IState<TAction, TResource, TRole, TScope>) => boolean,
   ): Promise<boolean> {
-    if (this._identity !== null) await this._sharedByIdentity()
-    const fresh = this._fresh(this._shared.gen)
-    return this._inQueue(async () => {
+    const shared = await this._resolveShared()
+    const fresh = this._fresh(shared, shared.gen)
+    const wrote = await this._inQueue(shared, async () => {
       for (let attempt = 1; ; attempt++) {
         const base = await fresh()
-        await this._checkedFor()
+        await this._checkedFor(shared)
         const draft = draftOf(base.state) as IamFile.IState<TAction, TResource, TRole, TScope>
         if (!apply(draft)) return false
         const stamp = await this._writeState(draft, base.stamp)
@@ -652,11 +692,14 @@ export class IamFileAdapter<
           if (attempt < MAX_WRITE_ATTEMPTS) continue
           throwIamError('IAM_FILE_STORE_CHANGED', { attempts: attempt, path: this._path })
         }
-        this._shared.seen = true
-        this._publish(draft, stamp)
+        this._markSeen(shared)
+        this._publish(shared, draft, stamp)
         return true
       }
     })
+    // The first write made the file: from now on it is found by its own path.
+    if (wrote && !this._ownFound) await this._resolveShared()
+    return wrote
   }
 
   /**
@@ -809,7 +852,7 @@ export class IamFileAdapter<
    * Reads and parses the store file. A missing file is an empty store, unless this realm has read or written it
    * before: see {@link ISharedStore.seen}.
    */
-  private async _readState(): Promise<IAnyState> {
+  private async _readState(shared: ISharedStore): Promise<IAnyState> {
     let raw: string
     try {
       raw = await this._fs.readFile(this._path, 'utf8')
@@ -822,7 +865,7 @@ export class IamFileAdapter<
           detail: toErrorMessage(err),
         })
       }
-      if (this._shared.seen) {
+      if (this._wasSeen(shared)) {
         throwIamError('IAM_FILE_READ_FAILED', {
           code: 'ENOENT',
           detail: 'the store file was there before and is gone; replace it by a rename, never by removing it first',
@@ -837,7 +880,7 @@ export class IamFileAdapter<
         roles: Object.create(null),
       }
     }
-    this._shared.seen = true
+    this._markSeen(shared)
     let parsedRaw: unknown
     try {
       // One byte-order mark, as a Windows editor saves UTF-8 with, is not part of the JSON; up to 6.0.0 it failed the
