@@ -2545,6 +2545,7 @@ describe('an onError on an admin write that failed', () => {
       })
       await late
       expect(res.refused).toEqual([])
+      expect(res.destroyed).toBe(false)
       expect(await res.sent()).toEqual({ body: '{"error":"timeout"}', status: 503 })
       expect(warned.mock.calls.map((c) => String(c[0])).join('\n')).toContain('dropped a late')
     } finally {
@@ -2631,6 +2632,29 @@ describe('an onError on an admin write that failed', () => {
       expect(res.writableEnded).toBe(false)
     } finally {
       logged.mockRestore()
+    }
+  })
+
+  it('one that answers a body streamed halfway from a timer has the response cut off, and nothing throws', async () => {
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      const res = new ExpressLikeResponse()
+      let answeredLate!: () => void
+      const late = new Promise<void>((resolve) => {
+        answeredLate = resolve
+      })
+      await failedWrite(res, halfStreamed, (_err, _req, r) => {
+        setTimeout(() => {
+          r.late(() => r.status(500).json({ error: 'write failed' }))
+          answeredLate()
+        }, 5)
+      })
+      await late
+      expect(res.refused).toEqual([])
+      expect(res.destroyed).toBe(true)
+      expect(res.writableEnded).toBe(false)
+    } finally {
+      warned.mockRestore()
     }
   })
 

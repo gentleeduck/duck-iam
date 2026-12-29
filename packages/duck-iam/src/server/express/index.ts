@@ -193,6 +193,30 @@ const DEFERRED_METHODS = ['sendFile', 'download', 'sendfile', 'render'] as const
 /** Responses whose late answers are already dropped, so a second hook that fails does not wrap them again. */
 const guarded = new WeakSet<object>()
 
+/** Responses cut off halfway through their body, whose `write` and `end` are dropped from then on. */
+const cutOff = new WeakSet<object>()
+
+/** Whether the headers went out and the body has not ended: a response that is still being written. */
+function unfinished(res: Res): boolean {
+  return headersSent(res) && Reflect.get(res, 'writableEnded') === false
+}
+
+/**
+ * Cuts off a response still being written, so the client sees it fail, and marks it so that nothing ends it later.
+ * NOTE: destroyed, not ended: ending would pass the half-written body off as a complete answer. A response answered in
+ * full is left as it is.
+ */
+function cutOffIfUnfinished(res: Res): void {
+  if (!unfinished(res) || cutOff.has(res)) return
+  cutOff.add(res)
+  try {
+    const destroy: unknown = Reflect.get(res, 'destroy')
+    if (typeof destroy === 'function') Reflect.apply(destroy, res, [])
+  } catch {
+    // The connection is gone already.
+  }
+}
+
 /** Whether the answer has started to go out. Read, not typed: `Res` is a minimal shape, and Node's response reports it. */
 function headersSent(res: Res): boolean {
   return Reflect.get(res, 'headersSent') === true
@@ -294,15 +318,20 @@ function dropLateAnswers(res: Res, hook: string): void {
 }
 
 /**
- * Wraps `res[method]` so it is dropped once Node would refuse it: after the headers went out, or after the end. Before
- * that it runs as it did.
+ * Wraps `res[method]` so it is dropped once Node would refuse it: after the headers went out, or after the end, or once
+ * the response was cut off. Before that it runs as it did.
+ * SECURITY: a header refused on a body still being written cuts the response off, as a hook that throws there does, and
+ * its `write` and `end` are then dropped: ended, the half-written body would pass for a complete answer. A `write` or an
+ * `end` alone may still finish the body.
  */
 function dropOnceRefused(res: Res, method: string, after: 'headers' | 'end', drop: (method: string) => void): void {
   const original: unknown = Reflect.get(res, method)
   if (typeof original !== 'function') return
   Reflect.set(res, method, function dropped(this: unknown, ...args: unknown[]): unknown {
-    const refused = after === 'headers' ? headersSent(res) : Reflect.get(res, 'writableEnded') === true
+    const refused =
+      after === 'headers' ? headersSent(res) : Reflect.get(res, 'writableEnded') === true || cutOff.has(res)
     if (!refused) return Reflect.apply(original, this, args)
+    if (after === 'headers') cutOffIfUnfinished(res)
     drop(method)
     // `write` answers whether to go on writing: yes, so a pipe drains into nothing rather than wait forever.
     return method === 'write' ? true : this
@@ -319,6 +348,7 @@ function dropDeferredOnceSent(res: Res, method: string, drop: (method: string) =
   if (typeof original !== 'function') return
   Reflect.set(res, method, function dropped(this: unknown, ...args: unknown[]): unknown {
     if (!headersSent(res)) return Reflect.apply(original, this, args)
+    cutOffIfUnfinished(res)
     drop(method)
     // Express takes the first function after the path or the view as the callback: `(path, fn)`, `(path, options, fn)`,
     // for `download` also `(path, filename, options, fn)`, and for `render` `(view, fn)` and `(view, locals, fn)`.
@@ -420,11 +450,6 @@ function dropOnceAnswered(res: Res, hook: string): void {
   if (headersSent(res)) dropLateAnswers(res, hook)
 }
 
-/** Whether the headers went out and the body has not ended: a response that is still being written. */
-function unfinished(res: Res): boolean {
-  return headersSent(res) && Reflect.get(res, 'writableEnded') === false
-}
-
 /**
  * After `onError` returned on a response whose body had started and not ended, as a handler streaming one leaves it
  * when it fails: the hook may end it, in its time; else it is cut off, so the client sees the answer fail.
@@ -432,15 +457,9 @@ function unfinished(res: Res): boolean {
  */
 async function endedOrCutOff(res: Res, hook: string): Promise<void> {
   if (unfinished(res)) await lateAnswer(res)
-  dropLateAnswers(res, hook)
   if (!unfinished(res) || Reflect.get(res, 'destroyed') === true) return
   logHook('warn', `${hook} did not end a response that had started - the response was cut off`)
-  try {
-    const destroy: unknown = Reflect.get(res, 'destroy')
-    if (typeof destroy === 'function') Reflect.apply(destroy, res, [])
-  } catch {
-    // The connection is gone already.
-  }
+  cutOffIfUnfinished(res)
 }
 
 /**
@@ -474,12 +493,7 @@ function answeredBeforeFailing(res: Res, hook: string, err: Error): void {
     return
   }
   logHookFailure(`${hook} hook threw halfway through its answer - the response was cut off`, err)
-  try {
-    const destroy: unknown = Reflect.get(res, 'destroy')
-    if (typeof destroy === 'function') Reflect.apply(destroy, res, [])
-  } catch {
-    // The connection is gone already.
-  }
+  cutOffIfUnfinished(res)
 }
 
 /**
@@ -488,12 +502,12 @@ function answeredBeforeFailing(res: Res, hook: string, err: Error): void {
  */
 async function answerError(err: Error, req: Req, res: Res, onError: IamExpress.OnErrorHandler): Promise<void> {
   noteDeferredAnswers(res)
-  // SECURITY: an answer sent in full already, as a request timeout sends it, leaves `onError` nothing to answer. One
-  // that answers from a timer would write to the sent response, and Node's throw would reach no one, which stops the
-  // process. A body still being written is not wrapped first: the hook may end it, and a header it sets must still
-  // throw, so that the response is cut off rather than ended short.
+  // SECURITY: once the headers went out, as a request timeout or a handler streaming a body sends them, nothing `onError`
+  // does may throw where nothing catches it, which stops the process: a refused call is dropped, and on a body still
+  // being written it cuts the response off. A `write` or an `end` alone may finish that body; one the hook leaves
+  // unfinished is cut off once its time is up.
   const started = unfinished(res)
-  if (headersSent(res) && !started) dropLateAnswers(res, 'onError')
+  if (headersSent(res)) dropLateAnswers(res, 'onError')
   const failed = await hookFailure(() => onError(err, req, res))
   if (failed === undefined) {
     return started ? endedOrCutOff(res, 'onError') : answerIfSilent(res, internalError, 'onError')
