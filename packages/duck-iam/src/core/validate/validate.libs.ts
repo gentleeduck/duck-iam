@@ -11,11 +11,9 @@ import {
   OPERAND_WANTED,
   operandHasType,
   operandProblem,
+  patternSteps,
   VALUELESS_OPERATORS,
 } from '../conditions/conditions.libs'
-import { charReader } from '../conditions/regex/regex.chars'
-import { parseRegex } from '../conditions/regex/regex.parse'
-import { countSteps, countWaysAhead, LOOKAHEAD_STEPS } from '../conditions/regex/regex.steps'
 import { toErrorText } from '../errors/normalize'
 import type { AccessControl } from '../types'
 
@@ -522,7 +520,7 @@ function verdictOf(pattern: string): IPatternVerdict {
   // modifier group and a round that reads nothing are refused last, so a pattern refused for one alone passed
   // everything else.
   const compiles = (result.safe || isNewlyRefused(result.reason)) && isCompilableRegex(pattern)
-  const steps = result.safe && compiles ? stepsOf(pattern) : 0
+  const steps = result.safe && compiles ? patternSteps(pattern) : 0
   const verdict: IPatternVerdict = { compiles, reason: result.safe ? undefined : result.reason, steps }
   // A pattern past the length limit is refused before it is read, so keeping it would only hold its text.
   if (pattern.length > MAX_REGEX_LENGTH) return verdict
@@ -532,17 +530,6 @@ function verdictOf(pattern: string): IPatternVerdict {
   }
   patternVerdicts.set(pattern, verdict)
   return verdict
-}
-
-/**
- * The steps `pattern` takes on a value of {@link MAX_REGEX_INPUT_LENGTH} characters with what compiling it costs, as
- * the screen adds them up for the limit on one pattern.
- * WARN: the same total as `findTooManySteps` in the conditions; the two must not drift.
- */
-function stepsOf(pattern: string): number {
-  const branches = parseRegex(pattern)
-  const charsOf = charReader(pattern)
-  return countSteps(branches, charsOf, MAX_REGEX_INPUT_LENGTH) + LOOKAHEAD_STEPS * countWaysAhead(branches, charsOf)
 }
 
 /** The keys of a condition group. */

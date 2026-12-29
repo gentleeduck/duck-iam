@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { rulesPatternSteps } from '../../validate/validate.libs'
 import { detectCatastrophicRegex, EMPTY_ROUND_REASON, MAX_REGEX_STEPS, patternSteps } from '../conditions.libs'
 
 // A matcher that backtracks tries every way to read a value before it answers no. Two parts that can read the same
@@ -292,5 +293,14 @@ describe('patternSteps', () => {
     const optional = 'b?c?d?e?f?g?h?i?j?k?l?m?n?o?p?q?r?s?t?u?'
     expect(patternSteps(`^x${optional}y`)).toBeGreaterThan(patternSteps(`^x${optional.slice(0, 20)}y`))
     expect(patternSteps('^admin$')).toBeGreaterThan(0)
+  })
+
+  it('is what the validators add up for each pattern a policy holds', () => {
+    for (const patterns of Object.values(FINE)) {
+      for (const pattern of patterns) {
+        const rules = [{ conditions: { all: [{ field: 'subject.id', operator: 'matches', value: pattern }] } }]
+        expect(rulesPatternSteps(rules), pattern).toBe(patternSteps(pattern))
+      }
+    }
   })
 })
