@@ -25,14 +25,25 @@ import { isPlain, readField } from '../resolve/resolve'
 import type { AccessControl, IamRequest } from '../types'
 import type { Evaluate } from './evaluate.types'
 /**
- * `first-applicable` order: the operator's own policies, then the synthetic RBAC policy.
+ * `first-applicable` order: the operator's own policies, then the synthetic RBAC policy, as
+ * {@link isRbacPolicyToOrderLast} tells it.
  * SECURITY: first-applicable short-circuits, so whatever is first decides. Left in load order the auto-generated
  * `__rbac__` policy pre-empts every policy the operator wrote, including an explicit deny.
  */
-export function firstApplicableOrder<T>(items: readonly T[], idOf: (item: T) => string): readonly T[] {
-  const rbac = items.filter((item) => idOf(item) === IAM_RBAC_POLICY_ID)
+export function firstApplicableOrder<T>(items: readonly T[], isRbac: (item: T) => boolean): readonly T[] {
+  const rbac = items.filter(isRbac)
   if (rbac.length === 0) return items
-  return [...items.filter((item) => idOf(item) !== IAM_RBAC_POLICY_ID), ...rbac]
+  return [...items.filter((item) => !isRbac(item)), ...rbac]
+}
+
+/**
+ * Whether a policy with this id and these rules is the one `rolesToPolicy` builds, which `first-applicable` puts last:
+ * the id `__rbac__`, and allow rules only, as that policy holds.
+ * SECURITY: a policy of the public evaluators' caller may carry the id, which only the engine's load refuses. Put last
+ * with a deny in it, it was passed over for an allow-all ahead of it.
+ */
+export function isRbacPolicyToOrderLast(id: unknown, rules: unknown): boolean {
+  return id === IAM_RBAC_POLICY_ID && Array.isArray(rules) && rules.every((rule) => rule?.effect === 'allow')
 }
 
 /** What the engine reads of a request itself, without `resolve()`. */

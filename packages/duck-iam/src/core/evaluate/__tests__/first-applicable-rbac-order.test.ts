@@ -7,10 +7,11 @@ import { IamMemoryAdapter } from '../../../adapters/memory'
 import { mulberry32 } from '../../../test/mulberry32'
 import { IamEngine } from '../../engine'
 import { explainEvaluation } from '../../explain'
-import { IAM_RBAC_POLICY_ID } from '../../rbac/rbac'
+import { IAM_RBAC_POLICY_ID, rolesToPolicy } from '../../rbac/rbac'
 import type { AccessControl, IamRequest } from '../../types'
 import { evaluate } from '../evaluate'
 import { firstApplicableOrder } from '../evaluate.libs'
+import { iamEvaluate } from '../evaluate.public'
 
 /** Allows `delete` on `post`, then denies it for a locked post; the allow keeps the deny from being vacuous. */
 const lockPolicy: AccessControl.IPolicy = {
@@ -157,8 +158,54 @@ describe('evaluate() puts the generated policy last whatever order it is handed'
   })
 })
 
+describe('a policy under the reserved id that holds a deny', () => {
+  // Only a memory seed or a custom adapter hands such a row over: `validatePolicy` and every adapter refuse the id.
+  const freeze = (id: string): AccessControl.IPolicy => ({
+    algorithm: 'deny-overrides',
+    id,
+    name: 'Freeze',
+    rules: [
+      { actions: ['update'], conditions: { all: [] }, effect: 'deny', id: 'd', priority: 10, resources: ['doc'] },
+    ],
+  })
+  const open: AccessControl.IPolicy = {
+    algorithm: 'deny-overrides',
+    id: 'open',
+    name: 'Open',
+    rules: [{ actions: ['*'], conditions: { all: [] }, effect: 'allow', id: 'a', priority: 1, resources: ['*'] }],
+  }
+  const roles = rolesToPolicy([{ id: 'editor', name: 'Editor', permissions: [{ action: 'update', resource: 'doc' }] }])
+  const request: IamRequest.IAccessRequest = {
+    action: 'update',
+    resource: { attributes: {}, id: 'd1', type: 'doc' },
+    subject: { attributes: {}, id: 'u', roles: ['editor'] },
+  }
+
+  it('keeps its place under first-applicable, so the allow-all after it does not decide', () => {
+    for (const id of [IAM_RBAC_POLICY_ID, 'freeze']) {
+      expect(iamEvaluate([roles, freeze(id), open], request, 'deny', 'first-applicable').allowed, id).toBe(false)
+    }
+  })
+
+  it('is traced in the same place by explainEvaluation', () => {
+    const info = { originalRoles: ['editor'], scopedRolesApplied: [], subjectId: 'u' }
+    const trace = explainEvaluation(
+      [roles, freeze(IAM_RBAC_POLICY_ID), open],
+      request,
+      'deny',
+      info,
+      'first-applicable',
+    )
+    expect(trace.decision.allowed).toBe(false)
+  })
+
+  it('leaves the allow-only policy the roles build at the end', () => {
+    expect(iamEvaluate([roles, open], request, 'deny', 'first-applicable').policy).toBe('open')
+  })
+})
+
 describe('firstApplicableOrder', () => {
-  const id = (v: string) => v
+  const id = (v: string) => v === IAM_RBAC_POLICY_ID
 
   it('leaves a list with no generated policy alone', () => {
     const list = ['a', 'b', 'c']

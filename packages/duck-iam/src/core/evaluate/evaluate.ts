@@ -13,6 +13,7 @@ import {
   firstApplicableOrder,
   indexPolicy,
   isAlgorithm,
+  isRbacPolicyToOrderLast,
   isRuleEffect,
   policyApplies,
   policyHasDenyRule,
@@ -302,8 +303,9 @@ export function evaluate(
 
   // XACML `first-applicable`: the first result that is not NotApplicable wins, whether or not it names a rule.
   // NOTE: a default-effect vote and `safeEval`'s Indeterminate deny both carry no rule, so only `applicable` counts.
-  // The synthetic RBAC policy goes last so it cannot pre-empt a policy the operator wrote.
-  for (const policy of firstApplicableOrder(policies, (p) => p.id)) {
+  // The synthetic RBAC policy goes last so it cannot pre-empt a policy the operator wrote; one under its id that holds a
+  // deny is not that policy, and keeps its place.
+  for (const policy of firstApplicableOrder(policies, (p) => isRbacPolicyToOrderLast(p.id, p.rules))) {
     const decision = safeEval(policy)
     if (decision.applicable === false) continue
     if (signals && allowedByDefaultEffect(decision)) signals.failOpen = true

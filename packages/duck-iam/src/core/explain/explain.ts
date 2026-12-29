@@ -6,6 +6,7 @@ import {
   assertPolicyCombine,
   assertReadableRequest,
   firstApplicableOrder,
+  isRbacPolicyToOrderLast,
 } from '../evaluate/evaluate.libs'
 import type { AccessControl, IamRequest } from '../types'
 import { tracePolicy } from './explain.libs'
@@ -121,7 +122,7 @@ function decideFinal(
   // `defaultEffect`, which `evaluate` counts. Same RBAC-last order `evaluate` uses.
   const deciding =
     combine === 'first-applicable'
-      ? firstApplicableOrder(applicable, (pt) => pt.policyId)[0]
+      ? firstApplicableOrder(applicable, (pt) => isRbacPolicyToOrderLast(pt.policyId, pt.rules))[0]
       : (applicable.find((pt) => pt.result === settles) ?? applicable.at(-1))
   if (deciding === undefined) {
     return {
