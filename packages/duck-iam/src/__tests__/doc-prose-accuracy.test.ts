@@ -1497,7 +1497,10 @@ describe('the adapter migration recipe keeps each grant window and attributes', 
       /assignRole\(row\.subjectId, row\.roleId, row\.scope \?\? undefined, \{\s*startsAt,\s*expiresAt,/,
     )
     expect(loop).toContain('attributes: attributes ?? undefined')
-    expect(loop).toContain('if (expiresAt !== undefined && expiresAt.getTime() <= now) continue')
+    // Postgres reads '-infinity' as -Infinity: as an expiresAt the grant has ended, as a startsAt one never starts.
+    expect(loop).toContain('if (ends <= now || starts === Number.POSITIVE_INFINITY) continue')
+    expect(loop).toContain('const startsAt = Number.isFinite(starts) ? new Date(starts) : undefined')
+    expect(loop).toContain('throw new Error(`Not a grant bound: ')
   })
 })
 

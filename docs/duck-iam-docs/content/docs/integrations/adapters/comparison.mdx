@@ -95,17 +95,29 @@ Engine, builder, server middleware, and client code are unchanged. The construct
     upserts, and a grant repeated with the same terms changes nothing, so the import can be re-run.
 
     From Drizzle to Drizzle, as from SQLite to Postgres, pass each grant's window and attributes along, and leave out
-    a grant that has already ended:
+    a grant that has already ended. On Postgres a bound can also be `infinity` or `-infinity`. An `expiresAt` of
+    `-infinity` has ended for good, and a `startsAt` of `infinity` never starts, so the loop leaves both grants out. The
+    other two are no bound. The loop stops on a bound it cannot read, rather than dropping the bound:
 
     ```ts
     import { iamAssignments } from '@gentleduck/iam/adapters/drizzle/sqlite' // the table the old adapter was given
 
+    // A bound in ms. No bound is `open`. Postgres reads 'infinity' as Infinity and '-infinity' as -Infinity.
+    function msOf(bound: unknown, open: number): number {
+      if (bound === null || bound === undefined) return open
+      if (bound instanceof Date && !Number.isNaN(bound.getTime())) return bound.getTime()
+      if (bound === Number.POSITIVE_INFINITY || bound === Number.NEGATIVE_INFINITY) return bound
+      throw new Error(`Not a grant bound: ${String(bound)}`)
+    }
+
     const now = Date.now()
     for (const row of await oldDb.select().from(iamAssignments)) {
-      // Postgres reads an open bound as Infinity, which is no bound.
-      const startsAt = row.startsAt instanceof Date ? row.startsAt : undefined
-      const expiresAt = row.expiresAt instanceof Date ? row.expiresAt : undefined
-      if (expiresAt !== undefined && expiresAt.getTime() <= now) continue
+      const starts = msOf(row.startsAt, Number.NEGATIVE_INFINITY)
+      const ends = msOf(row.expiresAt, Number.POSITIVE_INFINITY)
+      // A grant that has ended, or one that never starts, holds nothing.
+      if (ends <= now || starts === Number.POSITIVE_INFINITY) continue
+      const startsAt = Number.isFinite(starts) ? new Date(starts) : undefined
+      const expiresAt = Number.isFinite(ends) ? new Date(ends) : undefined
       const attributes = typeof row.attributes === 'string' ? JSON.parse(row.attributes) : row.attributes
       await newAdapter.assignRole(row.subjectId, row.roleId, row.scope ?? undefined, {
         startsAt,
