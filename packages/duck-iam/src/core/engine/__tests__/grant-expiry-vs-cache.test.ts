@@ -318,3 +318,54 @@ describe('a grant boundary that names no moment', () => {
     }
   })
 })
+
+// SECURITY: a check that came in after a grant ended joined the load begun before, and took its answer: the grant, for
+// as long as the load took, up to twice adapterTimeoutMs. A joiner that came in at or after the moment the load says
+// a grant changes now loads again.
+describe('a check that joins a load begun before a grant changed', () => {
+  /** A windowed adapter whose scoped read, the last of a load, waits for `release`. */
+  class HeldAdapter extends WindowedAdapter {
+    private _gate: Promise<void> | undefined
+    release: () => void = () => undefined
+    hold(): void {
+      this._gate = new Promise((resolve) => {
+        this.release = resolve
+      })
+    }
+    override async getSubjectScopedRoles(): Promise<{ role: string; scope: string }[]> {
+      const gate = this._gate
+      this._gate = undefined
+      if (gate !== undefined) await gate
+      return super.getSubjectScopedRoles()
+    }
+  }
+
+  it.each([
+    ['a grant that ends', [{ expiresAt: T0 + 1_000, role: 'break-glass' }], [true, false]],
+    ['a grant that starts', [{ role: 'break-glass', startsAt: T0 + 1_000 }], [false, true]],
+  ] as const)('%s: the joiner reads the store again', async (_what, grants, [before, after]) => {
+    const adapter = new HeldAdapter(ROLES, [...grants])
+    const engine = new IamEngine({ adapter, cacheTTL: 60_000 })
+    adapter.hold()
+    const first = engine.can('u1', 'delete', DB)
+    await vi.advanceTimersByTimeAsync(0)
+    vi.setSystemTime(T0 + 1_000)
+    const second = engine.can('u1', 'delete', DB)
+    await vi.advanceTimersByTimeAsync(0)
+    adapter.release()
+    expect([await first, await second]).toEqual([before, after])
+  })
+
+  it('CONTROL: a joiner that came in before the change takes the answer, and the store is read once', async () => {
+    const adapter = new HeldAdapter(ROLES, [{ expiresAt: T0 + 1_000, role: 'break-glass' }])
+    const engine = new IamEngine({ adapter, cacheTTL: 60_000 })
+    adapter.hold()
+    const first = engine.can('u1', 'delete', DB)
+    await vi.advanceTimersByTimeAsync(0)
+    vi.setSystemTime(T0 + 999)
+    const second = engine.can('u1', 'delete', DB)
+    await vi.advanceTimersByTimeAsync(0)
+    adapter.release()
+    expect([await first, await second, adapter.reads]).toEqual([true, true, 1])
+  })
+})

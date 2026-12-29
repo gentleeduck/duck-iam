@@ -693,8 +693,8 @@ async function _getValidate() {
   return _validateBindings
 }
 
-/** When each load {@link runSingleFlight} runs began, on `iamSteadyNow()`. */
-const loadStarts = new WeakMap<Promise<unknown>, number>()
+/** When each load {@link runSingleFlight} runs began, on `iamSteadyNow()` and on the wall clock. */
+const loadStarts = new WeakMap<Promise<unknown>, { readonly steady: number; readonly wall: number }>()
 
 /**
  * Runs `produce` once for a single in-flight slot and stores the pending promise there until it settles.
@@ -721,7 +721,7 @@ export function runSingleFlight<T>(
       if (getSlot() === pending) setSlot(null)
     }
   })()
-  loadStarts.set(pending, startedAt)
+  loadStarts.set(pending, { steady: startedAt, wall: Date.now() })
   setSlot(pending)
   return pending
 }
@@ -732,12 +732,18 @@ export function runSingleFlight<T>(
  * `0` waits as long as `p` takes.
  * SECURITY: only the call that starts a load arms its timeout. On Workers that timer goes with the request that set it,
  * so a load that request left behind never settled, and every check that joined it hung.
+ * SECURITY: on both clocks, each able only to shorten what is left. A host that sleeps stops the steady clock on some
+ * platforms while the wall clock goes on, and a load begun before the sleep was joined after it. A wall clock set back
+ * lengthens nothing.
  * PERF: on the join path alone. A check that finds its value cached never comes here.
  */
 export function joinInFlight<T>(p: Promise<T>, withinMs: number, label: string): Promise<T> | null {
   if (withinMs <= 0) return p
-  const startedAt = loadStarts.get(p)
-  const left = startedAt === undefined ? withinMs : startedAt + withinMs - iamSteadyNow()
+  const started = loadStarts.get(p)
+  const left =
+    started === undefined
+      ? withinMs
+      : Math.min(started.steady + withinMs - iamSteadyNow(), started.wall + withinMs - Date.now())
   if (left <= 0) return null
   let timer: ReturnType<typeof setTimeout> | undefined
   const timeout = new Promise<never>((_, reject) => {

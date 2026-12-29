@@ -199,3 +199,10 @@ fire are the same as before.
 error. It now throws `IAM_ENGINE_INVALID_CONFIG`, as the engine's config does. Its JSDoc also says it reads a scope a
 role or a permission declares, not a grant: the engine holds a grant stored at `'*'` at the scope `'*'` alone, and one
 at `''` nowhere, so an app's own reach check for a grant should not use it.
+
+**A check that comes in after a grant ends no longer takes the answer of a load begun before.** This is a weakness that
+6.0.0 has. A check joined a subject load already in flight, and took its answer even when it came in after the moment
+the store said a grant changes, so a grant that had ended kept granting, and a ban that had started stayed off, for as
+long as the load took: up to twice `adapterTimeoutMs`, or without end at `0`. Such a check now loads the subject again,
+and is denied if that answer is no newer. A load is also joined only while both the steady clock and the wall clock say
+it is on time, so one begun before the host slept is not joined after it.

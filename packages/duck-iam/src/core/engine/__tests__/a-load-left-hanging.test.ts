@@ -227,3 +227,38 @@ describe('subject loads an invalidation drops', () => {
     expect(first.done).toBe(true)
   })
 })
+
+// A host that sleeps, a laptop's lid or a paused VM, stops the steady clock on some platforms while the wall clock goes
+// on. A load begun before the sleep was joined for twice adapterTimeoutMs of steady time after it, so a check took an
+// answer read long before. The join is bounded on both clocks now, each able only to shorten it.
+describe('a load joined after the host slept', () => {
+  it('is not joined once the wall clock says it began too long ago', async () => {
+    const { joinInFlight, runSingleFlight } = await import('../engine.libs')
+    let slot: Promise<number> | null = null
+    const load = runSingleFlight(
+      () => slot,
+      (p) => {
+        slot = p
+      },
+      () => new Promise<number>(() => undefined),
+      () => undefined,
+    )
+    // Each join that is taken times out later, unheard.
+    const joined = (): boolean => {
+      const join = joinInFlight(load, 1_000, 'load')
+      join?.catch(() => undefined)
+      return join !== null
+    }
+    expect(joined()).toBe(true)
+    const now = Date.now()
+    const wall = vi.spyOn(Date, 'now').mockReturnValue(now + 1_001)
+    try {
+      expect(joined()).toBe(false)
+      // A wall clock set back lengthens nothing.
+      wall.mockReturnValue(now - 60_000)
+      expect(joined()).toBe(true)
+    } finally {
+      wall.mockRestore()
+    }
+  })
+})

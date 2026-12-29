@@ -1117,7 +1117,7 @@ export async function resolveSubject<
   const inFlight = deps.inFlight.subjects.get(subjectId)
   if (inFlight) {
     const joined = joinInFlight(inFlight, withinMs, `the load of subject "${subjectId}"`)
-    if (joined) return joined
+    if (joined) return answerOrReload(deps, subjectId, joined, Date.now())
   }
   // SECURITY: the store keeps the id as UTF-8, where `x\uD800`, `x\uDBFF` and `x\uFFFD` are one text, so each read
   // the grants and attributes of the others. Refused before the adapter is asked, so the check denies and says why.
@@ -1193,6 +1193,10 @@ export async function resolveSubject<
       const subject: IamRequest.ISubject = { id: subjectId, roles, scopedRoles, attributes }
       const given = new Set(assignedRoles).size === assignedRoles.length ? assignedRoles : [...new Set(assignedRoles)]
       closureInputs.set(subject, { over: allRoles, roles: given, scopedRoles: grants })
+      // Only a moment the store named; a boundary it could not read keeps the answer from the cache, not from a joiner.
+      if (grantBoundary !== null && grantBoundary > 0 && grantBoundary < Number.POSITIVE_INFINITY) {
+        grantsChangeAt.set(subject, grantBoundary)
+      }
       return subject
     },
     (subject, startedAt) => deps.subjectCache.setLoaded(subjectId, subject, notAfter, lapsesBy, startedAt),
@@ -1200,6 +1204,38 @@ export async function resolveSubject<
   // Handled both ways, so it rejects nothing nobody holds.
   if (counted !== undefined) loaded.then(counted.end, counted.end)
   return loaded
+}
+
+/** The moment the store said a grant of a subject {@link resolveSubject} loaded changes, epoch ms, by the subject. */
+const grantsChangeAt = new WeakMap<IamRequest.ISubject, number>()
+
+/**
+ * What a check that came in at `arrivedAt` and joined a load in flight is answered: the load's subject, or, when the
+ * store said a grant changes at or before `arrivedAt`, a subject loaded again.
+ * SECURITY: the load began before the change and read the grants as they were. A check that came in after a grant
+ * ended took the grant, for as long as the load took. Loaded again once, as a load begun after this one settled began
+ * after the change. A second answer that is no newer is refused, and the check is denied.
+ */
+async function answerOrReload<
+  TAction extends string,
+  TResource extends string,
+  TRole extends string,
+  TScope extends string,
+>(
+  deps: IIamLoaderDeps<TAction, TResource, TRole, TScope>,
+  subjectId: string,
+  joined: Promise<IamRequest.ISubject>,
+  arrivedAt: number,
+): Promise<IamRequest.ISubject> {
+  const subject = await joined
+  const changesAt = grantsChangeAt.get(subject)
+  if (changesAt === undefined || changesAt > arrivedAt) return subject
+  const again = await resolveSubject(deps, subjectId)
+  const againChangesAt = grantsChangeAt.get(again)
+  if (again === subject || (againChangesAt !== undefined && againChangesAt <= arrivedAt)) {
+    throw new Error(`[@gentleduck/iam:engine] the load of subject ${quoted(subjectId)} read grants that had changed`)
+  }
+  return again
 }
 
 /**
