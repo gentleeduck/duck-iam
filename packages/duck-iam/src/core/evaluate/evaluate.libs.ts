@@ -129,6 +129,23 @@ function refuseUnreadableSubject(subject: unknown): void {
   if (problem !== undefined) throwIamError('IAM_VALIDATION_FAILED', { kind: 'request', issues: [problem] })
 }
 
+/**
+ * The most characters a request's scope or resource id may hold, as a check's id and scope may.
+ * PERF: a key the engine builds from them is kept under 16,384 characters even fully escaped. Past that, Node files
+ * every such key of a `permissions()` map in one hash bucket, and one request of long ids cost seconds of CPU.
+ */
+export const MAX_REQUEST_TEXT_LENGTH = 1_024
+
+/**
+ * Throws `IAM_VALIDATION_FAILED` for a resource that is missing or no object.
+ * SECURITY: read as one, it threw a bare `TypeError`, which no hook could tell from a fault of the engine.
+ */
+function refuseUnreadableResource(resource: unknown): void {
+  if (typeof resource === 'object' && resource !== null) return
+  const problem = resource == null ? '`resource` is missing' : '`resource` is not an object'
+  throwIamError('IAM_VALIDATION_FAILED', { kind: 'request', issues: [problem] })
+}
+
 /** What is wrong with a request that cannot be read. Left out, or `null`, an optional field is none. */
 function requestProblem(
   { action, environment, resource, scope, subject }: IamRequest.IAccessRequest,
@@ -141,6 +158,8 @@ function requestProblem(
   if (resource.id != null && typeof resource.id !== 'string') return '`resource.id` is not a string'
   if (scope != null && typeof scope !== 'string') return '`scope` is not a string'
   if (subject.id != null && typeof subject.id !== 'string') return '`subject.id` is not a string'
+  if (resource.id != null && resource.id.length > MAX_REQUEST_TEXT_LENGTH) return tooLong('resource.id')
+  if (scope != null && scope.length > MAX_REQUEST_TEXT_LENGTH) return tooLong('scope')
   // SECURITY: a store keeps `org\uD800` as `org\uFFFD`, node:sqlite reads `org\u0000x` back as `org`, and bun:sqlite
   // looks `\uFEFForg` up as `org`. A scope or a resource id from the client that the app looks up in its own SQL names
   // the second, while a ban or a deny held there misses the first, so such text is refused.
@@ -164,6 +183,10 @@ function requestProblem(
     }
   }
   return illFormedScopedRole(subject.scopedRoles)
+}
+
+function tooLong(field: 'resource.id' | 'scope'): string {
+  return `\`${field}\` is longer than ${MAX_REQUEST_TEXT_LENGTH} characters`
 }
 
 /**
@@ -193,6 +216,7 @@ function illFormedScopedRole(scopedRoles: unknown): string | undefined {
 export function assertReadableRequest(request: IamRequest.IAccessRequest, loaded = false): void {
   if (loaded) refuseUnreadableSubject(request.subject)
   else assertOwnRequest(request)
+  refuseUnreadableResource(request.resource)
   assertOwnFields(request.resource, RESOURCE_FIELDS, 'resource.')
   const problem = requestProblem(request, loaded)
   if (problem !== undefined) throwIamError('IAM_VALIDATION_FAILED', { kind: 'request', issues: [problem] })

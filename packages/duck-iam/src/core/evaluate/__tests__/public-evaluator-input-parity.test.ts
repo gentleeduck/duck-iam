@@ -3,6 +3,7 @@ import { hasIamErrorCode, IamEngine, iamEvaluate, iamEvaluatePolicy, iamEvaluate
 import { IamMemoryAdapter } from '../../../adapters/memory'
 import { explainEvaluation } from '../../explain'
 import type { AccessControl, IamRequest } from '../../types'
+import { MAX_REQUEST_TEXT_LENGTH } from '../evaluate.libs'
 
 // SECURITY: the public evaluators answer as the engine does for the same request and policy. They did not for two
 // inputs: the reserved refusal token, which the engine denies before any policy, and a request with no clock, which
@@ -348,5 +349,55 @@ describe('iamEvaluate and explainEvaluation refuse a combine that is none of the
     expect(iamEvaluate([open, lock], request(), 'deny', 'allow-overrides').allowed).toBe(true)
     expect(iamEvaluate([open, lock], request(), 'deny', 'first-applicable').allowed).toBe(true)
     expect(explainEvaluation([open, lock], request(), 'deny', SUBJECT_INFO, undefined).decision.allowed).toBe(false)
+  })
+})
+
+describe('the public evaluators refuse a request with no resource as a request they cannot read', () => {
+  it.each([
+    ['missing', undefined],
+    ['null', null],
+    ['text', 'post'],
+  ])('%s', (_, resource) => {
+    const req = { ...request(), resource } as never
+    const meta = (fn: () => unknown) => {
+      try {
+        fn()
+        return undefined
+      } catch (err) {
+        return hasIamErrorCode(err, 'IAM_VALIDATION_FAILED') ? err.meta : err
+      }
+    }
+    const expected = { issues: [expect.stringContaining('`resource`')], kind: 'request' }
+    expect(meta(() => iamEvaluate([policy([ALLOW_ALL])], req))).toEqual(expected)
+    expect(meta(() => iamEvaluatePolicy(policy([ALLOW_ALL]), req))).toEqual(expected)
+    expect(meta(() => iamEvaluatePolicyFast(policy([ALLOW_ALL]), req))).toEqual(expected)
+    expect(meta(() => explainEvaluation([policy([ALLOW_ALL])], req, 'deny', SUBJECT_INFO))).toEqual(expected)
+  })
+})
+
+describe('the public evaluators refuse a scope or resource id past 1,024 characters', () => {
+  const LONG = 'x'.repeat(MAX_REQUEST_TEXT_LENGTH + 1)
+  const meta = (fn: () => unknown) => {
+    try {
+      fn()
+      return undefined
+    } catch (err) {
+      return hasIamErrorCode(err, 'IAM_VALIDATION_FAILED') ? err.meta : err
+    }
+  }
+
+  it.each([
+    ['scope', request({ scope: LONG })],
+    ['resource.id', request({ resource: { attributes: {}, id: LONG, type: 'post' } })],
+  ])('`%s`', (field, req) => {
+    const expected = { issues: [expect.stringContaining(`\`${field}\``)], kind: 'request' }
+    expect(meta(() => iamEvaluate([policy([ALLOW_ALL])], req))).toEqual(expected)
+    expect(meta(() => iamEvaluatePolicyFast(policy([ALLOW_ALL]), req))).toEqual(expected)
+  })
+
+  it('takes 1,024 characters', () => {
+    const at = 'x'.repeat(MAX_REQUEST_TEXT_LENGTH)
+    const req = request({ resource: { attributes: {}, id: at, type: 'post' }, scope: at })
+    expect(iamEvaluate([policy([ALLOW_ALL])], req).allowed).toBe(true)
   })
 })
