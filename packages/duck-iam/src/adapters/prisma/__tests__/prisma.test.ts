@@ -491,10 +491,12 @@ describe('IamPrismaAdapter', () => {
       expect((await adapter.getSubjectScopedRoles('user-1')).map((r) => r.scope).sort()).toEqual(['org-1', 'org-2'])
     })
 
+    // On a client with `$transaction`, as Prisma's own: on the `tx` of a transaction see `prisma-with-client.test.ts`.
     it('two identical grants at the same moment both succeed and leave one row', async () => {
+      const client = new IamPrismaAdapter<A, R, Ro, S>(withTransactions(prisma))
       await Promise.all([
-        adapter.assignRole('user-1', 'editor' as Ro, 'org-1'),
-        adapter.assignRole('user-1', 'editor' as Ro, 'org-1'),
+        client.assignRole('user-1', 'editor' as Ro, 'org-1'),
+        client.assignRole('user-1', 'editor' as Ro, 'org-1'),
       ])
       // Both looked before either one wrote, so the second `create` was refused with `P2002`.
       expect(prisma.accessAssignment.create).toHaveBeenCalledTimes(2)
@@ -1237,7 +1239,7 @@ describe('on a database that compares ids without case or accents, as the MySQL 
 
   // A writer that stores `ERIN`'s grant after the reads makes the create collide with it, which read as success.
   it('refuses a grant whose create collides with another spelling stored meanwhile', async () => {
-    const mock = makePrismaMock({ folds: true })
+    const mock = withTransactions(makePrismaMock({ folds: true }))
     const adapter = new IamPrismaAdapter(mock)
     await adapter.saveRole(editor)
     const create = mock.accessAssignment.create.getMockImplementation()!
@@ -1252,7 +1254,7 @@ describe('on a database that compares ids without case or accents, as the MySQL 
   })
 
   it('CONTROL: a racing writer that stores the same grant first is still success', async () => {
-    const mock = makePrismaMock({ folds: true })
+    const mock = withTransactions(makePrismaMock({ folds: true }))
     const adapter = new IamPrismaAdapter(mock)
     await adapter.saveRole(editor)
     const create = mock.accessAssignment.create.getMockImplementation()!
@@ -1577,6 +1579,81 @@ describe('a grant batch on a database that compares ids without case or accents'
     expect([hasIamErrorCode(err, 'IAM_ROLE_NOT_FOUND'), mock.grantRows.read()]).toEqual([true, []])
   })
 
+  // SECURITY: a role deleted right after the batch committed was refused with IAM_ROLE_NOT_FOUND, while the batch's
+  // rows of its other roles stayed, with no `role.assigned` for them: the audit log missed grants that were in force.
+  it("refuses a batch whose role is deleted once it committed, and keeps none of the batch's rows", async () => {
+    const mock = withTransactions(makePrismaMock({ foreignKeys: false }))
+    const adapter = new IamPrismaAdapter(mock)
+    for (const id of ['editor', 'viewer']) await adapter.saveRole(role(id))
+    await adapter.assignRole('carol', 'editor')
+    const transaction = mock.$transaction.getMockImplementation()!
+    mock.$transaction.mockImplementationOnce(async (run) => {
+      const out = await transaction(run)
+      await mock.accessRole.deleteMany({ where: { id: 'viewer' } })
+      return out
+    })
+    const err = await adapter
+      .assignRoleMany([
+        { roleId: 'editor', subjectId: 'alice' },
+        { roleId: 'viewer', subjectId: 'bob' },
+        { roleId: 'editor', subjectId: 'carol' },
+      ])
+      .catch((e: unknown) => e)
+    expect([hasIamErrorCode(err, 'IAM_ROLE_NOT_FOUND'), mock.grantRows.read().map((g) => g.subjectId)]).toEqual([
+      true,
+      ['carol'],
+    ])
+  })
+
+  // A client whose `$transaction` refuses an interactive one before it runs it, as Neon's HTTP adapter and the old Data
+  // Proxy do: every batch threw, and batch grants never worked there.
+  const withoutInteractive = (mock: ReturnType<typeof makePrismaMock>) =>
+    Object.assign(mock, {
+      $transaction: vi.fn(async () => {
+        throw new Error('Transactions are not supported in HTTP mode')
+      }),
+    })
+
+  it('writes the batch row by row where the client refuses an interactive transaction', async () => {
+    const mock = withoutInteractive(makePrismaMock({ folds: true }))
+    const adapter = new IamPrismaAdapter(mock)
+    for (const id of ['editor', 'viewer']) await adapter.saveRole(role(id))
+    await adapter.assignRole('carol', 'viewer')
+
+    expect(
+      await adapter.assignRoleMany([
+        { roleId: 'editor', subjectId: 'alice' },
+        { roleId: 'viewer', subjectId: 'carol' },
+        { roleId: 'viewer', subjectId: 'bob' },
+      ]),
+    ).toEqual([0, 2])
+    expect(mock.grantRows.read().map((g) => `${g.subjectId}/${g.roleId}`)).toEqual([
+      'carol/viewer',
+      'alice/editor',
+      'bob/viewer',
+    ])
+  })
+
+  // SECURITY: with no transaction to roll back, a row refused after the rows before it had landed left them in force,
+  // with no event for them, so the rows the call wrote are taken away again.
+  it('takes its own rows away there when a later row is refused', async () => {
+    const mock = withoutInteractive(makePrismaMock({ folds: true }))
+    const adapter = new IamPrismaAdapter(mock)
+    for (const id of ['editor', 'viewer']) await adapter.saveRole(role(id))
+    await adapter.assignRole('carol', 'viewer')
+
+    const err = await adapter
+      .assignRoleMany([
+        { roleId: 'editor', subjectId: 'alice' },
+        { roleId: 'editor', subjectId: 'ALICE' },
+      ])
+      .catch((e: unknown) => e)
+    expect([hasIamErrorCode(err, 'IAM_ENGINE_PARAM_INVALID'), mock.grantRows.read().map((g) => g.subjectId)]).toEqual([
+      true,
+      ['carol'],
+    ])
+  })
+
   it('CONTROL: grants a batch of distinct subjects in one transaction, and reports the rows it wrote', async () => {
     const { adapter, engine, grants, transactions } = await setup()
     await adapter.assignRole('carol', 'viewer')
@@ -1709,6 +1786,83 @@ describe('assertWritableId and assertWritableRow, on the provider the client nam
       ['LIMIT_EXCEEDED at "metadata": "metadata" is nested deeper than the 100 levels MySQL keeps in a JSON column'],
       'ok',
     ])
+  })
+})
+
+// SECURITY: a Postgres `uuid` column of an app's own stores a capitalised id in lower case, and every read compares the
+// subject exactly, so a ban given to `0190E4F2-...` was stored, reported done and never read.
+describe('a grant or a bag the column stores under another spelling than the one asked', () => {
+  const upper = '0190E4F2-0000-7000-8000-00000000000A'
+  /** A store whose subject columns are `uuid`: each write keeps the id in lower case and returns that row. */
+  const uuidStore = () => {
+    const mock = makePrismaMock({ folds: true })
+    const create = mock.accessAssignment.create
+    mock.accessAssignment.create = vi.fn(async ({ data }: { data: Record<string, unknown> }) =>
+      create({ data: { ...data, subjectId: String(data.subjectId).toLowerCase() } }),
+    )
+    const upsert = mock.accessSubjectAttr.upsert
+    const attrDeletes: unknown[] = []
+    const store = Object.assign(mock, {
+      accessSubjectAttr: {
+        ...mock.accessSubjectAttr,
+        deleteMany: vi.fn(async ({ where }: { where: unknown }) => {
+          attrDeletes.push(where)
+          return { count: 1 }
+        }),
+        upsert: vi.fn(async (args: Parameters<typeof upsert>[0]) => {
+          const row = await upsert(args)
+          return { ...row, subjectId: String(row.subjectId).toLowerCase() }
+        }),
+      },
+    })
+    return { attrDeletes, mock: store }
+  }
+
+  it.each([
+    ['assignRole', (a: IamPrismaAdapter<string, string, string, string>) => a.assignRole(upper, 'banned')],
+    [
+      'assignRoleMany',
+      (a: IamPrismaAdapter<string, string, string, string>) =>
+        a.assignRoleMany([{ roleId: 'banned', subjectId: upper }]),
+    ],
+  ])('%s refuses the grant, and takes the row it wrote away', async (_label, write) => {
+    const { mock } = uuidStore()
+    const a = new IamPrismaAdapter<string, string, string, string>(mock)
+    await a.saveRole({ id: 'banned', name: 'Banned', permissions: [] })
+
+    const err = await write(a).then(
+      () => undefined,
+      (e: unknown) => e,
+    )
+    expect(hasIamErrorCode(err, 'IAM_ENGINE_PARAM_INVALID') && err.meta).toEqual({
+      name: 'subjectId',
+      reason: 'collides',
+    })
+    expect(mock.grantRows.read()).toEqual([])
+  })
+
+  it('setSubjectAttributes refuses the bag, and takes the row it wrote away', async () => {
+    const { attrDeletes, mock } = uuidStore()
+    const a = new IamPrismaAdapter<string, string, string, string>(mock)
+
+    const err = await a.setSubjectAttributes(upper, { suspended: true }).then(
+      () => undefined,
+      (e: unknown) => e,
+    )
+    expect(hasIamErrorCode(err, 'IAM_ENGINE_PARAM_INVALID') && err.meta).toEqual({
+      name: 'subjectId',
+      reason: 'collides',
+    })
+    expect(attrDeletes).toEqual([{ subjectId: upper.toLowerCase() }])
+  })
+
+  it('CONTROL: a lower-case id is stored and read as asked', async () => {
+    const { mock } = uuidStore()
+    const a = new IamPrismaAdapter<string, string, string, string>(mock)
+    await a.saveRole({ id: 'banned', name: 'Banned', permissions: [] })
+    await a.assignRole(upper.toLowerCase(), 'banned')
+    await a.setSubjectAttributes(upper.toLowerCase(), { suspended: true })
+    expect(await a.getSubjectRoles(upper.toLowerCase())).toEqual(['banned'])
   })
 })
 

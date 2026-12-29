@@ -12,7 +12,8 @@ function makeClient(): { client: IamPrisma.ILike; created: Row[] } {
     accessAssignment: {
       create: vi.fn(async ({ data }: { data: Row }) => {
         created.push(data)
-        return { createdAt: 0, id: 'a1', roleId: '', scope: null, subjectId: '' }
+        // The row as stored, as Prisma's `create` returns it.
+        return { createdAt: 0, id: 'a1', roleId: '', scope: null, subjectId: '', ...data }
       }),
       deleteMany: vi.fn(async () => ({ count: 0 })),
       findMany: vi.fn(async () => []),
@@ -83,4 +84,45 @@ describe('IamPrismaAdapter.withClient rebinds writes onto the given client', () 
 
     expect(adapter.withClient(tx.client)).not.toBe(adapter)
   })
+})
+
+// SECURITY: inside a transaction of yours, a grant another connection committed meanwhile fails the create with P2002.
+// The read after it saw the transaction's snapshot on MySQL, so the call threw a misleading `collides`, and on Postgres
+// it failed with a raw "current transaction is aborted".
+describe('IamPrismaAdapter on a transaction client, when another connection stores the same grant first', () => {
+  const raced = (snapshotRead: 'empty' | 'aborted') => {
+    const tx = makeClient()
+    const p2002 = Object.assign(new Error('Unique constraint failed on the fields: (`subjectId`,`roleId`,`scope`)'), {
+      code: 'P2002',
+    })
+    tx.client.accessAssignment.create = vi.fn(async () => {
+      throw p2002
+    })
+    let reads = 0
+    tx.client.accessAssignment.findMany = vi.fn(async () => {
+      // The reads before the create see nothing; on Postgres any read after the failed create is refused.
+      if (reads++ >= 2 && snapshotRead === 'aborted') throw new Error('current transaction is aborted')
+      return []
+    })
+    return { p2002, tx }
+  }
+
+  it.each(['empty', 'aborted'] as const)(
+    'throws an error that says the grant was committed meanwhile and the transaction should run again (%s read)',
+    async (snapshotRead) => {
+      const { p2002, tx } = raced(snapshotRead)
+      const err = await new IamPrismaAdapter(makeClient().client)
+        .withClient(tx.client)
+        .assignRole('u1', 'editor')
+        .then(
+          () => undefined,
+          (e: unknown) => e,
+        )
+      expect(err).toBeInstanceOf(Error)
+      expect({ cause: (err as Error).cause, message: (err as Error).message }).toEqual({
+        cause: p2002,
+        message: expect.stringContaining('run the transaction again'),
+      })
+    },
+  )
 })

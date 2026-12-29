@@ -265,10 +265,13 @@ function provenance(actor: string | undefined): {
  * ```ts
  * const engine = new IamEngine({ adapter: new IamPrismaAdapter(prisma) })
  *
- * await prisma.$transaction(async (tx) => {
- *   const scoped = new IamPrismaAdapter(prisma).withClient(tx)
- *   await scoped.createRole(role)
+ * // Writes go through `engine.admin`, which clears the engine's caches, or a check reads the old role for cacheTTL.
+ * const pending = await prisma.$transaction(async (tx) => {
+ *   const perms = engine.withTransaction(tx)
+ *   await perms.admin.saveRole(role)
+ *   return perms.pending
  * })
+ * await pending.flush() // invalidate and broadcast only after the commit
  * ```
  */
 export class IamPrismaAdapter<
@@ -664,12 +667,23 @@ export class IamPrismaAdapter<
         .exact
     )
       return
+    let written: unknown
     try {
-      await this._prisma.accessAssignment.create({ data: { ...key, ...provenance(opts?.actor).create } })
+      written = await this._prisma.accessAssignment.create({ data: { ...key, ...provenance(opts?.actor).create } })
     } catch (err) {
       // Unknown role: translate so the refusal reads the same on every adapter (driver error kept as `cause`).
       if (isForeignKeyViolation(err)) throw iamUnknownRoleError('prisma', err)
       if (!isUniqueConstraintViolation(err)) throw err
+      // A client without `$transaction` is the `tx` of a transaction of yours. A read there cannot tell whether the
+      // racing grant is this one: MySQL answers from the transaction's snapshot, which lacks it, so the call threw a
+      // misleading `collides`, and Postgres refuses any statement after the failed create.
+      if (typeof Reflect.get(this._prisma, '$transaction') !== 'function') {
+        throw new Error(
+          '[@gentleduck/iam:prisma] another connection committed this grant while your transaction ran, so the ' +
+            'create failed on the unique key: run the transaction again',
+          { cause: err },
+        )
+      }
       // A racing writer stored the grant first. Success when it is this grant; where the key folds it can be another
       // spelling of it, which no read counts as this one, so the grant asked for would not be stored.
       const held = grantsOf(
@@ -681,6 +695,7 @@ export class IamPrismaAdapter<
       )
       if (!held.exact) iamRefuseOtherSpelling(held.other ?? 'subjectId')
     }
+    await this._refuseGrantWrittenOtherwise(written, key)
     // SECURITY: a role deleted between the lookup and the create leaves a grant without a role where no key refuses it,
     // and the grant goes to its holder again with a role created later under that id. Read after the create, the role
     // is either still stored, so its delete takes the grant with it, or gone, so the grants of it go here.
@@ -698,7 +713,9 @@ export class IamPrismaAdapter<
    * every check of the stored rows: only the column can tell that it takes them for one. So each subject is read again
    * inside the transaction, after the rows before it, which a column that folds answers it with, and the refusal rolls
    * them back. A client without `$transaction`, as the `tx` of a transaction of yours, writes on it, and your rollback
-   * undoes them.
+   * undoes them. Where `$transaction` refuses an interactive transaction, as Neon's HTTP adapter and the old Data Proxy
+   * do, the rows are written one by one on the client, and a refused row takes back the rows this call wrote before it,
+   * as does a role deleted once the batch has written: so the batch is atomic only where interactive transactions run.
    * WARN: Prisma ends an interactive transaction after 5 seconds by default, so a batch that takes longer fails whole.
    * A grant another writer stores meanwhile fails it with Prisma's `P2002`, where `assignRole` takes it as success.
    * @returns Indices of the rows this call created.
@@ -714,7 +731,9 @@ export class IamPrismaAdapter<
     for (const roleId of roleIds) iamAssertRoleExists('prisma', await this._roleIsStored(roleId))
     const subjectIds = [...new Set<string>(rows.map((r) => r.subjectId))]
     for (const subjectId of subjectIds) await this._refuseOtherSpellingOfSubject(subjectId)
-    const created = await this._inTransaction((adapter) => adapter._createGrants(rows, subjectIds.length > 1))
+    const created = await this._inTransaction((adapter, undo) =>
+      adapter._createGrants(rows, subjectIds.length > 1, undo),
+    )
     // SECURITY: as in `assignRole`, read after the writes are committed. A role deleted since its lookup leaves grants
     // without a role where no key refuses them, and they go to their holders again with a role created later. Every
     // role is read before the refusal, so the grants of each one gone are taken away, not only the first one's.
@@ -724,17 +743,39 @@ export class IamPrismaAdapter<
       await this._prisma.accessAssignment.deleteMany({ where: { roleId } })
       gone = true
     }
-    if (gone) throw iamUnknownRoleError('prisma')
-    return created
+    if (!gone) return created
+    // SECURITY: the refusal tells the engine nothing was written, so it sends no `role.assigned`. The rows this call
+    // created of the roles still stored go too, or they stayed in force with no event in the audit log.
+    for (const index of created) {
+      const r = rows[index]
+      if (r === undefined) continue
+      await this._prisma.accessAssignment.deleteMany({
+        where: { roleId: r.roleId, scope: r.scope ?? null, subjectId: r.subjectId },
+      })
+    }
+    throw iamUnknownRoleError('prisma')
   }
 
-  /** Runs `write` in one `$transaction` of this client, or on the client where it has none, as a `tx` has not. */
+  /**
+   * Runs `write` in one `$transaction` of this client, or on the client where it has none, as a `tx` has not.
+   * Where `$transaction` refuses an interactive transaction before it runs `write`, as Neon's HTTP adapter and the old
+   * Data Proxy do, nothing is written, and `write` runs on the client with `undo`: no rollback takes its rows away.
+   */
   private async _inTransaction<T>(
-    write: (adapter: IamPrismaAdapter<TAction, TResource, TRole, TScope, TPrisma>) => Promise<T>,
+    write: (adapter: IamPrismaAdapter<TAction, TResource, TRole, TScope, TPrisma>, undo: boolean) => Promise<T>,
   ): Promise<T> {
     const begin: unknown = Reflect.get(this._prisma, '$transaction')
-    if (typeof begin !== 'function') return write(this)
-    return (await begin.call(this._prisma, (tx: unknown) => write(this.withClient(tx)))) as T
+    if (typeof begin !== 'function') return write(this, false)
+    let started = false
+    try {
+      return (await begin.call(this._prisma, (tx: unknown) => {
+        started = true
+        return write(this.withClient(tx), false)
+      })) as T
+    } catch (err) {
+      if (started) throw err
+    }
+    return write(this, true)
   }
 
   /**
@@ -744,8 +785,32 @@ export class IamPrismaAdapter<
   private async _createGrants(
     rows: readonly IamAdapter.IAssignRow<TRole, TScope>[],
     recheck: boolean,
+    undo: boolean,
   ): Promise<number[]> {
     const created: number[] = []
+    try {
+      await this._createGrantsInto(created, rows, recheck)
+    } catch (err) {
+      // SECURITY: with no transaction to roll back, the rows written before a refused one stayed in force with no
+      // event, so they are taken away again.
+      for (const index of undo ? created : []) {
+        const r = rows[index]
+        if (r === undefined) continue
+        await this._prisma.accessAssignment.deleteMany({
+          where: { roleId: r.roleId, scope: r.scope ?? null, subjectId: r.subjectId },
+        })
+      }
+      throw err
+    }
+    return created
+  }
+
+  /** The loop of {@link IamPrismaAdapter._createGrants}, pushing to `created` the index of each row it creates. */
+  private async _createGrantsInto(
+    created: number[],
+    rows: readonly IamAdapter.IAssignRow<TRole, TScope>[],
+    recheck: boolean,
+  ): Promise<void> {
     const seen = new Set<string>()
     for (const [index, r] of rows.entries()) {
       if (recheck && index > 0 && !seen.has(r.subjectId)) await this._refuseOtherSpellingOfSubject(r.subjectId)
@@ -754,8 +819,9 @@ export class IamPrismaAdapter<
       const stored = await this._prisma.accessAssignment.findMany({ where: key })
       const held = grantsOf(stored, r.subjectId, r.roleId, key.scope, 'scope')
       if (held.exact) continue
+      let written: unknown
       try {
-        await this._prisma.accessAssignment.create({ data: { ...key, ...provenance(r.opts?.actor).create } })
+        written = await this._prisma.accessAssignment.create({ data: { ...key, ...provenance(r.opts?.actor).create } })
       } catch (err) {
         if (isForeignKeyViolation(err)) throw iamUnknownRoleError('prisma', err)
         // A grant of another spelling holds the key, as an earlier row's can: refused, and the transaction rolls back.
@@ -763,9 +829,9 @@ export class IamPrismaAdapter<
         if (isUniqueConstraintViolation(err) && held.other !== undefined) iamRefuseOtherSpelling(held.other)
         throw err
       }
+      await this._refuseGrantWrittenOtherwise(written, key)
       created.push(index)
     }
-    return created
   }
 
   /**
@@ -779,6 +845,38 @@ export class IamPrismaAdapter<
     if (rows.some((row) => !iamIsExactId(row.subjectId, subjectId))) iamRefuseOtherSpelling('subjectId')
     // Throws for a bag of another spelling.
     await this._readStoredAttributes(subjectId)
+  }
+
+  /**
+   * Refuses, and deletes, a grant `create` stored under another spelling than `key`.
+   * SECURITY: a Postgres `uuid` column stores a capitalised id in lower case, and a `citext` one keeps the spelling
+   * asked yet compares without case, so the row a check reads is not the one asked for: every read compares the subject
+   * and the scope exactly. A ban given to `0190E4F2-...` was stored, reported done, and never read.
+   */
+  private async _refuseGrantWrittenOtherwise(
+    written: unknown,
+    key: { readonly roleId: string; readonly scope: string | null; readonly subjectId: string },
+  ): Promise<void> {
+    if (typeof written !== 'object' || written === null) return
+    const row = written as Partial<IamPrisma.IAssignmentRow> & { readonly id?: unknown }
+    const otherwise =
+      typeof row.subjectId === 'string' && !iamIsExactId(row.subjectId, key.subjectId)
+        ? 'subjectId'
+        : typeof row.roleId === 'string' && !iamIsExactId(row.roleId, key.roleId)
+          ? 'roleId'
+          : row.scope !== undefined &&
+              row.scope !== key.scope &&
+              !(typeof row.scope === 'string' && typeof key.scope === 'string' && iamIsExactId(row.scope, key.scope))
+            ? 'scope'
+            : undefined
+    if (otherwise === undefined) return
+    await this._prisma.accessAssignment.deleteMany({
+      where:
+        typeof row.id === 'string'
+          ? { id: row.id }
+          : { roleId: row.roleId ?? key.roleId, scope: row.scope ?? null, subjectId: row.subjectId ?? key.subjectId },
+    })
+    iamRefuseOtherSpelling(otherwise)
   }
 
   /** Whether a role is stored under exactly `id`. */
@@ -936,11 +1034,22 @@ export class IamPrismaAdapter<
     // A stored number is written again here, and the query engine can keep it as another, so the merge is checked too.
     iamAssertAttributeNumbersKept('prisma', subjectId, merged)
     const who = provenance(opts?.actor)
-    await this._prisma.accessSubjectAttr.upsert({
+    const written: unknown = await this._prisma.accessSubjectAttr.upsert({
       where: { subjectId },
       create: { subjectId, data: merged, ...who.create },
       update: { data: merged, ...who.update },
     })
+    // SECURITY: a bag a `uuid` column stored in lower case is no bag of this subject: see `_refuseGrantWrittenOtherwise`.
+    // The read above found none, so the upsert created this row, and it goes.
+    const keptAs: unknown =
+      typeof written === 'object' && written !== null ? Reflect.get(written, 'subjectId') : undefined
+    if (typeof keptAs === 'string' && !iamIsExactId(keptAs, subjectId)) {
+      const deleteMany: unknown = Reflect.get(this._prisma.accessSubjectAttr, 'deleteMany')
+      if (typeof deleteMany === 'function') {
+        await Reflect.apply(deleteMany, this._prisma.accessSubjectAttr, [{ where: { subjectId: keptAs } }])
+      }
+      iamRefuseOtherSpelling('subjectId')
+    }
   }
 }
 
