@@ -12,7 +12,7 @@ import { createIam } from '@gentleduck/iam/core'
 export const access = createIam({
   actions: ['create', 'read', 'update', 'delete', 'export', 'approve', 'manage'] as const,
   resources: ['post', 'comment', 'user', 'report', 'expense', 'billing'] as const,
-  roles: ['viewer', 'editor', 'admin', 'author', 'auditor', 'suspended'] as const,
+  roles: ['viewer', 'editor', 'admin', 'author', 'auditor', 'suspended', 'banned'] as const,
   scopes: ['org-1', 'org-2'] as const,
 })
 ```
@@ -301,21 +301,28 @@ It is a list of what is safe, so a field you add next month is closed until you 
 A cross-cutting veto. Give the person a role that grants nothing, and aim a deny policy at it. Under the default `policyCombine: 'and'`, one deny is final.
 
 ```ts
-// Grants nothing. The policy below looks for it.
+// Grant nothing. The policy below looks for them: `suspended` in one org, `banned` everywhere.
 export const suspended = access.defineRole('suspended').build()
+export const banned = access.defineRole('banned').build()
 
 export const suspensionPolicy = access
   .definePolicy('suspension')
   .name('Suspended subjects can do nothing')
-  .target({ roles: ['suspended'] })
+  .target({ roles: ['suspended', 'banned'] })
   // Every action, so one you add to the config later is denied too.
   .rule('deny-all', (r) => r.deny().on('*').of('*'))
   .build()
 
-await engine.admin.assignRole('user-bob', 'suspended')
-// and to lift it
-await engine.admin.revokeRole('user-bob', 'suspended')
+// In one org, and to lift it
+await engine.admin.assignRole('user-bob', 'suspended', 'org-2')
+await engine.admin.revokeRole('user-bob', 'suspended', 'org-2')
+
+// Everywhere, and to lift it
+await engine.admin.assignRole('user-bob', 'banned')
+await engine.admin.revokeRole('user-bob', 'banned')
 ```
+
+The ban everywhere has a role of its own because a revoke with no scope takes the role at every scope. Lifting a `suspended` given with no scope would also lift the suspension in `org-2`. Up to 6.0.0 this recipe used `suspended` for both.
 
 The target keeps the policy away from everybody else, so it needs no allow rule. That is the point of using a role here: a policy that reads a `status` attribute covers everyone, has to allow everyone who is not suspended, and that allow is a grant on every pair no role grants.
 
