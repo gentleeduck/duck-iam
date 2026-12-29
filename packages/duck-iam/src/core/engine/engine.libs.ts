@@ -397,8 +397,8 @@ const MAX_COPY_DEPTH = 1024
  * the copy being made.
  * SECURITY: every own text key is copied, one that is not enumerable too, as a condition reads it, also a field of a list
  * other than its items. A deny on such a key missed in the copy. The copy holds it as a plain, enumerable field, so a
- * spread of the copy keeps it too. An object of a class, a list of one too, is kept, as a condition reads its getters,
- * which a copy lacks. An object without a prototype is copied too. Rows of `node:sqlite` have none, and so does anything made with
+ * spread of the copy keeps it too. An object of a class is kept, as a condition reads its getters, which a copy lacks;
+ * a list of one is copied, as {@link copyList} says. An object without a prototype is copied too. Rows of `node:sqlite` have none, and so does anything made with
  * `Object.create(null)`. A value nested more than {@link MAX_COPY_DEPTH} levels deep is refused with
  * `IAM_VALIDATION_FAILED`, before the calls run out of stack, which threw a `RangeError` wherever it was caught.
  * PERF: a path rather than a map of everything copied, which made a copy take twice as long. A subject is shallow, and
@@ -415,32 +415,7 @@ function copyPlain(value: unknown, path: object[], copies: unknown[]): unknown {
     })
   }
   const proto = Object.getPrototypeOf(value)
-  if (Array.isArray(value)) {
-    // SECURITY: a list of a class, as a subclass of `Array` makes, is kept, as any other object of a class is. A
-    // condition reads its getters too, as `tags.owner`, and a copy has none.
-    if (proto !== Array.prototype) return value
-    const list: unknown[] = []
-    path.push(value)
-    copies.push(list)
-    // SECURITY: every own field of the list, as a condition reads `tags.owner` on it too. The indices come first, in
-    // order, then `length`, then the other fields, so a list with no hole and no other field is copied item by item.
-    // PERF: one with holes is copied by the fields it holds, so a list of length 2 ** 32 - 1 with one item costs one.
-    const keys = Object.getOwnPropertyNames(value)
-    const length = value.length
-    if (keys.length === length + 1 && keys[length] === 'length') {
-      for (let i = 0; i < length; i++) list.push(copyPlain(value[i], path, copies))
-    } else {
-      for (let i = 0; i < keys.length; i++) {
-        const key = keys[i] as string
-        if (key !== 'length')
-          put(list as unknown as Record<string, unknown>, key, copyPlain(Reflect.get(value, key), path, copies))
-      }
-      list.length = length
-    }
-    path.pop()
-    copies.pop()
-    return list
-  }
+  if (Array.isArray(value)) return copyList(value, proto, path, copies)
   if (proto !== Object.prototype && proto !== null) return value
   const copy: Record<string, unknown> = proto === null ? Object.create(null) : {}
   path.push(value)
@@ -459,6 +434,56 @@ function copyPlain(value: unknown, path: object[], copies: unknown[]): unknown {
   path.pop()
   copies.pop()
   return copy
+}
+
+/**
+ * {@link copyPlain} of a list: a new plain list, with every own field of `value`, its items and any other, as a
+ * condition reads `tags.owner` on it too. A list of a class, as a subclass of `Array` makes, is copied so too, with what
+ * a getter of its class answers, read once, as an own field. One from another realm, as `node:vm` makes, is copied as
+ * any list is.
+ * SECURITY: the copy is always new, so what a hook writes to it reaches neither the caller nor the cached subject. And a
+ * condition reads on the copy what {@link readField} reads on `value`: a getter of the class reads what it answers, a
+ * getter that throws denies the check, and a field of the class that is a value, which `readField` refuses, is refused
+ * here with `IAM_VALIDATION_FAILED`, also when no condition reads it.
+ * PERF: the indices come first among the own fields, in order, then `length`, then the others, so a list with no hole
+ * and no other field is copied item by item. One with holes is copied by the fields it holds, so a list of length
+ * `2 ** 32 - 1` with one item costs one.
+ */
+function copyList(value: unknown[], proto: object | null, path: object[], copies: unknown[]): unknown[] {
+  const list: unknown[] = []
+  const to = list as unknown as Record<string, unknown>
+  path.push(value)
+  copies.push(list)
+  const keys = Object.getOwnPropertyNames(value)
+  const length = value.length
+  if (keys.length === length + 1 && keys[length] === 'length') {
+    for (let i = 0; i < length; i++) list.push(copyPlain(value[i], path, copies))
+  } else {
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i] as string
+      if (key !== 'length') put(to, key, copyPlain(Reflect.get(value, key), path, copies))
+    }
+    list.length = length
+  }
+  // Up to the `Array.prototype` of any realm, which is a list itself, as a class's prototype is not.
+  for (let from = proto; from !== null && from !== Object.prototype && !Array.isArray(from); ) {
+    for (const key of Object.getOwnPropertyNames(from)) {
+      if (BLOCKED_SEGMENTS.has(key) || Object.hasOwn(to, key)) continue
+      const field = Object.getOwnPropertyDescriptor(from, key)
+      if (field?.get !== undefined) {
+        put(to, key, copyPlain(Reflect.get(value, key), path, copies))
+      } else if (field !== undefined && field.value != null && typeof field.value !== 'function') {
+        throwIamError('IAM_VALIDATION_FAILED', {
+          issues: [`a list of a class inherits \`${key}\` as a value, which a condition cannot read`],
+          kind: 'request',
+        })
+      }
+    }
+    from = Object.getPrototypeOf(from)
+  }
+  path.pop()
+  copies.pop()
+  return list
 }
 
 /**

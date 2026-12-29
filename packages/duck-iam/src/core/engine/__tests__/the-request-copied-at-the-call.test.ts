@@ -1,3 +1,4 @@
+import { runInNewContext } from 'node:vm'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
 import type { AccessControl, IamRequest } from '../../types'
@@ -193,9 +194,12 @@ describe.each(MODES)('%s: a list that holds more than its items', (mode) => {
 
   it('with a length of 2 ** 32 - 1 and one item, is copied by the item', async () => {
     const { engine, errors } = build(mode, 'resource.attributes.tags.owner', 'u2', { beforeEvaluate: identity })
-    const tags: unknown[] = []
+    const tags: string[] = []
     tags[2 ** 32 - 2] = 'news'
-    const resource = { attributes: { tags: Object.assign(tags, { owner: 'u2' }) }, type: 'post' }
+    const resource = {
+      attributes: { tags: Object.assign(tags, { owner: 'u2' }) },
+      type: 'post',
+    } as IamRequest.IResource
     const started = Date.now()
     expect(await engine.can('u1', 'read', resource)).toBe(false)
     expect(Date.now() - started).toBeLessThan(1000)
@@ -203,9 +207,96 @@ describe.each(MODES)('%s: a list that holds more than its items', (mode) => {
   })
 })
 
+describe.each(MODES)('%s: a list of a class, or from another realm', (mode) => {
+  class Roles extends Array<string> {
+    get banned(): boolean {
+      return this.includes('banned')
+    }
+  }
+  const LISTS: [what: string, make: (items: string[]) => string[]][] = [
+    ['a list of a class', (items) => Roles.from(items)],
+    ['a list from another realm', (items) => runInNewContext(JSON.stringify(items)) as string[]],
+  ]
+  const push = (list: unknown, item: string) => void (list as string[]).push(item)
+  const WRITERS: [what: string, wire: (write: (req: IamRequest.IAccessRequest) => void) => object][] = [
+    [
+      '`beforeEvaluate`',
+      (write) => ({
+        beforeEvaluate: (req: IamRequest.IAccessRequest) => {
+          write(req)
+          return req
+        },
+      }),
+    ],
+    ['`afterEvaluate`', (write) => ({ afterEvaluate: write })],
+  ]
+
+  it.each(LISTS)('%s that a hook pushes to is new, in the subject the engine holds', async (_what, make) => {
+    for (const [what, wire] of WRITERS) {
+      const { adapter } = build(mode, 'subject.attributes.groups', 'none')
+      vi.spyOn(adapter, 'getSubjectAttributes').mockImplementation(async () => ({ groups: make(['staff']) }))
+      vi.spyOn(adapter, 'getSubjectRoles').mockImplementation(async () => make(['viewer']))
+      const hooks: IamEngineTypes.IHooks<string, string, string> = wire((req) => {
+        push(req.subject.attributes.groups, 'admins')
+        push(req.subject.roles, 'admin')
+      })
+      const engine = new IamEngine<string, string, string, string, AccessControl.Mode>({ adapter, hooks, mode })
+      const resource = { attributes: {}, type: 'post' }
+      await engine.can('u1', 'delete', resource)
+      delete hooks.beforeEvaluate
+      const seen: unknown[] = []
+      hooks.afterEvaluate = (req) => void seen.push([...(req.subject.attributes.groups as string[])])
+      expect([what, await engine.can('u1', 'delete', resource)]).toEqual([what, false])
+      expect([what, seen]).toEqual([what, [['staff']]])
+      expect([what, await engine.getEffectiveRoles('u1')]).toEqual([what, ['viewer']])
+    }
+  })
+
+  it.each(LISTS)('%s that a hook pushes to is new, in the subject the caller built', async (_what, make) => {
+    for (const [what, wire] of WRITERS) {
+      const { adapter } = build(mode, 'subject.attributes.groups', 'none')
+      const engine = new IamEngine<string, string, string, string, AccessControl.Mode>({
+        adapter,
+        hooks: wire((req) => {
+          push(req.subject.attributes.groups, 'admins')
+          push(req.subject.roles, 'admin')
+        }),
+        mode,
+      })
+      const subject = { attributes: { groups: make(['staff']) }, id: 'u1', roles: make(['viewer']) }
+      await engine.authorize({ action: 'delete', resource: { attributes: {}, type: 'post' }, subject })
+      expect([what, [...subject.roles], [...subject.attributes.groups]]).toEqual([what, ['viewer'], ['staff']])
+    }
+  })
+
+  it('of a class, has a deny on its getter apply on every path', async () => {
+    for (const hooks of [{}, { beforeEvaluate: identity }, { afterEvaluate: () => undefined }]) {
+      const { adapter, engine, errors } = build(mode, 'subject.attributes.groups.banned', true, hooks)
+      vi.spyOn(adapter, 'getSubjectAttributes').mockImplementation(async () => ({ groups: Roles.from(['banned']) }))
+      const resource = { attributes: {}, type: 'post' }
+      const subject = { attributes: { groups: Roles.from(['banned']) }, id: 'u1', roles: ['viewer'] }
+      expect(await engine.can('u1', 'read', resource)).toBe(false)
+      expect(allowedOf(await engine.authorize({ action: 'read', resource, subject }))).toBe(false)
+      expect(await engine.permissions('u1', [{ action: 'read', resource: 'post' }])).toEqual({ 'read:post': false })
+      const free = { ...subject, attributes: { groups: Roles.from(['staff']) } }
+      expect(allowedOf(await engine.authorize({ action: 'read', resource, subject: free }))).toBe(true)
+      expect(errors).toEqual([])
+    }
+  })
+
+  it('of a class with a field that is a value, is refused', async () => {
+    class Tagged extends Array<string> {}
+    ;(Tagged.prototype as unknown as { owner: string }).owner = 'u2'
+    const { engine, errors } = build(mode, 'resource.attributes.tags.owner', 'u3')
+    const resource = { attributes: { tags: Tagged.from(['news']) }, type: 'post' } as IamRequest.IResource
+    expect(await engine.can('u1', 'read', resource)).toBe(false)
+    expect(errors).toMatchObject([{ code: 'IAM_VALIDATION_FAILED' }])
+  })
+})
+
 describe.each(MODES)('%s: a hook that writes to the request', (mode) => {
   const redact = (req: IamRequest.IAccessRequest) => {
-    const subject = req.subject as { attributes: Record<string, unknown>; roles: string[] }
+    const subject = req.subject as unknown as { attributes: Record<string, unknown>; roles: string[] }
     delete subject.attributes.email
     subject.roles.push('admin')
     delete (req.resource.attributes as Record<string, unknown>).secret
