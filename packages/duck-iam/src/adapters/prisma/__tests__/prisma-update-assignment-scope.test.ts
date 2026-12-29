@@ -163,3 +163,48 @@ describe('updateAssignmentScope source check', () => {
     expect(assignments[0]).toMatchObject({ scope: 'org-2' })
   })
 })
+
+describe('updateAssignmentScope onto a scope that already holds the grant', () => {
+  // SECURITY: the move deleted the target row, then updated the source. A crash or a live check between the two found
+  // the ban at neither scope, and a revoke of the source between them left the subject with no ban and `false`.
+  it('keeps the target row, deletes the source, and never removes the grant at the target', async () => {
+    const { adapter, assignments } = makeMock([
+      { roleId: 'editor', scope: 'org-1', subjectId: 'sub-1' },
+      { roleId: 'editor', scope: 'org-2', subjectId: 'sub-1' },
+    ])
+    const deleted: unknown[] = []
+    const prisma = (adapter as unknown as { _prisma: { accessAssignment: { deleteMany: (a: never) => unknown } } })
+      ._prisma
+    const deleteMany = prisma.accessAssignment.deleteMany
+    prisma.accessAssignment.deleteMany = (args: never) => {
+      deleted.push((args as { where: unknown }).where)
+      return deleteMany(args)
+    }
+
+    expect(await adapter.updateAssignmentScope('sub-1', 'editor', 'org-1', 'org-2')).toBe(true)
+    expect(deleted).toEqual([{ roleId: 'editor', scope: 'org-1', subjectId: 'sub-1' }])
+    expect(assignments).toEqual([expect.objectContaining({ id: 'a2', scope: 'org-2' })])
+  })
+
+  it('answers false, and keeps the target, when a revoke took the source meanwhile', async () => {
+    const { adapter, assignments } = makeMock([
+      { roleId: 'editor', scope: 'org-1', subjectId: 'sub-1' },
+      { roleId: 'editor', scope: 'org-2', subjectId: 'sub-1' },
+    ])
+    const prisma = (
+      adapter as unknown as {
+        _prisma: { accessAssignment: { findMany: (a: { where: { scope: unknown } }) => Promise<unknown[]> } }
+      }
+    )._prisma
+    const findMany = prisma.accessAssignment.findMany
+    prisma.accessAssignment.findMany = async (args) => {
+      const rows = await findMany(args)
+      // The revoke of the source lands once the target has been read.
+      if (args.where.scope === 'org-2') await adapter.revokeRole('sub-1', 'editor', 'org-1')
+      return rows
+    }
+
+    expect(await adapter.updateAssignmentScope('sub-1', 'editor', 'org-1', 'org-2')).toBe(false)
+    expect(assignments).toEqual([expect.objectContaining({ id: 'a2', scope: 'org-2' })])
+  })
+})

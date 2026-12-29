@@ -1712,6 +1712,72 @@ describe('assertWritableId and assertWritableRow, on the provider the client nam
   })
 })
 
+// SECURITY: the grant writes and the saves checked no length, so MySQL's varchar(191) cut a longer subject id, role id
+// or scope, which could fold two grants into one or move a ban to a shorter scope.
+describe('on MySQL, every write refuses a value its varchar(191) column would cut, before it writes', () => {
+  const long = 'x'.repeat(192)
+  const writes = (a: IamPrismaAdapter<string, string, string, string>) =>
+    ({
+      'assignRole actor': () => a.assignRole('u1', 'editor', 'org-1', { actor: long }),
+      'assignRole scope': () => a.assignRole('u1', 'editor', long),
+      'assignRole subjectId': () => a.assignRole(long, 'editor'),
+      'assignRoleMany scope': () =>
+        a.assignRoleMany([
+          { roleId: 'editor', scope: 'org-1', subjectId: 'u1' },
+          { roleId: 'editor', scope: long, subjectId: 'u2' },
+        ]),
+      'assignRoleMany subjectId': () => a.assignRoleMany([{ roleId: 'editor', subjectId: long }]),
+      'savePolicy id': () => a.savePolicy({ algorithm: 'deny-overrides', id: long, name: 'P', rules: [] }),
+      'saveRole name': () => a.saveRole({ id: 'viewer', name: long, permissions: [] }),
+      'setSubjectAttributes subjectId': () => a.setSubjectAttributes(long, { suspended: true }),
+      'updateAssignmentScope actor': () => a.updateAssignmentScope('u1', 'editor', undefined, 'org-2', long),
+      'updateAssignmentScope toScope': () => a.updateAssignmentScope('u1', 'editor', undefined, long),
+    }) as const
+
+  it.each(Object.keys(writes(new IamPrismaAdapter(makePrismaMock()))))('%s', async (name) => {
+    const mock = Object.assign(makePrismaMock(), { _activeProvider: 'mysql' })
+    const a = new IamPrismaAdapter<string, string, string, string>(mock)
+    await a.saveRole({ id: 'editor', name: 'Editor', permissions: [] })
+    await a.assignRole('u1', 'editor')
+    const before = mock.accessAssignment.create.mock.calls.length
+
+    const err = await writes(a)
+      [name as keyof ReturnType<typeof writes>]()
+      .then(
+        () => undefined,
+        (e: unknown) => e,
+      )
+    expect(hasIamErrorCode(err, 'IAM_ENGINE_PARAM_INVALID') && err.meta).toMatchObject({
+      length: 192,
+      reason: 'too-long',
+    })
+    expect({
+      attrs: mock.accessSubjectAttr.upsert.mock.calls.length,
+      created: mock.accessAssignment.create.mock.calls.length - before,
+      grants: await a.getSubjectRoles('u1'),
+      policies: mock.accessPolicy.upsert.mock.calls.length,
+      roles: mock.accessRole.upsert.mock.calls.length,
+    }).toEqual({ attrs: 0, created: 0, grants: ['editor'], policies: 0, roles: 1 })
+  })
+
+  // MySQL's utf8mb4 varchar counts characters, where a JavaScript string's length counts UTF-16 code units.
+  it('counts characters as MySQL does, so 191 astral characters fit and 192 do not', () => {
+    const a = new IamPrismaAdapter(Object.assign(makePrismaMock(), { _activeProvider: 'mysql' }))
+    const refusal = (id: string) => {
+      try {
+        a.assertWritableId('role', id)
+        return 'ok'
+      } catch (err) {
+        return hasIamErrorCode(err, 'IAM_ENGINE_PARAM_INVALID') ? err.meta : String(err)
+      }
+    }
+    expect([refusal('\u{1F986}'.repeat(191)), refusal('\u{1F986}'.repeat(192))]).toEqual([
+      'ok',
+      { length: 192, name: 'id', reason: 'too-long' },
+    ])
+  })
+})
+
 // SECURITY: Prisma's query engine parses a Json value's numbers and keeps some that need 16 or 17 digits as a
 // neighbour, on every provider. A `lt 0.1 + 0.2` was stored as `lt 0.3`.
 describe('a Json number the query engine would keep as another is refused before the write', () => {

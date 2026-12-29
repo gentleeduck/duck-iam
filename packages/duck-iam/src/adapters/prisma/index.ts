@@ -343,8 +343,22 @@ export class IamPrismaAdapter<
       if (indexed && this._provider() !== 'sqlite') iamAssertPgKeyFits(name, value)
       return
     }
-    if (value.length > 191)
-      throwIamError('IAM_ENGINE_PARAM_INVALID', { name, reason: 'too-long', length: value.length })
+    // MySQL's utf8mb4 varchar counts characters, a JavaScript length UTF-16 code units, so a pair counts once.
+    if (value.length <= 191) return
+    const length = characterCount(value)
+    if (length > 191) throwIamError('IAM_ENGINE_PARAM_INVALID', { name, reason: 'too-long', length })
+  }
+
+  /**
+   * Refuses a grant's key and actor where the column cannot keep them, as {@link IamPrismaAdapter.assertWritableRow}
+   * does a row's. SECURITY: on MySQL a longer value was cut to 191 characters, which could fold two grants into one or
+   * move a ban to a shorter scope.
+   */
+  private _assertGrantFits(subjectId: string, roleId: string, scope: string | undefined, actor: string | undefined) {
+    this._assertFits('subjectId', subjectId, true)
+    this._assertFits('roleId', roleId, true)
+    if (scope !== undefined) this._assertFits('scope', scope, true)
+    if (actor !== undefined) this._assertFits('actor', actor, false)
   }
 
   /**
@@ -448,7 +462,7 @@ export class IamPrismaAdapter<
     opts?: IamAdapter.IActorOptions,
   ): Promise<void> {
     const row = iamSavablePolicyCopy('prisma', p)
-    assertJsonNumbersKept('policy', row)
+    this.assertWritableRow('policy', row, opts)
     await this._upsertRow(this._prisma.accessPolicy, row.id, fromPolicy(row), opts?.actor)
   }
 
@@ -497,7 +511,7 @@ export class IamPrismaAdapter<
     opts?: IamAdapter.IActorOptions,
   ): Promise<void> {
     const row = iamSavableRoleCopy('prisma', r)
-    assertJsonNumbersKept('role', row)
+    this.assertWritableRow('role', row, opts)
     await this._upsertRow(this._prisma.accessRole, row.id, fromRole(row), opts?.actor)
   }
 
@@ -636,6 +650,7 @@ export class IamPrismaAdapter<
   async assignRole(subjectId: string, roleId: TRole, scope?: TScope, opts?: IamAdapter.IAssignOptions): Promise<void> {
     iamAssertAssignableScope('prisma', scope)
     iamAssertNoAssignOptions('prisma', opts)
+    this._assertGrantFits(subjectId, roleId, scope, opts?.actor)
     // `relationMode = "prisma"` checks no foreign key on a create, so the role is looked up first, also before a stored
     // grant counts as done: one left by a deleted role is not a grant.
     iamAssertRoleExists('prisma', await this._roleIsStored(roleId))
@@ -692,6 +707,7 @@ export class IamPrismaAdapter<
     for (const r of rows) {
       iamAssertAssignableScope('prisma', r.scope)
       iamAssertNoAssignOptions('prisma', r.opts)
+      this._assertGrantFits(r.subjectId, r.roleId, r.scope, r.opts?.actor)
     }
     if (rows.length === 0) return []
     const roleIds = [...new Set<string>(rows.map((r) => r.roleId))]
@@ -783,7 +799,11 @@ export class IamPrismaAdapter<
    * SECURITY: only a grant of exactly this subject, role and scope moves. A grant of another spelling of any of them at
    * either scope is refused, since the delete and the update below would reach it. See
    * {@link IamPrismaAdapter._findExact}.
-   * @returns `false` when no row of exactly `(subjectId, roleId, fromScope)` exists.
+   * SECURITY: onto a scope that already holds the grant, the source row is deleted and the target kept, as a Prisma
+   * grant holds no terms but its key. The move deleted the target and then updated the source, so a crash or a check
+   * between the two found the grant at neither scope, and a revoke of the source between them took the subject's last
+   * grant with the answer `false`.
+   * @returns `false` when no row of exactly `(subjectId, roleId, fromScope)` exists, or none was left to move or delete.
    */
   async updateAssignmentScope(
     subjectId: string,
@@ -794,6 +814,8 @@ export class IamPrismaAdapter<
   ): Promise<boolean> {
     iamAssertAssignableScope('prisma', fromScope, 'lookup')
     iamAssertAssignableScope('prisma', toScope)
+    if (toScope !== undefined) this._assertFits('scope', toScope, true)
+    if (actor !== undefined) this._assertFits('actor', actor, false)
     const from = fromScope ?? null
     const to = toScope ?? null
     // Confirm the source row exists first, or a stale `fromScope` would delete the grant being moved onto.
@@ -823,11 +845,11 @@ export class IamPrismaAdapter<
       'as-kept',
     )
     if (targets.other !== undefined) iamRefuseOtherSpelling(targets.other)
-    if (!targetRows.some(isSource)) {
-      await this._prisma.accessAssignment.deleteMany({
-        where: { subjectId, roleId, scope: to },
-      })
+    if (targets.exact && !targetRows.some(isSource)) {
+      const dropped = await this._prisma.accessAssignment.deleteMany({ where: { subjectId, roleId, scope: from } })
+      return dropped.count > 0
     }
+    // A grant stored at the target since its read fails this update on the unique key, and nothing moves.
     const result = await this._prisma.accessAssignment.updateMany({
       where: { subjectId, roleId, scope: fromScope ?? null },
       data: { scope: toScope ?? null, ...provenance(actor).update },
@@ -890,6 +912,8 @@ export class IamPrismaAdapter<
     // Refuse a non-object `attrs`, which would spread into per-character keys.
     iamAssertAttributesParam('prisma', subjectId, attrs)
     iamAssertAttributeNumbersKept('prisma', subjectId, attrs)
+    this._assertFits('subjectId', subjectId, true)
+    if (opts?.actor !== undefined) this._assertFits('actor', opts.actor, false)
     // A failed read propagates instead of replacing the bag.
     const stored = await this._readStoredAttributes(subjectId)
     let existing: IamPrimitives.Attributes
@@ -918,6 +942,22 @@ export class IamPrismaAdapter<
       update: { data: merged, ...who.update },
     })
   }
+}
+
+/** The characters of `value`, as MySQL counts them: each surrogate pair once. */
+function characterCount(value: string): number {
+  let count = value.length
+  for (let i = 0; i < value.length - 1; i++) {
+    const unit = value.charCodeAt(i)
+    if (unit >= 0xd800 && unit <= 0xdbff) {
+      const next = value.charCodeAt(i + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        count--
+        i++
+      }
+    }
+  }
+  return count
 }
 
 /**
