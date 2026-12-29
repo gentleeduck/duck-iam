@@ -1,7 +1,6 @@
 // SECURITY: `regexCache` and `ops` stay unexported; they are mutable and could be swapped out from under a deny rule.
 // NOTE: exports get the `iam`/`IAM_` prefix because they land on the package root.
 export {
-  evalConditionGroup as iamEvalConditionGroup,
   evaluateOperator as iamEvaluateOperator,
   matchesUnconditionally as iamMatchesUnconditionally,
   resolveConditionValue as iamResolveConditionValue,
@@ -11,7 +10,6 @@ export {
   // SECURITY: a copy, so a caller cannot rewrite the compiled pattern every check through the cache runs.
   copyOfCachedRegex as iamGetCachedRegex,
   detectCatastrophicRegex as iamDetectCatastrophicRegex,
-  evalCondition as iamEvalCondition,
   isCondition as iamIsCondition,
   isUserSourcedValue as iamIsUserSourcedValue,
   // The limits the evaluator enforces, for pre-flighting patterns. `./core/validate` keeps its unprefixed exports.
@@ -23,3 +21,5 @@ export {
   REGEX_CACHE_MAX as IAM_REGEX_CACHE_MAX,
   resolveValue as iamResolveValue,
 } from './conditions.libs'
+// SECURITY: these refuse the request the engine refuses and give it the engine's clock first; see `asTheEngine`.
+export { iamEvalCondition, iamEvalConditionGroup } from './conditions.public'

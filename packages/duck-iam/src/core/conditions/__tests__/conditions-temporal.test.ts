@@ -237,3 +237,50 @@ describe('before and after read only a date, or a date and time with an offset',
     expect([embargo('2026-07-04T10:00:00Z'), embargo('2026-07-04T08:00:00Z')]).toEqual([false, true])
   })
 })
+
+// SECURITY: the condition helpers are public, and an app's pipeline can decide with them. They read the request as it
+// was handed over, so one with no `now`, or `now: null`, made a deny on `environment.now after ...` read nothing and
+// skip: an expired share link opened. The engine and `iamEvaluate` default the clock, and refuse a bag they cannot read.
+describe('iamEvalCondition and iamEvalConditionGroup read the request as the engine does', async () => {
+  const { iamEvalCondition, iamEvalConditionGroup } = await import('../index')
+  const expired = Date.now() - 60_000
+  const requestWith = (environment: unknown): IamRequest.IAccessRequest => {
+    const request: Record<string, unknown> = {
+      action: 'read',
+      resource: { attributes: { expiresAt: expired }, id: 'd1', type: 'doc' },
+      subject: { attributes: {}, id: 'u1', roles: ['viewer'] },
+    }
+    if (environment !== undefined) request.environment = environment
+    return request as unknown as IamRequest.IAccessRequest
+  }
+  const leaves = [
+    { field: 'environment.now', operator: 'after', value: '$resource.attributes.expiresAt' },
+    { field: 'environment.now', operator: 'before', value: '2999-01-01T00:00:00Z' },
+    { field: 'resource.attributes.expiresAt', operator: 'before', value: '$environment.now' },
+  ] as const
+
+  it.each([
+    ['no environment', undefined],
+    ['an empty environment', {}],
+    ['now: null', { now: null }],
+    ['now: undefined', { now: undefined }],
+  ])('with %s, a deny on the clock holds', (_label, environment) => {
+    for (const leaf of leaves) {
+      expect(iamEvalCondition(requestWith(environment), leaf), leaf.field).toBe(true)
+      expect(iamEvalConditionGroup(requestWith(environment), { all: [leaf] }), leaf.field).toBe(true)
+    }
+  })
+
+  it('CONTROL: a pinned now is kept', () => {
+    const leaf = leaves[0]
+    expect(iamEvalCondition(requestWith({ now: expired - 1 }), leaf)).toBe(false)
+    expect(iamEvalConditionGroup(requestWith({ now: expired - 1 }), { all: [leaf] })).toBe(false)
+  })
+
+  it('refuses a bag the engine refuses', () => {
+    const request = { ...requestWith({}), resource: { attributes: [true], id: 'd1', type: 'doc' } }
+    const leaf = { field: 'resource.attributes.locked', operator: 'eq', value: true } as const
+    expect(() => iamEvalCondition(request as never, leaf)).toThrow('IAM_VALIDATION_FAILED')
+    expect(() => iamEvalConditionGroup(request as never, { all: [leaf] })).toThrow('IAM_VALIDATION_FAILED')
+  })
+})
