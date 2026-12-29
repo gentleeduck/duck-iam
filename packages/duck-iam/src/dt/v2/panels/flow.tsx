@@ -8,6 +8,7 @@ import { Check, Copy, Radio, Trash2 } from 'lucide-react'
 import type { IamIFlowEntry, IamIFlowRecorder } from '../../lib/flow'
 import { useIamFlowPanel } from '../../lib/flow-panel'
 import { formatClockTime, formatRelativeAge } from '../../lib/format'
+import { isDevtoolsEnvAllowed } from '../../lib/guard'
 import {
   IamV2Action,
   IamV2Avatar,
@@ -83,7 +84,8 @@ function FlowRow({
 
 /**
  * Live decision log from the {@link IamIFlowRecorder}, with verdict filters and a detail pane.
- * Takes no engine, so it carries no devtools guard; `side="end"` gives the table the flexible column.
+ * Takes no engine, so it renders nothing under `NODE_ENV=production` alone; `side="end"` gives the table the flexible
+ * column.
  */
 export function IamFlowPanelV2({ flow }: { flow: IamIFlowRecorder }) {
   const {
@@ -103,6 +105,9 @@ export function IamFlowPanelV2({ flow }: { flow: IamIFlowRecorder }) {
     showAllow,
     showDeny,
   } = useIamFlowPanel(flow)
+
+  // SECURITY: no engine to ask, so NODE_ENV alone decides. See `isDevtoolsEnvAllowed`. Kept below every hook.
+  if (!isDevtoolsEnvAllowed()) return null
 
   return (
     <IamV2Root className="flex-1">

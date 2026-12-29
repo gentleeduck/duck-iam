@@ -154,3 +154,41 @@ describe('no panel can reach the engine without the guard', () => {
     expect(checked, 'the sweep matched no panel at all').toBeGreaterThanOrEqual(5)
   })
 })
+
+// SECURITY: the panels that take a recorder or a result, and no engine, rendered in any environment, so one
+// server-rendered under NODE_ENV=production wrote every recorded subject id, action and resource id into the HTML.
+// They have no engine to ask, so NODE_ENV alone decides: production renders nothing.
+describe('the panels that take no engine render nothing under NODE_ENV=production', () => {
+  async function recorderPanels(): Promise<readonly (readonly [string, () => React.ReactElement])[]> {
+    const { IamFlowPanelV2 } = await import('../v2/panels/flow')
+    const { IamTraceTreeV2 } = await import('../v2/panels/trace')
+    const flow = () => {
+      const recorder = iamCreateFlowRecorder()
+      recorder.record({ action: 'read', allowed: true, resource: 'post', resourceId: 'secret-42', subjectId: 'alice' })
+      return recorder
+    }
+    return [
+      ['IamFlowPanel', () => <IamFlowPanel flow={flow()} />],
+      ['IamFlowPanelV2', () => <IamFlowPanelV2 flow={flow()} />],
+      ['IamTraceTree', () => <IamTraceTree result={trace} />],
+      ['IamTraceTreeV2', () => <IamTraceTreeV2 result={trace} />],
+    ]
+  }
+
+  it('renders nothing under NODE_ENV=production', async () => {
+    process.env.NODE_ENV = 'production'
+    for (const [name, element] of await recorderPanels()) expect(renderToString(element()), name).toBe('')
+  })
+
+  it('control: renders under any other NODE_ENV, the flow with what it recorded', async () => {
+    for (const env of ['development', 'test', undefined]) {
+      if (env === undefined) delete process.env.NODE_ENV
+      else process.env.NODE_ENV = env
+      for (const [name, element] of await recorderPanels()) {
+        const html = renderToString(element())
+        expect(html.length, `${name} under ${env}`).toBeGreaterThan(0)
+        if (name.startsWith('IamFlow')) expect(html, name).toContain('alice')
+      }
+    }
+  })
+})

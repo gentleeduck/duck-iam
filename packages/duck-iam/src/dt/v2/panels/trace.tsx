@@ -4,6 +4,7 @@ import { cn } from '@gentleduck/libs/cn'
 import { ArrowRight } from 'lucide-react'
 import type { Explain } from '../../../core/explain'
 import { formatAttrValue, summarizeTrace } from '../../lib/format'
+import { isDevtoolsEnvAllowed } from '../../lib/guard'
 import { IamV2Chip, IamV2Disclosure, IamV2Empty, IamV2Root } from '../components/chrome'
 import { IAM_V2_ACTION, IAM_V2_MONO, iamV2Decision, iamV2Text } from '../lib/tone'
 
@@ -78,9 +79,11 @@ function Rule({ rule }: { rule: Explain.IRuleTrace }) {
 
 /**
  * Renders an {@link Explain.IResult} as a tree of policies, rule votes and leaf conditions.
- * Takes a computed result and never touches the engine, so it needs no devtools guard.
+ * Takes a computed result and never touches the engine, so it renders nothing under `NODE_ENV=production` alone.
  */
 export function IamTraceTreeV2({ result }: { result: Explain.IResult }) {
+  // SECURITY: no engine to ask, so NODE_ENV alone decides. See `isDevtoolsEnvAllowed`.
+  if (!isDevtoolsEnvAllowed()) return null
   return (
     <IamV2Root className="gap-2">
       <div className="flex flex-wrap items-center gap-2">

@@ -23,6 +23,16 @@ export function isDevtoolsAllowed(engine: IamIDevtoolsEngine): boolean {
 }
 
 /**
+ * Production guard for a panel that takes no engine, as the flow log and the trace tree do: `false` under
+ * `NODE_ENV=production`, the one signal such a panel has.
+ * SECURITY: such a panel rendered in any environment, so one server-rendered under `NODE_ENV=production` wrote every
+ * recorded subject id, action and resource id into the HTML. A recorder wired to `afterEvaluate` records in any mode.
+ */
+export function isDevtoolsEnvAllowed(): boolean {
+  return readNodeEnv() !== 'production'
+}
+
+/**
  * `NODE_ENV` when readable, else `undefined`.
  * NOTE: spelled out, because a bundler replaces exactly the text `process.env.NODE_ENV` and a browser has no
  * `process` to ask. One that is missing or oddly shimmed counts as no signal.

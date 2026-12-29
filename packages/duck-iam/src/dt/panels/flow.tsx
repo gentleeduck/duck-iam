@@ -7,6 +7,7 @@ import { cn } from '../lib/cn'
 import type { IamIFlowRecorder } from '../lib/flow'
 import { useIamFlowPanel } from '../lib/flow-panel'
 import { formatClockTime, formatRelativeAge } from '../lib/format'
+import { isDevtoolsEnvAllowed } from '../lib/guard'
 import { useIamDevtoolsStyles } from '../lib/styles'
 
 function ActionChip({ action }: { action: string }) {
@@ -34,7 +35,7 @@ function SubjectChip({ id }: { id: string }) {
 
 /**
  * The live decision log from an {@link IamIFlowRecorder}: newest first, with allow/deny filters and a detail pane.
- * Never calls the engine, so opening it cannot perturb what it measures.
+ * Never calls the engine, so opening it cannot perturb what it measures. Renders nothing under `NODE_ENV=production`.
  */
 export function IamFlowPanel({ flow }: { flow: IamIFlowRecorder }) {
   useIamDevtoolsStyles()
@@ -55,6 +56,9 @@ export function IamFlowPanel({ flow }: { flow: IamIFlowRecorder }) {
     showAllow,
     showDeny,
   } = useIamFlowPanel(flow)
+
+  // SECURITY: no engine to ask, so NODE_ENV alone decides. See `isDevtoolsEnvAllowed`. Kept below every hook.
+  if (!isDevtoolsEnvAllowed()) return null
 
   return (
     <SplitView

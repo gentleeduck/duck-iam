@@ -3,6 +3,7 @@ import { ArrowRight } from '../components/icons'
 import { CollapsibleGroup } from '../components/layout'
 import { Badge } from '../components/ui'
 import { formatAttrValue, summarizeTrace } from '../lib/format'
+import { isDevtoolsEnvAllowed } from '../lib/guard'
 import { useIamDevtoolsStyles } from '../lib/styles'
 
 function LeafNode({ leaf }: { leaf: Explain.ILeafTrace }) {
@@ -77,9 +78,14 @@ function RuleTrace({ rule }: { rule: Explain.IRuleTrace }) {
   )
 }
 
-/** Renders an {@link Explain.IResult} as a collapsible tree: each policy consulted, its rule votes, and the decider. */
+/**
+ * Renders an {@link Explain.IResult} as a collapsible tree: each policy consulted, its rule votes, and the decider.
+ * Renders nothing under `NODE_ENV=production`.
+ */
 export function IamTraceTree({ result }: { result: Explain.IResult }) {
   useIamDevtoolsStyles()
+  // SECURITY: no engine to ask, so NODE_ENV alone decides. See `isDevtoolsEnvAllowed`. Kept below every hook.
+  if (!isDevtoolsEnvAllowed()) return null
   return (
     <div className="iam-dt iam-dt-col">
       <div className="iam-dt-trace__row">
