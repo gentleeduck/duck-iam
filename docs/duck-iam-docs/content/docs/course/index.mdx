@@ -73,6 +73,8 @@ Part 1 is where the model is decided: roles are RBAC, policies are ABAC, and the
     ```bash
     mkdir docduck && cd docduck
     npm init -y
+    # An ES module project: the chapters use a top-level await, which CommonJS refuses.
+    npm pkg set type=module
     npx tsc --init
     mkdir src
     ```
