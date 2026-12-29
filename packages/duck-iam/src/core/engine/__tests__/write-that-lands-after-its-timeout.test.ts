@@ -171,9 +171,9 @@ describe('a write that lands after its own timeout', () => {
     expect(await engine.can('u1', 'delete', POST, undefined, 'org-2')).toBe(true)
   })
 
-  it('reflects the store when a read lands between the emulated move\u2019s revoke and its assign', async () => {
-    // The revoke dropped the cache, so a concurrent request repopulates it with "holds nothing" - and the assign
-    // that lands afterwards is the only thing that can correct it.
+  it('reflects the store when a read lands before the emulated move\u2019s assign, which lands late', async () => {
+    // A concurrent request fills the cache with "not held at org-2" before the assign, and the assign that lands
+    // after its timeout is the only thing that can correct it.
     const scoped: AccessControl.IRole[] = [
       { id: 'writer', name: 'W', permissions: [{ action: 'delete', resource: 'post' }] },
     ]
@@ -198,10 +198,13 @@ describe('a write that lands after its own timeout', () => {
     readDuringMove = () => engine.can('u1', 'delete', POST, undefined, 'org-2')
 
     expect(await timeOutOn(() => engine.admin.updateAssignmentScope('u1', 'writer', 'org-1', 'org-2'))).toBe(
-      // The assign timed out and may land, so the old grant is not put back next to it.
+      // The assign timed out and may land, so the old grant is kept and the move is unsettled.
       'IAM_ENGINE_SCOPE_MOVE_FAILED',
     )
-    expect(await adapter.getSubjectScopedRoles?.('u1')).toEqual([{ role: 'writer', scope: 'org-2' }])
+    expect(await adapter.getSubjectScopedRoles?.('u1')).toEqual([
+      { role: 'writer', scope: 'org-1' },
+      { role: 'writer', scope: 'org-2' },
+    ])
     expect(await engine.can('u1', 'delete', POST, undefined, 'org-2')).toBe(true)
   })
 
@@ -228,14 +231,14 @@ describe('a write that lands after its own timeout', () => {
     expect(await engine.can('u1', 'delete', POST, undefined, 'org-2')).toBe(true)
   })
 
-  it('reflects the store when the emulated move revokes, then times out on the assign', async () => {
+  it('reflects the store when the emulated move times out on the assign, which lands late', async () => {
     const scoped: AccessControl.IRole[] = [
       { id: 'writer', name: 'W', permissions: [{ action: 'delete', resource: 'post' }] },
     ]
     const late = lateAdapter('assignRole', { assignments: {}, policies: [], roles: scoped })
     await late.assignRole('u1', 'writer', 'org-1')
-    // Without `updateAssignmentScope` the admin emulates the move as revoke + assign, which is the path where the
-    // revoke has certainly landed and the assign's fate is unknown.
+    // Without `updateAssignmentScope` the admin emulates the move as assign + revoke; the assign's fate is unknown,
+    // so the old grant is kept.
     const adapter = new Proxy(late, {
       get: (target, prop, receiver) =>
         prop === 'updateAssignmentScope' ? undefined : Reflect.get(target, prop, receiver),
@@ -244,10 +247,12 @@ describe('a write that lands after its own timeout', () => {
     expect(await engine.can('u1', 'delete', POST, undefined, 'org-1')).toBe(true)
 
     const message = await timeOutOn(() => engine.admin.updateAssignmentScope('u1', 'writer', 'org-1', 'org-2'))
-    // The assign timed out and may land, so the old grant is not put back next to it.
     expect(message).toBe('IAM_ENGINE_SCOPE_MOVE_FAILED')
-    expect(await adapter.getSubjectScopedRoles?.('u1')).toEqual([{ role: 'writer', scope: 'org-2' }])
-    expect(await engine.can('u1', 'delete', POST, undefined, 'org-1')).toBe(false)
+    expect(await adapter.getSubjectScopedRoles?.('u1')).toEqual([
+      { role: 'writer', scope: 'org-1' },
+      { role: 'writer', scope: 'org-2' },
+    ])
+    expect(await engine.can('u1', 'delete', POST, undefined, 'org-1')).toBe(true)
     expect(await engine.can('u1', 'delete', POST, undefined, 'org-2')).toBe(true)
   })
 })

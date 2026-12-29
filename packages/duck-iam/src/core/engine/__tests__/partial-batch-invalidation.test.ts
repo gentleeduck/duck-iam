@@ -133,22 +133,23 @@ describe('a batch that fails part-way still settles the rows that landed', () =>
     expect(events).toEqual([])
   })
 
-  it('a move whose re-grant fails does not leave the old scope cached', async () => {
-    // `moveOne` emulates the move as revoke + assign; a failed assign leaves nothing held but the old scope cached.
+  it('a move whose revoke fails does not leave the new scope cached', async () => {
+    // `moveOne` emulates the move as assign + revoke; a failed revoke leaves the grant at both scopes, and a check
+    // at the new scope cached before the move must not still say it is not held.
     const adapter = withoutInPlaceUpdate(new FlakyRow())
     const { engine } = await harness(adapter)
     await adapter.assignRole('u1', 'admin', 'org-1')
-    expect(await engine.can('u1', 'read', POST, undefined, 'org-1')).toBe(true)
+    expect(await engine.can('u1', 'read', POST, undefined, 'org-2')).toBe(false)
 
-    adapter.failAssignOn = adapter.assignCalls + 1
-    // A failure with no refusal may still land, so the old grant is not put back next to it.
+    adapter.failRevokeOn = adapter.revokeCalls + 1
+    // The old grant still reads as held, so the move is unsettled rather than done.
     await expect(engine.admin.updateAssignmentScope('u1', 'admin', 'org-1', 'org-2')).rejects.toMatchObject({
       cause: { message: expect.stringContaining('connection reset') },
       code: 'IAM_ENGINE_SCOPE_MOVE_FAILED',
       meta: { reason: 'unsettled' },
     })
 
-    expect(await adapter.getSubjectRoles('u1'), 'the revoke half did not land').toEqual([])
-    expect(await engine.can('u1', 'read', POST, undefined, 'org-1')).toBe(false)
+    expect(await engine.can('u1', 'read', POST, undefined, 'org-2')).toBe(true)
+    expect(await engine.can('u1', 'read', POST, undefined, 'org-1')).toBe(true)
   })
 })

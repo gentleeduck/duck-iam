@@ -538,7 +538,7 @@ describe('IAdmin batch rows written one by one', () => {
     expect(written).toEqual(['banned@b', 'banned@d', 'admin@a', 'admin@c'])
   })
 
-  it('revokes in the order given when the policies cannot be read, rather than refuse the revoke', async () => {
+  it('orders by the roles alone, so a batch is ordered when the policies cannot be read', async () => {
     const { adapter, engine, seen } = watched()
     await IamMemoryAdapter.prototype.assignRole.call(adapter, 'bob', 'admin')
     await IamMemoryAdapter.prototype.assignRole.call(adapter, 'bob', 'banned')
@@ -549,7 +549,24 @@ describe('IAdmin batch rows written one by one', () => {
       { roleId: 'banned', subjectId: 'bob' },
       { roleId: 'admin', subjectId: 'bob' },
     ])
-    expect(seen.map((s) => s.split(':')[0])).toEqual(['-banned', '-admin'])
+    expect(seen.map((s) => s.split(':')[0])).toEqual(['-admin', '-banned'])
+  })
+
+  // A revoke is never held up by a read; a role it cannot read goes first, as a grant would.
+  it('revokes a role it cannot read first, rather than refuse the revoke', async () => {
+    const { adapter, engine, seen } = watched()
+    await IamMemoryAdapter.prototype.assignRole.call(adapter, 'bob', 'admin')
+    await IamMemoryAdapter.prototype.assignRole.call(adapter, 'bob', 'banned')
+    const getRole = adapter.getRole.bind(adapter)
+    adapter.getRole = async (roleId) => {
+      if (roleId === 'admin') throw new Error('roles table down')
+      return getRole(roleId)
+    }
+    await engine.admin.revokeRoles([
+      { roleId: 'banned', subjectId: 'bob' },
+      { roleId: 'admin', subjectId: 'bob' },
+    ])
+    expect(seen.map((s) => s.split(':')[0])).toEqual(['-admin', '-banned'])
   })
 })
 

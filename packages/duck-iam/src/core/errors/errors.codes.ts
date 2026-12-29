@@ -108,19 +108,19 @@ export const IAM_ERRORS = {
   /** A call failed with a value that throws when it is read. The check it belongs to is denied. */
   IAM_ENGINE_REJECTION_UNREADABLE: 500,
   /**
-   * A scope move the engine does as a revoke and a grant, for an adapter with no `updateAssignmentScope`, did not
+   * A scope move the engine does as a grant and a revoke, for an adapter with no `updateAssignmentScope`, did not
    * happen. `'time-boxed'`: refused, nothing written, as the subject holds a grant with a time window the engine cannot
    * read and would drop. `'window-unknown'`: refused, as the adapter has no `getSubjectGrantBoundary` and does not
    * declare `storesGrantWindows: false`. `'unscoped'`: refused, as the grant is unscoped, and a revoke with no scope
-   * would take the role at every scope too. `'not-atomic'`: refused, nothing written, outside `withTransaction`, as
-   * between the two writes the subject would hold access neither end allows: the role both grants and is denied, what
-   * it does cannot be read, the two scopes may be one row to the store (they differ only in case, accents or trailing
-   * spaces), or a batch moves a ban and a grant of one subject over an adapter that moves each row itself.
-   * A role that only takes access away, as a ban, is granted at the new scope first and revoked at the old one second;
-   * any other is revoked first. `'restored'`: the store refused the grant,
-   * and the old grant was put back. `'lost'`: putting it back failed too, or a ban granted again after the store took
-   * both scopes for one row. `'unsettled'`: a write failed in a way that may still land, so nothing was put back. The
-   * subject may hold neither grant until it does, or, for a ban, both.
+   * would take the role at every scope too. The engine writes every grant at its new scope first and takes every grant
+   * from its old one second, so between the two a check at each scope sees what the subject held before and after
+   * together. `'not-atomic'`: refused, nothing written, outside `withTransaction`, as the two scopes may be one row to
+   * the store (they differ only in case, accents or trailing spaces), or a batch moves a role shaped as a ban and one
+   * shaped as a grant of one subject over an adapter that moves each row itself. `'restored'`: the store refused a new
+   * grant, and the ones written before it were taken back, so the subject holds what it held. `'unsettled'`: a write
+   * failed in a way that may still land, a take-back failed, a grant at its old scope could not be taken, or one at its
+   * new scope could not be written again after the store took the two scopes for one. The subject may hold the role at
+   * both scopes, or at neither until a write lands. `'lost'` is no longer thrown.
    * The Redis adapter moves a grant itself, in one Lua script. `'no-eval'`: refused, nothing written, as the client has
    * no `eval` or the server refuses it. Give the client `eval` and its Redis user `+eval`. Failing that, revoke the grant
    * with its scope named, never with none, which takes the role at every scope, then grant it at the new one; the moved
