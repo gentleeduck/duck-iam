@@ -147,11 +147,8 @@ describe('the Express guard reads the id a wildcard route matched', () => {
     expect(await viaExpress({ params: params as never, route: { path } })).toEqual({ ids: ['secret.txt'], status: 403 })
   })
 
-  it('a wildcard mounted with `app.use`, which Express 5 hands over as a list, meets a deny on the file', async () => {
-    expect(await viaExpress({ params: { rest: ['secret.txt'] } as never })).toEqual({
-      ids: ['secret.txt'],
-      status: 403,
-    })
+  it('refuses a wildcard mounted with `app.use`, which Express 5 hands over as a list, and never checks it', async () => {
+    expect(await viaExpress({ params: { rest: ['secret.txt'] } as never })).toEqual({ ids: [], status: 500 })
   })
 
   it.each([
@@ -194,80 +191,68 @@ describe('the Express guard reads the id a wildcard route matched', () => {
   })
 })
 
-// SECURITY: a guard mounted with `app.use` in front of `express.static` matches no route and gets no parameter, so it
-// checked the file type with no id, and a deny on one file never applied. It now reads the path below the mount, as
-// Hono's guard reads past its `/*`. Checked with no id as well, as before, so reading it can only deny more.
-describe('the Express guard in front of a handler with no route reads the path below the mount', () => {
+// SECURITY: a guard mounted with `app.use` in front of `express.static` runs on no route and gets no parameter, so it
+// checked the file type with no id, and a deny on one file never applied. The handler below the mount may open any
+// part of the path, so the guard refuses the request: such a guard needs getResourceId.
+describe('the Express guard on no route of its own refuses the request', () => {
   it.each([
-    ['`app.use(/files, guard, express.static(dir))`', '/secret.txt', '/files'],
-    ['a guard used on the whole app', '/secret.txt', ''],
-    ['a trailing slash', '/secret.txt/', '/files'],
-  ])('%s meets a deny on the file', async (_label, path, baseUrl) => {
-    expect(await viaExpress({ baseUrl, params: {}, path })).toEqual({ ids: ['secret.txt'], status: 403 })
+    ['`app.use(/files, guard, express.static(dir))`', { baseUrl: '/files', params: {}, path: '/secret.txt' }],
+    ['a guard used on the whole app', { baseUrl: '', params: {}, path: '/secret.txt' }],
+    ['the mount itself', { baseUrl: '/files', params: {}, path: '/' }],
+    ['a mount that hands over `:id`', { baseUrl: '/files/secret.txt', params: { id: 'secret.txt' }, path: '/' }],
+    [
+      'a mount that hands over `:id` beside a wildcard',
+      { baseUrl: '/files/a/secret.txt', params: { id: 'a', rest: ['secret.txt'] }, path: '/' },
+    ],
+  ])('refuses %s, and never checks it with no id', async (_label, req) => {
+    expect(await viaExpress(req as never)).toEqual({ ids: [], status: 500 })
   })
 
-  it('control: another file is allowed, and checked as itself and with no id', async () => {
-    expect(await viaExpress({ baseUrl: '/files', params: {}, path: '/docs/plan.txt' })).toEqual({
-      ids: ['docs/plan.txt', undefined],
+  it('says to pass getResourceId', async () => {
+    const onError = vi.fn()
+    const res = { headersSent: false, json() {}, status: () => res, statusCode: 200 }
+    await expressGuard(secretEngine(), 'read', 'file', { getUserId: () => 'u', onError })(
+      { baseUrl: '/files', method: 'GET', params: {}, path: '/secret.txt' } as Req,
+      res as never,
+      () => undefined,
+    )
+    expect(String(onError.mock.calls[0]?.[0]?.meta?.issues)).toContain('pass getResourceId')
+  })
+
+  it('control: a getResourceId the app passes is read on a mount', async () => {
+    const engine = secretEngine()
+    const can = vi.spyOn(engine, 'can')
+    const res = { headersSent: false, json() {}, status: () => res, statusCode: 200 }
+    await expressGuard(engine, 'read', 'file', { getResourceId: (req) => req.path?.slice(1), getUserId: () => 'u' })(
+      { baseUrl: '/files', method: 'GET', params: {}, path: '/secret.txt' } as Req,
+      res as never,
+      () => undefined,
+    )
+    expect(can.mock.calls.map((c) => c[2]?.id)).toEqual(['secret.txt'])
+  })
+})
+
+// SECURITY: Express routes in any case, and a file system that folds case serves `secret.txt` for `SECRET.TXT`, so a
+// deny on `secret.txt` held only for the id as sent. An id with an upper-case letter is checked in lower case too.
+describe('the Express guard checks a route id in either case', () => {
+  it.each([
+    ['a route `:id`', { id: 'SECRET.TXT' }, '/files/:id', ['SECRET.TXT', 'secret.txt']],
+    ['a route wildcard', { rest: ['Secret.txt'] }, '/files/*rest', ['Secret.txt', 'secret.txt']],
+  ])('%s in capitals meets a deny on the file in lower case', async (_label, params, path, ids) => {
+    expect(await viaExpress({ params: params as never, route: { path } })).toEqual({ ids, status: 403 })
+  })
+
+  it('control: another file in capitals is allowed, checked in both cases', async () => {
+    expect(await viaExpress({ params: { id: 'Plan.txt' }, route: { path: '/files/:id' } })).toEqual({
+      ids: ['Plan.txt', 'plan.txt'],
       status: 200,
     })
   })
 
-  // SECURITY: `express.static` serves `index.html` for a path that ends in `/`. Checked as the directory alone, a deny on
-  // that file was skipped. It is checked as well, and both must be allowed.
-  it.each([
-    ['the mount itself', '/', 'index.html', [undefined, 'index.html']],
-    ['a directory below it', '/docs/', 'docs/index.html', ['docs', 'docs/index.html']],
-  ])('checks the index file of %s, and a deny on it holds', async (_label, path, denied, ids) => {
-    expect(await viaExpress({ baseUrl: '/files', params: {}, path }, denied)).toEqual({
-      ids: ids.filter((id) => id !== undefined),
-      status: 403,
-    })
-  })
-
-  it('control: the mount itself, with its index file allowed, is checked as that file and with no id', async () => {
-    expect(await viaExpress({ baseUrl: '/files', params: {}, path: '/' })).toEqual({
-      ids: ['index.html', undefined],
-      status: 200,
-    })
-  })
-
-  // SECURITY: a file system that folds case, as macOS's and Windows' do, serves `secret.txt` for `/SECRET.TXT`.
-  it.each([
-    ['in capitals', '/SECRET.TXT'],
-    ['in mixed case', '/Secret.txt'],
-  ])('a file name %s meets a deny on the file', async (_label, path) => {
-    const { status, ids } = await viaExpress({ baseUrl: '/files', params: {}, path })
-    expect(status).toBe(403)
-    expect(ids).toContain('secret.txt')
-  })
-
-  // SECURITY: under `app.use('/posts/:id', guard)` the guard read the id for every path below it, so
-  // `/posts/42/comments` was checked as the post 42, whatever the handler below opens.
-  it('a mount parameter `id` is read for the mount itself', async () => {
-    expect(await viaExpress({ baseUrl: '/files/secret.txt', params: { id: 'secret.txt' }, path: '/' })).toEqual({
-      ids: ['secret.txt'],
-      status: 403,
-    })
-  })
-
-  // The mount names another part of the path beside `:id`, which the handler may open, as `app.use('/f/:id/*rest')`.
-  it.each([
-    ['a wildcard', { id: 'a', rest: ['secret.txt'] }],
-    ['a second named part', { id: 'a', name: 'secret.txt' }],
-  ])('refuses a mount parameter `id` beside %s, and never checks it with no id', async (_label, params) => {
-    expect(await viaExpress({ baseUrl: '/files/a/secret.txt', params: params as never, path: '/' })).toEqual({
-      ids: [],
-      status: 500,
-    })
-  })
-
-  // SECURITY: the index file was checked with the attributes loaded for the directory, so a deny on its own attributes,
-  // such as its classification, missed. They are loaded for it.
-  it.each([
-    ['a deny on them holds', 'docs/index.html', false],
-    ['control: they are allowed', 'none', true],
-  ])('loads the attributes of the index file, and %s', async (_label, secret, allowed) => {
+  /** A guard whose loader marks the file `secret` classified, on an engine that denies a classified file. */
+  async function classified(
+    load: (id: string | undefined) => Record<string, string>,
+  ): Promise<{ loaded: unknown[]; passed: boolean; status: number }> {
     const adapter = new IamMemoryAdapter({
       assignments: { u: ['reader'] },
       policies: [
@@ -304,71 +289,54 @@ describe('the Express guard in front of a handler with no route reads the path b
       json() {
         this.headersSent = true
       },
-      status: () => res,
+      status(code: number) {
+        this.statusCode = code
+        return this
+      },
       statusCode: 200,
     }
     let passed = false
-    await expressGuard(engine, 'read', 'file', {
+    const guard = expressGuard(engine, 'read', 'file', {
       getResourceAttributes: (_req, { resourceId }) => {
         loaded.push(resourceId)
-        return { classification: resourceId === secret ? 'secret' : 'open' }
+        return load(resourceId)
       },
       getUserId: () => 'u',
-    })({ baseUrl: '/files', method: 'GET', params: {}, path: '/docs/' } as Req, res as never, () => {
+    })
+    const route = { path: '/files/:id', stack: [{ handle: guard }] }
+    await guard({ method: 'GET', params: { id: 'SECRET.TXT' }, route } as Req, res as never, () => {
       passed = true
     })
-    expect(passed).toBe(allowed)
-    expect(loaded).toEqual(['docs', 'docs/index.html'])
-  })
+    return { loaded, passed, status: passed ? 200 : res.statusCode }
+  }
 
-  it('refuses a mount parameter `id` with a path below the mount, and never checks it with no id', async () => {
-    expect(await viaExpress({ baseUrl: '/files/a', params: { id: 'a' }, path: '/secret.txt' })).toEqual({
-      ids: [],
-      status: 500,
-    })
-  })
-
-  it.each([
-    ['a path still encoded, which express.static decodes into another file', '/a%2Fsecret.txt'],
-    ['a path with a `..` segment', '/a/../secret.txt'],
-  ])('refuses %s, and never checks it with no id', async (_label, path) => {
-    expect(await viaExpress({ baseUrl: '/files', params: {}, path })).toEqual({ ids: [], status: 500 })
-  })
-
-  // An id-keyed allow, such as one for public files alone, was never met with no id, and is not met now either.
-  it('allows nothing the check with no id refused', async () => {
-    const adapter = new IamMemoryAdapter({
-      assignments: { u: ['reader'] },
-      policies: [
-        {
-          algorithm: 'deny-overrides',
-          id: 'public-only',
-          name: 'public only',
-          rules: [
-            {
-              actions: ['read'],
-              conditions: { all: [{ field: 'resource.id', operator: 'neq', value: 'public.txt' }] },
-              effect: 'deny',
-              id: 'only-public',
-              priority: 10,
-              resources: ['file'],
-            },
-          ],
-        },
-      ],
-      roles: [{ id: 'reader', name: 'Reader', permissions: [{ action: 'read', resource: 'file' }] }],
-    })
-    const engine = new IamEngine({ adapter, cacheTTL: 0 })
-    const res = { headersSent: false, json() {}, status: () => res, statusCode: 200 }
-    let passed = false
-    await expressGuard(engine, 'read', 'file', { getUserId: () => 'u' })(
-      { baseUrl: '/files', method: 'GET', params: {}, path: '/public.txt' } as Req,
-      res as never,
-      () => {
-        passed = true
-      },
-    )
+  // SECURITY: checked with the attributes loaded for the id as sent, a deny on the lower-case file's own attributes
+  // missed. They are loaded for each id checked.
+  it('loads the attributes of the lower-case id, and a deny on them holds', async () => {
+    const { loaded, passed } = await classified((id) => ({ classification: id === 'secret.txt' ? 'secret' : 'open' }))
     expect(passed).toBe(false)
+    expect(loaded).toEqual(['SECRET.TXT', 'secret.txt'])
+  })
+
+  it('refuses the request when the loader fails for the lower-case id', async () => {
+    const { passed, status } = await classified((id) => {
+      if (id === 'secret.txt') throw new Error('lookup failed')
+      return {}
+    })
+    expect(passed).toBe(false)
+    expect(status).toBe(500)
+  })
+
+  it('control: a custom getResourceId is checked as it answers', async () => {
+    const engine = secretEngine()
+    const can = vi.spyOn(engine, 'can')
+    const res = { headersSent: false, json() {}, status: () => res, statusCode: 200 }
+    await expressGuard(engine, 'read', 'file', { getResourceId: () => 'Plan.txt', getUserId: () => 'u' })(
+      { method: 'GET', params: {} } as Req,
+      res as never,
+      () => undefined,
+    )
+    expect(can.mock.calls.map((c) => c[2]?.id)).toEqual(['Plan.txt'])
   })
 })
 
@@ -426,12 +394,12 @@ function throughExpress(app: ExpressApp, url: string): Promise<{ body: string; s
   })
 }
 
-/** A real Express app whose `files` serve their name, guarded by the Express guard, with `before` run first. */
-async function filesApp(mount: (app: never, guard: never, serve: never) => void): Promise<ExpressApp> {
+/** A real Express app that `mount` lays out with the Express guard and a handler that answers the path it was sent. */
+async function filesApp(mount: (app: never, guard: never, serve: never) => unknown): Promise<ExpressApp> {
   const { default: express } = await import('express')
   const app = express()
   const guard = expressGuard(secretEngine(), 'read', 'file', { getUserId: () => 'u' })
-  mount(
+  await mount(
     app as never,
     guard as never,
     ((req: { path: string }, res: { send(body: string): void }) => {
@@ -443,7 +411,7 @@ async function filesApp(mount: (app: never, guard: never, serve: never) => void)
 
 // SECURITY: Express leaves `req.route` set by a route that ran before and called `next`, such as a catch-all logger. The
 // guard took it for a route of its own, read no id from it, and a deny on the file behind `app.use` never applied. A
-// route is the guard's own only when the guard is in its stack.
+// route is the guard's own only when it holds the guard and every parameter of its template is there.
 describe('the Express guard in a real Express app', () => {
   type App = {
     all(path: string, h: unknown): void
@@ -455,12 +423,37 @@ describe('the Express guard in a real Express app', () => {
   it.each([
     ['`app.use` in front of the files', (app: App, guard: unknown, serve: unknown) => app.use('/files', guard, serve)],
     [
+      '`app.use` in front of express.static',
+      async (app: App, guard: unknown) => {
+        const { default: express } = await import('express')
+        app.use('/files', guard, express.static(import.meta.dirname))
+      },
+    ],
+    [
       '`app.use` after a catch-all route that calls next',
       (app: App, guard: unknown, serve: unknown) => {
         app.all('/{*any}', passOn)
         app.use('/files', guard, serve)
       },
     ],
+  ])('refuses %s, even for a file it allows', async (_label, mount) => {
+    const app = await filesApp(mount as never)
+    expect((await throughExpress(app, '/files/secret.txt')).status).toBe(500)
+    expect((await throughExpress(app, '/files/plan.txt')).status).toBe(500)
+  })
+
+  // The stale route holds the guard too, but its wildcard is not among the mount's parameters.
+  it('refuses a guard both on a route and mounted, where the mount runs it', async () => {
+    const app = await filesApp((app: App, guard: unknown, serve: unknown) => {
+      app.get('/files/*rest', guard, passOn)
+      app.use('/files', guard, serve)
+    })
+    expect((await throughExpress(app, '/files/secret.txt')).status).toBe(403)
+    expect((await throughExpress(app, '/files/plan.txt')).status).toBe(500)
+  })
+
+  it.each([
+    ['a route of its own', (app: App, guard: unknown, serve: unknown) => app.get('/files/*rest', guard, serve)],
     [
       'a route of its own after a catch-all route that calls next',
       (app: App, guard: unknown, serve: unknown) => {
@@ -468,9 +461,11 @@ describe('the Express guard in a real Express app', () => {
         app.get('/files/*rest', guard, serve)
       },
     ],
-  ])('%s meets a deny on the file', async (_label, mount) => {
+    ['a route `:id`', (app: App, guard: unknown, serve: unknown) => app.get('/files/:id', guard, serve)],
+  ])('control: %s reads the id and meets a deny on the file, in either case', async (_label, mount) => {
     const app = await filesApp(mount as never)
     expect((await throughExpress(app, '/files/secret.txt')).status).toBe(403)
+    expect((await throughExpress(app, '/files/SECRET.TXT')).status).toBe(403)
     expect((await throughExpress(app, '/files/plan.txt')).status).toBe(200)
   })
 })
@@ -520,8 +515,8 @@ describe('the Hono guard reads the id a wildcard route matched, as Hono gives `*
     expect(await viaHono(build, '/api/files/secret.txt')).toEqual({ ids: ['secret.txt'], status: 403 })
   })
 
-  it('a guard used on the mount point meets it too', async () => {
-    expect(await viaHono((app, g) => app.use('/files/*', g).get('/files/*', ok), '/files/secret.txt')).toEqual({
+  it('`app.all(/files/*, guard, handler)`, which registers the guard and its twin, meets it too', async () => {
+    expect(await viaHono((app, g) => app.all('/files/*', g, ok), '/files/secret.txt')).toEqual({
       ids: ['secret.txt'],
       status: 403,
     })
@@ -630,6 +625,84 @@ describe('the Hono guard reads the id a wildcard route matched, as Hono gives `*
   })
 })
 
+// SECURITY: on `app.use('/posts/*', guard)` the route below the mount handles the request, and may open any part of
+// the path: read whole, `held/comments` under `/posts/:id/comments` missed a deny on the post `held`. The guard cannot
+// tell which part names the resource, so it refuses the request: such a guard needs getResourceId.
+describe('the Hono guard mounted with `app.use` refuses the request', () => {
+  const ok = () => new Response('ok')
+
+  it.each([
+    [
+      'a route below the mount',
+      (app: Hono, g: ReturnType<typeof honoGuard>) => app.use('/files/*', g).get('/files/:id/comments', ok),
+    ],
+    [
+      'a route on the mount, as serveStatic',
+      (app: Hono, g: ReturnType<typeof honoGuard>) => app.use('/files/*', g).get('/files/*', ok),
+    ],
+    ['a guard used on the whole app', (app: Hono, g: ReturnType<typeof honoGuard>) => app.use(g).get('/files/*', ok)],
+    ['`app.use(*)`', (app: Hono, g: ReturnType<typeof honoGuard>) => app.use('*', g).get('/files/*', ok)],
+    [
+      'a mount that names `:id`',
+      (app: Hono, g: ReturnType<typeof honoGuard>) => app.use('/files/:id/*', g).get('/files/:id/:name', ok),
+    ],
+  ])('refuses %s, even for a file it allows, and never checks it', async (_label, build) => {
+    expect(await viaHono(build, '/files/secret.txt/comments')).toEqual({ ids: [], status: 500 })
+    expect(await viaHono(build, '/files/plan.txt/comments')).toEqual({ ids: [], status: 500 })
+  })
+
+  it('control: a getResourceId the app passes is read on a mount', async () => {
+    const engine = secretEngine()
+    const guard = honoGuard(engine, 'read', 'file', {
+      getResourceId: (c) => c.req.path.split('/')[2],
+      getUserId: () => 'u',
+    })
+    const app = new Hono().use('/files/*', guard).get('/files/:id/comments', ok)
+    expect((await app.request('/files/secret.txt/comments')).status).toBe(403)
+    expect((await app.request('/files/plan.txt/comments')).status).toBe(200)
+  })
+
+  it('control: `app.use(/files/:id)`, which matches that path alone, reads the id', async () => {
+    const build = (app: Hono, g: ReturnType<typeof honoGuard>) => app.use('/files/:id', g).get('/files/:id', ok)
+    expect(await viaHono(build, '/files/secret.txt')).toEqual({ ids: ['secret.txt'], status: 403 })
+  })
+
+  // The hint "end the route in /*" made the id `secret.txt/meta`, which a deny on `secret.txt` written with `eq` skips.
+  it('the hint for a wildcard mid-path does not say to end the route in /*', async () => {
+    const onError = vi.fn((_err: unknown) => new Response(null, { status: 500 }))
+    const guard = honoGuard(secretEngine(), 'read', 'file', { getUserId: () => 'u', onError })
+    await new Hono().get('/files/*/raw', guard, ok).request('/files/secret.txt/raw')
+    const err = onError.mock.calls[0]?.[0] as { meta?: { issues?: unknown } } | undefined
+    const message = String(err?.meta?.issues ?? err)
+    expect(message).toContain('pass getResourceId')
+    expect(message).not.toContain('end the route in /*')
+  })
+})
+
+// SECURITY: a route that names `:id` beside a part that spans segments, as `app.get('/files/:id/*')`, read the id
+// alone, and the handler may open the rest of the path.
+describe('the Hono guard on a route that names `:id` beside a part that spans segments', () => {
+  const ok = () => new Response('ok')
+
+  it.each([
+    ['`app.get(/files/:id/*)`', (app: Hono, g: ReturnType<typeof honoGuard>) => app.get('/files/:id/*', g, ok)],
+    [
+      'a parameter whose pattern spans segments',
+      (app: Hono, g: ReturnType<typeof honoGuard>) => app.get('/files/:id/:path{.+}', g, ok),
+    ],
+  ])('refuses %s, and never checks it with no id', async (_label, build) => {
+    expect(await viaHono(build, '/files/a/secret.txt')).toEqual({ ids: [], status: 500 })
+  })
+
+  it.each([
+    ['`app.get(/files/:id/*)` on the id alone', '/files/:id/*', '/files/secret.txt'],
+    ['`app.get(/files/:id)`', '/files/:id', '/files/secret.txt'],
+    ['`app.get(/files/:id{.+})`, whose id spans segments itself', '/files/:id{.+}', '/files/secret.txt'],
+  ])('control: %s reads the id', async (_label, route, path) => {
+    expect(await viaHono((app, g) => app.get(route, g, ok), path)).toEqual({ ids: ['secret.txt'], status: 403 })
+  })
+})
+
 /** The status a Next route handler answers for the params Next hands over, and the ids its guard checked. */
 async function viaNext(params: Record<string, unknown>): Promise<{ status: number; ids: unknown[] }> {
   const engine = secretEngine()
@@ -669,6 +742,18 @@ describe('Next withIamAccess reads the id a catch-all route of any name matched'
 
   it('refuses two lists, and never checks it with no id', async () => {
     expect(await viaNext({ a: ['x'], b: ['secret.txt'] })).toEqual({ ids: [], status: 500 })
+  })
+
+  // SECURITY: `[id]/[...rest]` read the id alone, and the handler may open the rest of the path.
+  it('refuses `[id]` beside a catch-all, and never checks it with no id', async () => {
+    expect(await viaNext({ id: 'a', rest: ['secret.txt'] })).toEqual({ ids: [], status: 500 })
+  })
+
+  it.each([
+    ['`[id]` beside a segment that is not a catch-all', { id: 'secret.txt', org: 'acme' }],
+    ['`[...id]` itself', { id: ['secret.txt'] }],
+  ])('control: %s reads the id', async (_label, params) => {
+    expect(await viaNext(params)).toEqual({ ids: ['secret.txt'], status: 403 })
   })
 })
 

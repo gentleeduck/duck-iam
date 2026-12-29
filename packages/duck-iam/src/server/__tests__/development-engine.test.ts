@@ -56,7 +56,12 @@ const GATES: readonly [string, (method: Method) => Promise<boolean>][] = [
     async (method) => {
       const next = vi.fn()
       const guard = expressGuard(engine, actionOf(method), 'posts', { getUserId })
-      await guard({ method, params: {}, path: PATH }, expressRes(), next)
+      // On the route that holds it, as Express hands it over: a guard on no route of its own is refused.
+      await guard(
+        { method, params: {}, path: PATH, route: { path: PATH, stack: [{ handle: guard }] } },
+        expressRes(),
+        next,
+      )
       return next.mock.calls.length > 0
     },
   ],

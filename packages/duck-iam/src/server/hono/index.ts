@@ -575,37 +575,75 @@ function unreadableId(issue: string): never {
 }
 
 /**
- * The path the part of the running route that spans segments matched, for a guard whose route names no `:id`:
- * `secret.txt` for `/files/secret.txt` under `app.get('/files/*')`, past the base path and every segment before the
- * `*`, or under `app.get('/files/:path{.+}')`, the parameter. `undefined` for a route where nothing spans segments, a
- * context that did not come from Hono's router, and a `*` that matched nothing.
+ * The guard's default id, read from the route running it: its `:id`, or else the path the part of it that spans
+ * segments matched: `secret.txt` for `/files/secret.txt` under `app.get('/files/*')`, past the base path and every
+ * segment before the `*`, or under `app.get('/files/:path{.+}')`, the parameter. `undefined` for a route where nothing
+ * spans segments and that names no `:id`, a `*` that matched nothing, and a context that did not come from Hono's
+ * router, whose `:id` is read as before.
  * SECURITY: Hono hands a `*` over as no parameter, so read only as `c.req.param('id')` such a route was checked with no
  * id, and a deny on `secret.txt` never fired. A route the guard cannot find, two parts that span segments, a `*` that
  * does not end the route, or one after a segment that covers another number of segments than one, cannot be read, so
  * the request is refused, as is a path that names the file in more than one way.
+ * SECURITY: a guard mounted with `app.use('/posts/*')` runs in front of whatever route below it handles the request,
+ * as `/posts/:id/comments`, and that route may open any part of the path: read whole, `held/comments` missed a deny on
+ * the post `held`. So the request is refused, rather than an id made up from the path. See {@link runsAsMount}.
+ * SECURITY: a route that names `:id` beside a part that spans segments, as `/files/:id/*`, may open the rest of the
+ * path rather than the `id`, so it is refused once that part matched something.
  * @throws `IAM_VALIDATION_FAILED` for such a route or path.
  */
-function wildcardIdOf(c: HonoContext): string | undefined {
+function guardIdOf(c: HonoContext): string | undefined {
   const req = c.req
   const path = req.path
+  const id = req.param('id')
   const routeIndex: unknown = Reflect.get(req, 'routeIndex')
-  if (typeof routeIndex !== 'number' || typeof path !== 'string') return undefined
+  if (typeof routeIndex !== 'number' || typeof path !== 'string') return id === undefined ? undefined : resourceIdOf(id)
   const result = matchResultOf(req, routeIndex)
   const found: unknown = result ?? readOrUndefined(req, 'matchedRoutes')
   const matched: readonly unknown[] | undefined = Array.isArray(found) ? found : undefined
-  const route = matched === undefined ? undefined : routeAt(matched, routeIndex, result !== undefined)
-  if (route === undefined) unreadableId('the guard cannot find the route it runs on; pass getResourceId')
+  const nested = result !== undefined
+  const route = matched === undefined ? undefined : routeAt(matched, routeIndex, nested)
+  if (matched === undefined || route === undefined) {
+    unreadableId('the guard cannot find the route it runs on; pass getResourceId')
+  }
+  if (runsAsMount(matched, routeIndex, nested, route)) {
+    unreadableId(
+      `the guard is mounted on ${JSON.stringify(route.path)}, and the route below it may open any part of the path; ` +
+        'pass getResourceId',
+    )
+  }
   const reading = honoWildcardOf(route.path)
-  if (reading === null) return undefined
   if (reading === false) {
     unreadableId(
       `the route ${JSON.stringify(route.path)} matches a path the guard cannot read the id from; ` +
-        'end the route in /*, or name the segment :id, or pass getResourceId',
+        (id === undefined ? 'name the segment :id, or pass getResourceId' : 'pass getResourceId'),
     )
   }
+  const rest = spannedOf(req, path, reading)
+  if (id === undefined) return rest === undefined ? undefined : resourceIdOf(rest)
+  if (rest !== undefined && reading !== 'id') {
+    unreadableId(
+      `the route ${JSON.stringify(route.path)} names :id beside a part of the path that spans segments, and the ` +
+        'guard cannot tell which names the resource; pass getResourceId',
+    )
+  }
+  return resourceIdOf(id)
+}
+
+/**
+ * What the part of a route that spans segments matched: the parameter `reading` names, or the path past the segments
+ * before a trailing `*`. `undefined` where nothing spans segments or it matched nothing.
+ * @throws `IAM_VALIDATION_FAILED` for a path that does not lie under the route, or that names the file in more than one
+ * way.
+ */
+function spannedOf(
+  req: HonoContext['req'],
+  path: string,
+  reading: string | readonly string[] | null,
+): string | undefined {
+  if (reading === null) return undefined
   if (typeof reading === 'string') {
     const value = req.param(reading)
-    return value === undefined || value === '' ? undefined : resourceIdOf(value)
+    return value === undefined || value === '' ? undefined : value
   }
   if (!liesUnder(path, reading)) unreadableId('the path does not lie under the route the guard runs on')
   let at = 0
@@ -618,7 +656,31 @@ function wildcardIdOf(c: HonoContext): string | undefined {
   if (rest.includes('%') || iamPathIsAmbiguous(rest)) {
     unreadableId('a path still encoded, or with a `.` or `..` segment, is refused')
   }
-  return resourceIdOf(rest)
+  return rest
+}
+
+/**
+ * Whether the running route is a mount point the guard sits on, rather than a route of its own: a route for every
+ * method on `*` or a pattern that ends in `/*`, as `app.use('/posts/*')` and `app.use(guard)` register, unless the only
+ * routes after it are its twin, as `app.all('/files/*', guard, handler)` registers, and none lies below it.
+ * SECURITY: a route after it that cannot be read could lie below it, so the guard takes it for a mount point.
+ * WARN: `app.use('/api/*', guard)` followed only by `app.all('/api/*', proxy)` has the twin's shape, and Hono keeps
+ * nothing that tells the two apart, so the guard reads it as a route of its own, as {@link startOf} does.
+ */
+function runsAsMount(matched: readonly unknown[], routeIndex: number, nested: boolean, route: IHonoRoute): boolean {
+  if (route.method !== HONO_ALL_METHODS || (route.path !== '*' && !route.path.endsWith('/*'))) return false
+  const reach = readingOf(route).reach
+  let twin = false
+  for (let i = routeIndex + 1; i < matched.length; i++) {
+    const later = routeAt(matched, i, nested)
+    if (later === undefined || reachesBelow(readingOf(later).reach, reach)) return true
+    twin ||=
+      later !== route &&
+      later.method === HONO_ALL_METHODS &&
+      later.path === route.path &&
+      later.basePath === route.basePath
+  }
+  return !twin
 }
 
 /**
@@ -996,7 +1058,12 @@ export function iamGuard<
     getScope?: (c: HonoContext) => TScope | undefined
     /**
      * The instance this check is about. The default reads the `:id` path param, which names the wrong row on a route
-     * whose own id sits under another name (`/orgs/:id/posts/:postId`).
+     * whose own id sits under another name (`/orgs/:id/posts/:postId`). On a route with no `:id` it reads the part of
+     * the path that spans segments (`/files/*`). A route that names `:id` beside such a part, once that part matched
+     * something, is refused.
+     * SECURITY: a guard mounted with `app.use('/files/*')` or `app.use(guard)` runs in front of the route below it,
+     * which may open any part of the path, so the default refuses it: such a guard needs this option, naming the file
+     * the handler sends, as in front of `serveStatic`.
      */
     getResourceId?: (c: HonoContext) => string | undefined
     /**
@@ -1020,11 +1087,8 @@ export function iamGuard<
     onError = internalError,
     getResourceAttributes,
     // SECURITY: Hono gives a `*` no parameter, so a route that matches a whole path names the file nowhere but in the
-    // path. See `wildcardIdOf`.
-    getResourceId = (c: HonoContext) => {
-      const id = c.req.param('id')
-      return id !== undefined ? resourceIdOf(id) : wildcardIdOf(c)
-    },
+    // path, and a guard mounted with `app.use` cannot tell which part of it the route below opens. See `guardIdOf`.
+    getResourceId = guardIdOf,
     getScope,
     scope: staticScope,
   } = opts

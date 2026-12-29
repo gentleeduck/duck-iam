@@ -228,8 +228,11 @@ describe('iamNestAccessGuard', () => {
       expect(await idFor({ '*': '2026/plan.txt' })).toBe('2026/plan.txt')
     })
 
-    it("gives way to the route's :id", async () => {
-      expect(await idFor({ '*': 'rest', id: '42' })).toBe('42')
+    // SECURITY: read beside a wildcard that matched something, the id named one resource while the handler may open
+    // the rest of the path.
+    it("is refused beside the route's :id, and the route's :id is read alone", async () => {
+      expect(await idFor({ '*': 'secret.txt', id: '42' })).toBe('not checked')
+      expect(await idFor({ '*': '', id: '42' })).toBe('42')
     })
 
     it('names no id for the bare directory, as Express gives no parameter there', async () => {
@@ -262,8 +265,13 @@ describe('iamNestAccessGuard', () => {
       expect(await idFor({ path: ['secret.txt'] }, '/files/*path')).toBe('secret.txt')
     })
 
-    it("gives way to the route's :id", async () => {
-      expect(await idFor({ id: '42', path: ['rest'] }, '/files/:id/{*path}')).toBe('42')
+    // SECURITY: read beside a wildcard that matched something, the id named one resource while the handler may open
+    // the rest of the path.
+    it("is refused beside the route's :id, and the route's :id is read alone", async () => {
+      expect(await idFor({ id: '42', path: ['secret.txt'] }, '/files/:id/{*path}')).toBe('not checked')
+      expect(await idFor({ id: '42', rest: ['secret.txt'] }, '/files/:id/*rest')).toBe('not checked')
+      expect(await idFor({ id: '42' }, '/files/:id/{*path}')).toBe('42')
+      expect(await idFor({ id: '42', name: 'x' }, '/files/:id/:name')).toBe('42')
     })
 
     it('names no id for the bare directory, as the wildcard is optional', async () => {

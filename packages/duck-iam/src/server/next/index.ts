@@ -8,7 +8,7 @@ import { toError } from '../../core/errors/normalize'
 import type { AccessControl, IamClient, IamPrimitives, IamRequest } from '../../core/types'
 import { refuseScopeInEnvironment } from '../../shared/environment-scope'
 import { iamErrorHookOr, iamRefusalHookOr, isThenable } from '../../shared/hook-answer'
-import { catchAllIdOf, resourceIdOf } from '../../shared/resource-id'
+import { catchAllIdOf, iamNextParamIdOf } from '../../shared/resource-id'
 import { iamAsActionLiteral, iamAsRoleLiteral, iamAsScopeLiteral } from '../../shared/tenant-literals'
 import {
   generateIamPermissionMap,
@@ -75,7 +75,8 @@ export namespace IamNext {
     getScope?: (req: Request, params: Record<string, string> | undefined) => TScope | undefined
     /**
      * The instance this check is about. The default reads the `id` route param, which names the wrong row on a route
-     * whose own id sits under another name (`/orgs/[id]/posts/[postId]`).
+     * whose own id sits under another name (`/orgs/[id]/posts/[postId]`), or else a catch-all segment (`[...path]`).
+     * `[id]` beside a catch-all segment that matched something (`[id]/[...rest]`) is refused.
      */
     getResourceId?: (req: Request, params: Record<string, string> | undefined) => string | undefined
     /** The resource's own attributes for the check; receives the request and the resolved tuple. */
@@ -290,7 +291,7 @@ export function withIamAccess<
     // SECURITY: Next hands `[...path]` over as `params.path`, so a catch-all of any name names the file. See
     // `catchAllIdOf`.
     getResourceId = (_req: Request, params: Record<string, string> | undefined) =>
-      params?.id !== undefined ? resourceIdOf(params.id) : catchAllIdOf(params),
+      params?.id !== undefined ? iamNextParamIdOf(params) : catchAllIdOf(params),
   } = opts
   // SECURITY: see iamHookOr. A hook that answers nothing gets the default response, and one that throws the fixed 500.
   const answerError = iamErrorHookOr('next', onError, internalError)

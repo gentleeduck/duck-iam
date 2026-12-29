@@ -4,14 +4,7 @@ import { toError } from '../../core/errors/normalize'
 import type { AccessControl, IamPrimitives, IamRequest } from '../../core/types'
 import { refuseScopeInEnvironment } from '../../shared/environment-scope'
 import { ignoreRejection, isThenable } from '../../shared/hook-answer'
-import {
-  holdsParams,
-  mountIndexIdOf,
-  mountParamIdOf,
-  mountPathIdOf,
-  routeParamIdOf,
-  wildcardIdOf,
-} from '../../shared/resource-id'
+import { iamTemplateParamsHeld, routeParamIdOf, wildcardIdOf } from '../../shared/resource-id'
 import {
   iamAsActionLiteral,
   iamAsRoleLiteral,
@@ -689,8 +682,7 @@ function canFoldingOnceSettled<
  * SECURITY: Express leaves `req.route` set by a route that ran before and called `next`, as a catch-all logger on
  * `app.all('/{*any}')` does, and a guard mounted with `app.use` after it sees that route. Read from it, the id was the
  * stale route's, none at all for the catch-all, and a deny on the file behind the mount never applied. A route that does
- * not hold the guard, as one that calls it from a function of its own does, or that has no stack, is not taken for the
- * guard's own.
+ * not hold the guard, as one that calls it from a function of the app's own, or that has no stack, is not the guard's.
  */
 function runsOnRoute(route: unknown, guard: unknown): boolean {
   if (typeof route !== 'object' || route === null) return false
@@ -704,38 +696,40 @@ function runsOnRoute(route: unknown, guard: unknown): boolean {
 }
 
 /**
- * Whether the guard's default reads the id from the path below its mount: it runs on no route of its own, and the
- * mount hands over no parameter, as `app.use('/files', guard, express.static(dir))` gives.
+ * The guard's default id: the `:id` or the wildcard of the route running it, as 6.0.0 read them. See
+ * {@link routeParamIdOf} and {@link wildcardIdOf}.
+ * SECURITY: only on a route proven to be the one running the guard: it holds the guard in its stack, and every
+ * parameter of its template is in `req.params`. A guard mounted with `app.use`, as in front of `express.static`, runs on
+ * no route of its own, and the handler below the mount may open any part of the path, so the request is refused rather
+ * than checked with no id: such a guard needs `getResourceId`. So is a route Express left set by one that ran before.
+ * @throws `IAM_VALIDATION_FAILED` for such a request, or for a route whose id cannot be read.
  */
-function readsMountPath(req: Req, guard: unknown): boolean {
-  return !runsOnRoute(req.route, guard) && !holdsParams(req.params)
-}
-
-/**
- * The guard's default id: on a route of its own, the route's `:id` or its wildcard; on a mount, the mount's `:id` for
- * the mount itself, its wildcard, or else the path below it. See {@link routeParamIdOf}, {@link wildcardIdOf},
- * {@link mountParamIdOf} and {@link mountPathIdOf}.
- */
-function defaultGuardResourceId(req: Req, guard: unknown, fromMount: boolean): string | undefined {
-  if (fromMount) return mountPathIdOf(req.path)
+function defaultGuardResourceId(req: Req, guard: unknown): string | undefined {
   const params = req.params
-  if (runsOnRoute(req.route, guard)) {
-    const template = routeTemplateOf(req)
-    return params?.id !== undefined ? routeParamIdOf(template, params) : wildcardIdOf(template, params)
+  const template = routeTemplateOf(req)
+  if (!runsOnRoute(req.route, guard) || !iamTemplateParamsHeld(template, params)) {
+    throwIamError('IAM_VALIDATION_FAILED', {
+      kind: 'request',
+      issues: [
+        'resource.id: the guard runs on no route of its own, as one mounted with app.use does, so it cannot tell ' +
+          'which part of the path the handler opens; pass getResourceId',
+      ],
+    })
   }
-  return params?.id !== undefined ? mountParamIdOf(params, req.path) : wildcardIdOf(undefined, params)
+  return params?.id !== undefined ? routeParamIdOf(template, params ?? {}) : wildcardIdOf(template, params)
 }
 
+/** What a `getResourceAttributes` answers. */
+type AttributesAnswer = Readonly<IamPrimitives.Attributes> | Promise<Readonly<IamPrimitives.Attributes>>
+
 /**
- * Checks an id read from the path below the guard's mount, in either case as {@link canInEitherCase} does where it has
- * an upper-case letter, then the index file a path that ends in `/` names, with the attributes `attributesOf` loads
- * for it, then with no id, as such a request was checked before. Each must allow, so reading the path denies more and
- * never allows more.
- * SECURITY: a file system that folds case, as macOS's and Windows' do, serves `secret.txt` for `/SECRET.TXT`.
- * SECURITY: the index file's own attributes, not the directory's, so a deny on its classification holds. A loader that
- * fails refuses the request, as it does for the directory.
+ * The guard's check of an id its default read from the route, in either case where it has an upper-case letter, as
+ * {@link canInEitherCase} checks it for the middleware, each with the attributes `attributesOf` loads for it.
+ * SECURITY: Express routes in any case, and a file system that folds case, as macOS's and Windows' do, serves
+ * `secret.txt` for `/files/SECRET.TXT`, so a deny written on `secret.txt` held only for the id as sent.
+ * SECURITY: the lower-case id's own attributes, not the sent id's. A loader that fails refuses the request.
  */
-async function canAtMountPath<
+async function canRouteIdInEitherCase<
   TAction extends string,
   TResource extends string,
   TRole extends string,
@@ -744,39 +738,15 @@ async function canAtMountPath<
   engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
   userId: string,
   action: TAction,
-  resource: IamRequest.IResource<TResource>,
-  path: unknown,
+  resource: IamRequest.IResource<TResource> & { readonly id: string },
   environment: IamRequest.IEnvironment | undefined,
   scope: TScope | undefined,
   attributesOf: ((id: string) => AttributesAnswer) | undefined,
 ): Promise<boolean> {
-  const id = resource.id
-  if (id !== undefined && !(await canAsSent(engine, userId, action, resource, id, environment, scope))) return false
-  const index = mountIndexIdOf(path, id)
-  if (index !== undefined) {
-    const attributes = attributesOf === undefined ? resource.attributes : await attributesOf(index)
-    const indexed = { type: resource.type, id: index, attributes }
-    if (!(await canAsSent(engine, userId, action, indexed, index, environment, scope))) return false
-  }
-  return engine.can(userId, action, { type: resource.type, attributes: resource.attributes }, environment, scope)
-}
-
-/** What a `getResourceAttributes` answers. */
-type AttributesAnswer = Readonly<IamPrimitives.Attributes> | Promise<Readonly<IamPrimitives.Attributes>>
-
-/** `engine.can` on `resource`, whose id is `id`, and on its lower-case form as well where that is another id. */
-function canAsSent<TAction extends string, TResource extends string, TRole extends string, TScope extends string>(
-  engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
-  userId: string,
-  action: TAction,
-  resource: IamRequest.IResource<TResource>,
-  id: string,
-  environment: IamRequest.IEnvironment | undefined,
-  scope: TScope | undefined,
-): Promise<boolean> {
-  return foldsToOther(id)
-    ? canInEitherCase(engine, userId, action, resource, id, environment, scope)
-    : engine.can(userId, action, resource, environment, scope)
+  if (!(await engine.can(userId, action, resource, environment, scope))) return false
+  const id = resource.id.toLowerCase()
+  const attributes = attributesOf === undefined ? resource.attributes : await attributesOf(id)
+  return engine.can(userId, action, { type: resource.type, id, attributes }, environment, scope)
 }
 
 /**
@@ -918,14 +888,16 @@ export function iamGuard<
     /**
      * The instance this check is about. The default reads the `:id` path param, which names the wrong row on a route
      * whose own id sits under another name (`/orgs/:id/posts/:postId`). On a route with no `:id` it reads the part of
-     * the path that spans segments (`/files/*rest`). A route that names `:id` beside a part that spans segments
-     * (`/:id/*rest`), or a part of its own beside a parent's `:id` merged by `mergeParams`, is refused.
-     * A guard mounted with `app.use`, in front of `express.static` say, runs on no route of its own: it reads the path
-     * below the mount, in either case, and for a path that ends in `/` the `index.html` below it as well, each checked
-     * with its own attributes and then with no id, and all must allow. A mount's `:id` is read for the mount itself
-     * alone, and refused below it or beside another part of the mount. A guard called from a function of the app's own,
-     * rather than handed to Express, reads as a mount too. A handler that serves another index file or adds an extension
-     * to the path, as `express.static`'s `index` and `extensions` options do, needs this option.
+     * the path that spans segments (`/files/*rest`). An id with an upper-case letter is checked as sent and in lower
+     * case, and both must allow, since Express routes in any case and a file system may fold it: a rule on such an id
+     * must name it in lower case, or the app passes this option. A route that names `:id` beside a part that spans
+     * segments (`/:id/*rest`), or a part of its own beside a parent's `:id` merged by `mergeParams`, is refused.
+     * SECURITY: a guard mounted with `app.use`, as in front of `express.static`, runs on no route of its own, and the
+     * default refuses it, as it does a guard called from a function of the app's own: it needs this option, naming the
+     * file the handler sends, as
+     * `app.use('/files', iamGuard(engine, 'read', 'file', { getResourceId: (req) => fileOf(req.path) }), express.static(dir))`
+     * where `fileOf` decodes the path, adds `index.html` to one that ends in `/`, as `express.static` does, and folds it
+     * to lower case on a file system that folds case.
      */
     getResourceId?: (req: Req) => string | undefined
     /**
@@ -961,8 +933,7 @@ export function iamGuard<
       // NOTE: one local per answer, awaited in place: each local is a slot of the frame this async callback keeps.
       let scope = staticScope ?? getScope?.(req)
       if (isThenable(scope)) scope = await scope
-      const fromMount = getResourceId === undefined && readsMountPath(req, guard)
-      let resourceId = getResourceId === undefined ? defaultGuardResourceId(req, guard, fromMount) : getResourceId(req)
+      let resourceId = getResourceId === undefined ? defaultGuardResourceId(req, guard) : getResourceId(req)
       if (isThenable(resourceId)) resourceId = await resourceId
       const attributes = getResourceAttributes
         ? await getResourceAttributes(req, { action, resource: resourceType, resourceId, scope })
@@ -970,12 +941,14 @@ export function iamGuard<
       let environment = getEnvironment(req)
       if (isThenable(environment)) environment = await environment
       refuseScopeInEnvironment(environment)
-      const resource = { type: resourceType, id: resourceId, attributes }
-      if (!fromMount) return engine.can(userId, action, resource, environment, scope)
+      if (getResourceId !== undefined || resourceId === undefined || !foldsToOther(resourceId)) {
+        return engine.can(userId, action, { type: resourceType, id: resourceId, attributes }, environment, scope)
+      }
       const attributesOf = getResourceAttributes
         ? (id: string) => getResourceAttributes(req, { action, resource: resourceType, resourceId: id, scope })
         : undefined
-      return canAtMountPath(engine, userId, action, resource, req.path, environment, scope, attributesOf)
+      const resource = { type: resourceType, id: resourceId, attributes }
+      return canRouteIdInEitherCase(engine, userId, action, resource, environment, scope, attributesOf)
     })
     if (result.phase !== 'ok') return respondToRefusal(result, req, res, onDenied, onError)
     // SECURITY: as in the middleware above.

@@ -283,7 +283,7 @@ describe('iamGuard (express)', () => {
     const onError = vi.fn()
     const mw = iamGuard(engine, 'delete', 'post', { getUserId: () => 'u', onError })
     await mw(
-      { method: 'DELETE', path: '/post/1' } as Parameters<typeof mw>[0],
+      onRoute(mw, { method: 'DELETE', path: '/post/1' }, '/post/1') as Parameters<typeof mw>[0],
       makeRes() as Parameters<typeof mw>[1],
       vi.fn(),
     )

@@ -53,7 +53,13 @@ describe('an error from downstream is the framework’s, not the guard’s', () 
 
     await expect(
       mw(
-        { method: 'GET', params: {}, path: '/post/1' } as Parameters<typeof mw>[0],
+        // On the route that holds it, as Express hands it over: a guard on no route of its own is refused.
+        {
+          method: 'GET',
+          params: {},
+          path: '/post/1',
+          route: { path: '/post/1', stack: [{ handle: mw }] },
+        } as Parameters<typeof mw>[0],
         res as Parameters<typeof mw>[1],
         routeBlewUp,
       ),

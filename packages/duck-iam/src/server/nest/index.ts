@@ -4,7 +4,7 @@ import { toError } from '../../core/errors/normalize'
 import type { AccessControl, IamPrimitives, IamRequest } from '../../core/types'
 import { refuseScopeInEnvironment } from '../../shared/environment-scope'
 import { isThenable } from '../../shared/hook-answer'
-import { resourceIdOf, wildcardIdOf } from '../../shared/resource-id'
+import { resourceIdOf, routeParamIdOf, wildcardIdOf } from '../../shared/resource-id'
 import {
   iamAsActionLiteral,
   iamAsResourceLiteral,
@@ -134,7 +134,10 @@ export namespace IamNest {
     getUserId?: (request: NestRequest) => string | null
     /** Extracts environment context (IP, user-agent, etc.) from the request. */
     getEnvironment?: (request: NestRequest) => IamRequest.IEnvironment
-    /** Extracts the resource ID from the request. */
+    /**
+     * Extracts the resource ID from the request. The default reads the route's `:id`, or else its wildcard. A route
+     * that names `:id` beside a wildcard that matched something (`files/:id/*`) is refused.
+     */
     getResourceId?: (request: NestRequest) => string | undefined
     /**
      * The scope this check runs under, consulted only when the decorator carries no `scope`. Without either, a scoped
@@ -449,8 +452,7 @@ export function iamNestAccessGuard<
   const {
     getUserId = (req: NestRequest) => (req.user?.id as string) ?? (req.user?.sub as string) ?? null,
     getEnvironment = (req: NestRequest) => iamExtractEnvironment(req),
-    getResourceId = (req: NestRequest) =>
-      req.params?.id !== undefined ? resourceIdOf(req.params.id) : wildcardOf(req),
+    getResourceId = (req: NestRequest) => (req.params?.id !== undefined ? paramIdOf(req) : wildcardOf(req)),
     getResourceAttributes,
     getScope,
     onUnauthorized = () => adminHttpError('Unauthorized', 401),
@@ -564,6 +566,33 @@ function wildcardOf(request: NestRequest): string | undefined {
   const route = request.route
   const template = route !== undefined ? (route?.path ?? null) : request.routeOptions?.url
   return wildcardIdOf(template, params)
+}
+
+/**
+ * The route's `:id`.
+ * SECURITY: beside a wildcard that matched something, as `@Get('files/:id/*')`, the handler may open the rest of the
+ * path rather than the `id`, and the guard cannot tell which names the resource, so the request is refused. With no
+ * route template to read, the `id` is read as before.
+ * @throws `IAM_VALIDATION_FAILED` for such a route, or for a path {@link resourceIdOf} refuses.
+ */
+function paramIdOf(request: NestRequest): string | undefined {
+  const params = request.params as Record<string, unknown>
+  const fastify = params['*']
+  if (fastify !== undefined) {
+    if (fastify !== '') {
+      throwIamError('IAM_VALIDATION_FAILED', {
+        kind: 'request',
+        issues: [
+          'resource.id: the route names :id beside a wildcard, and the guard cannot tell which names the resource; ' +
+            'pass getResourceId',
+        ],
+      })
+    }
+    return resourceIdOf(params.id as string | string[])
+  }
+  const route = request.route
+  const template = route !== undefined ? (route?.path ?? null) : request.routeOptions?.url
+  return template === undefined ? resourceIdOf(params.id as string | string[]) : routeParamIdOf(template, params)
 }
 
 /**

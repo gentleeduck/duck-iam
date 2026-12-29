@@ -38,6 +38,8 @@ interface ITemplateReading {
   readonly numbered: 'none' | 'wildcard' | 'groups'
   /** Express 4's catch-all `*`, which matches the path from its start, `/` included. */
   readonly catchAll: boolean
+  /** The parameters every match of the template sets: those not in an optional part, numbered ones included. */
+  readonly required: readonly string[]
 }
 
 type TemplateReading = ITemplateReading | false
@@ -133,10 +135,18 @@ function readTemplate(template: string): TemplateReading {
   let groups = 0
   let star = false
   let catchAll = false
+  // Express 5 writes an optional part in braces, and Express 4 numbers its unnamed `*` and groups in order.
+  let optional = 0
+  let numbers = 0
+  const required: string[] = []
   for (let i = 0; i < template.length; i++) {
     const c = template[i]
     if (c === '\\') {
       i++
+    } else if (c === '{') {
+      optional++
+    } else if (c === '}') {
+      optional--
     } else if (c === ':') {
       const name = nameAt(template, i + 1)
       if (name === '') continue
@@ -154,6 +164,7 @@ function readTemplate(template: string): TemplateReading {
       }
       // Express 4's `:path*` and Fastify's `:path+` repeat a parameter across segments.
       if (template[end] === '*' || template[end] === '+') return false
+      if (optional === 0 && template[end] !== '?') required.push(name)
       i = end - 1
     } else if (c === '(') {
       const close = template.indexOf(')', i)
@@ -161,7 +172,11 @@ function readTemplate(template: string): TemplateReading {
       if (close === -1 || pattern.includes('(')) return false
       // An unnamed group that spans segments covers the file's path under a number the guard cannot place.
       if (iamPatternMayMatchSlash(pattern.replace(/^\?(?:[:=!]|<[=!])/, ''))) return false
-      if (pattern[0] !== '?') groups++
+      if (pattern[0] !== '?') {
+        groups++
+        if (optional === 0 && template[close + 1] !== '?') required.push(String(numbers))
+        numbers++
+      }
       i = close
     } else if (c === '*') {
       const name = nameAt(template, i + 1)
@@ -181,18 +196,19 @@ function readTemplate(template: string): TemplateReading {
         star = true
         key = '0'
         catchAll = i === 0
+        if (optional === 0) required.push(String(numbers))
+        numbers++
       } else {
         key = name
+        if (optional === 0) required.push(name)
       }
       i = end - 1
     }
   }
   if (spans > 1 || (star && groups > 0)) return false
-  if (spans === 0) return groups > 0 ? { catchAll: false, key: null, numbered: 'groups' } : NO_SPAN
-  return { catchAll, key, numbered: star ? 'wildcard' : 'none' }
+  if (spans === 0) return { catchAll: false, key: null, numbered: groups > 0 ? 'groups' : 'none', required }
+  return { catchAll, key, numbered: star ? 'wildcard' : 'none', required }
 }
-
-const NO_SPAN: ITemplateReading = { catchAll: false, key: null, numbered: 'none' }
 
 function readingOfString(template: string): TemplateReading {
   let reading = templateReadings.get(template)
@@ -348,67 +364,57 @@ export function routeParamIdOf(template: unknown, params: Readonly<Record<string
 }
 
 /** Whether `params` holds a parameter that is set, other than `except`. Nothing is copied. */
-export function holdsParams(params: Readonly<Record<string, unknown>> | undefined, except?: string): boolean {
+function holdsParams(params: Readonly<Record<string, unknown>> | undefined, except?: string): boolean {
   if (params === undefined) return false
   for (const key in params) if (key !== except && Object.hasOwn(params, key) && params[key] !== undefined) return true
   return false
 }
 
 /**
- * The `id` a mount hands over, as `app.use('/posts/:id', guard)` does, for a guard that runs on no route of its own.
- * SECURITY: read only for the mount itself, and only when the mount names nothing else. Below it, as
- * `/posts/42/comments`, or beside another part of the mount, as `app.use('/files/:id/*rest')`, the handler may open
- * another resource than the one the `id` names, so the request is refused.
- * @param path - Express's `req.path`, the path below the mount.
- * @throws `IAM_VALIDATION_FAILED` for such a mount or path, or for an id {@link resourceIdOf} refuses.
+ * Whether `params` holds every parameter a match of `template` sets: those outside an optional part, and for a RegExp
+ * route its named groups. For a list of routes, those of one of them. `false` for a template that cannot be read.
+ * SECURITY: Express leaves `req.route` set by a route that ran before and called `next`, and replaces `req.params`
+ * with what the next layer matched. A route whose parameters are not all there is not the one now running, as for a
+ * guard both on a route and mounted with `app.use`, which the stale route holds too.
  */
-export function mountParamIdOf(params: Readonly<Record<string, unknown>>, path: unknown): string | undefined {
-  if (holdsParams(params, 'id')) {
-    unreadable(
-      `the mount names :id beside another part of the path, and the guard cannot tell which names the resource; ${PLACE_HINT}`,
-    )
+export function iamTemplateParamsHeld(
+  template: unknown,
+  params: Readonly<Record<string, unknown>> | undefined,
+): boolean {
+  if (Array.isArray(template)) {
+    for (let i = 0; i < template.length; i++) if (iamTemplateParamsHeld(template[i], params)) return true
+    return false
   }
-  if (path !== '/' && path !== '') {
-    unreadable(`the guard is mounted below :id, and the path below the mount may name another resource; ${PLACE_HINT}`)
+  if (template instanceof RegExp) return regExpParamsHeld(template.source, params)
+  const reading = typeof template === 'string' ? readingOfString(template) : false
+  if (reading === false) return false
+  for (let i = 0; i < reading.required.length; i++) {
+    if (params === undefined || !Object.hasOwn(params, reading.required[i] as string)) return false
   }
-  return resourceIdOf(params.id as string | string[] | undefined)
+  return true
 }
 
-/**
- * The id the path below a mount names, for a guard that runs on no route of its own and gets no parameter:
- * `/docs/plan.txt` under `app.use('/files')` names `docs/plan.txt`, `/docs/` names `docs`, and the mount itself none.
- * See {@link mountIndexIdOf} for a path that ends in `/`.
- * SECURITY: such a guard checked the file type with no id, so a deny on one file never applied. A path still encoded,
- * which `express.static` decodes into another file, is refused, as is one {@link resourceIdOf} refuses, and a request
- * with no path to read.
- * @param path - Express's `req.path`, the path below the mount.
- * @throws `IAM_VALIDATION_FAILED` for such a path.
- */
-export function mountPathIdOf(path: unknown): string | undefined {
-  if (typeof path !== 'string') return unreadable(`the guard cannot read the path below its mount; ${PLACE_HINT}`)
-  const start = path.startsWith('/') ? 1 : 0
-  const stop = path.length > start && path.endsWith('/') ? path.length - 1 : path.length
-  if (stop <= start) return undefined
-  const rest = path.slice(start, stop)
-  if (rest.includes('%')) {
-    unreadable(
-      `the path below the mount is still encoded, and a handler may decode it into another file; ${PLACE_HINT}`,
-    )
+/** Whether `params` holds each named group of a RegExp route's `source`, and its first unnamed one as `0`. */
+function regExpParamsHeld(source: string, params: Readonly<Record<string, unknown>> | undefined): boolean {
+  let unnamed = false
+  for (let i = 0; i < source.length; i++) {
+    const c = source[i]
+    if (c === '\\') {
+      i++
+    } else if (c === '[') {
+      const close = classEndOf(source, i)
+      if (close === -1) return false
+      i = close
+    } else if (c === '(') {
+      if (source[i + 1] !== '?') {
+        unnamed = true
+      } else if (source[i + 2] === '<' && source[i + 3] !== '=' && source[i + 3] !== '!') {
+        const name = nameAt(source, i + 3)
+        if (name === '' || params === undefined || !Object.hasOwn(params, name)) return false
+      }
+    }
   }
-  return resourceIdOf(rest)
-}
-
-/**
- * The index file a path that ends in `/` names, as `express.static` serves it: `docs/index.html` for `/docs/`, and
- * `index.html` for the mount itself. `undefined` for any other path.
- * SECURITY: checked as the directory alone, a deny on the file the handler sends was skipped. A handler that serves
- * another index file, or adds an extension to the path, as `express.static`'s `index` and `extensions` options do,
- * needs `getResourceId`.
- * @param id - The {@link mountPathIdOf} of the same path.
- */
-export function mountIndexIdOf(path: unknown, id: string | undefined): string | undefined {
-  if (typeof path !== 'string' || !path.endsWith('/')) return undefined
-  return id === undefined ? 'index.html' : `${id}/index.html`
+  return !unnamed || (params !== undefined && Object.hasOwn(params, '0'))
 }
 
 /**
@@ -424,6 +430,25 @@ function placeable(
 ): boolean {
   if (reading === undefined) return isList && list === undefined
   return isNumbered(key) ? reading.numbered === 'groups' : !isList
+}
+
+/**
+ * The `[id]` segment of a Next route, as `params.id`, or `[...id]` joined.
+ * SECURITY: beside a catch-all segment that matched something, as `[id]/[...rest]`, the handler may open the rest of the
+ * path rather than the `id`, and the guard cannot tell which names the resource, so the request is refused.
+ * @throws `IAM_VALIDATION_FAILED` for such a route, or for a path {@link resourceIdOf} refuses.
+ */
+export function iamNextParamIdOf(params: Readonly<Record<string, unknown>>): string | undefined {
+  for (const key in params) {
+    const value = params[key]
+    if (key !== 'id' && Object.hasOwn(params, key) && Array.isArray(value) && value.length > 0) {
+      unreadable(
+        `the route names [id] beside the catch-all ${JSON.stringify(key)}, and the guard cannot tell which names the ` +
+          `resource; ${PLACE_HINT}`,
+      )
+    }
+  }
+  return resourceIdOf(params.id as string | string[] | undefined)
 }
 
 /**
