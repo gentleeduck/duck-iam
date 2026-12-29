@@ -236,8 +236,10 @@ The engine sets `environment.now` to `Date.now()` on every request, unless the c
 
 <Callout tone="warning" title="Do not use `gt` / `lt` on dates">
 `gt`, `gte`, `lt`, and `lte` compare numbers only. A field that holds an
-ISO-8601 timestamp always answers `false`, so an allow rule never allows and a
-deny rule never denies. Use `before` / `after` for anything temporal. See [condition operators](/duck-iam/core/policies/conditions).
+ISO-8601 timestamp is refused with `IAM_CONDITION_OPERAND_TYPE`, which reaches
+`onPolicyError`. The rule does not apply, and a policy that carries a deny votes
+deny, so an allow rule never allows and a deny refuses every request its policy
+covers. Use `before` / `after` for anything temporal. See [condition operators](/duck-iam/core/policies/conditions).
 </Callout>
 
 ## Require MFA for high-risk actions
