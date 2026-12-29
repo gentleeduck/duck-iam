@@ -34,6 +34,8 @@ Call the factory once, at app init, and export the result. Every consumer must s
 
 ```tsx
 // lib/access.tsx
+// A client module: the provider and the hooks use context. Without this line a Next layout that imports it fails to build.
+'use client'
 import React from 'react'
 import { createIamAccessControl } from '@gentleduck/iam/client/react'
 
@@ -130,11 +132,13 @@ Returns six members; there are no others.
 
 ```tsx
 // app/layout.tsx - Next.js App Router
+import { Suspense } from 'react'
 import { getIamPermissions } from '@gentleduck/iam/server/next'
 import { AccessProvider } from '@/lib/access'
 import { engine } from '@/lib/engine'
 
-export default async function RootLayout({ children }: { children: React.ReactNode }) {
+// Reads the session and builds the map on each request, so under Cache Components it sits inside <Suspense>.
+async function WithPermissions({ children }: { children: React.ReactNode }) {
   const session = await auth()
   const permissions = session?.user
     ? await getIamPermissions(engine, session.user.id, [
@@ -147,7 +151,21 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 
   return <AccessProvider permissions={permissions}>{children}</AccessProvider>
 }
+
+export default function RootLayout({ children }: { children: React.ReactNode }) {
+  return (
+    <html lang="en">
+      <body>
+        <Suspense fallback={null}>
+          <WithPermissions>{children}</WithPermissions>
+        </Suspense>
+      </body>
+    </html>
+  )
+}
 ```
+
+Under Cache Components (`cacheComponents: true`), a layout that reads the session outside `<Suspense>` fails to build. Next's error also offers `"use cache"`: do not take it for the map. `"use cache"` and `unstable_cache` keep one user's map, a revoked grant included, for their cache life. See [getIamPermissions](/duck-iam/integrations/server/next#getiampermissions). Up to 6.0.0 this sample read the session outside `<Suspense>`, and `lib/access.tsx` had no `'use client'`.
 
 The provider builds its context value inside a `useMemo` keyed on the `permissions` reference. `can` closes over the map, builds the key with `iamBuildPermissionKey`, and reads it through `iamPermissionGranted`, which requires the literal boolean `true`; `cannot` is `!can(...)`.
 
@@ -206,9 +224,11 @@ Every member gates, not just `can`. That is what stops `<Can>` and `allowedActio
 ## Can and Cannot
 
 ```tsx
+// A client component: <Can> decides in the browser.
+'use client'
 import { Can, Cannot } from '@/lib/access'
 
-function Dashboard() {
+export function Dashboard() {
   return (
     <div>
       <Can action="read" resource="analytics">
@@ -230,6 +250,8 @@ function Dashboard() {
   )
 }
 ```
+
+`<Can>` decides in the browser, so render it from a client component, as above. A Server Component that renders `<Can>` renders its children first and sends them in its payload to every user, the ones the gate denies included. There, decide on the server with `checkIamAccess` or `createIamSubjectCan` and leave denied content out. Put only controls inside a gate either way: what it hides has reached the browser.
 
 ### `Can` props
 
@@ -294,10 +316,13 @@ For SPAs with no server render. It fetches the map on the client and exposes the
 
 ```tsx
 function App({ userId }: { userId: string }) {
-  const { can, loading, error, refetch } = usePermissions(
-    () => fetch(`/api/me/permissions?u=${userId}`).then((r) => r.json()),
-    [userId],
-  )
+  const { can, loading, error, refetch } = usePermissions(async () => {
+    const res = await fetch(`/api/me/permissions?u=${userId}`)
+    // A 401, 403 or 500 answers JSON too. Throw, so `error` is set, rather than read it as a map that grants nothing.
+    if (!res.ok) throw new Error(`permissions: ${res.status}`)
+    // The route answers the map itself, not `{ permissions }`.
+    return res.json()
+  }, [userId])
 
   if (loading) return <Spinner />
   if (error) return <ErrorMessage error={error} onRetry={refetch} />
@@ -347,7 +372,7 @@ function createIamPermissionChecker<
 }
 ```
 
-A checker with no React involvement - no hooks, no context, no rules-of-hooks constraints. Use it in route loaders, form validators, event handlers, Server Components, or tests.
+A checker with no React involvement - no hooks, no context, no rules-of-hooks constraints. Use it in browser code: client route loaders, form validators, event handlers, or tests. Not on the server: a map cannot see the row, so a deny on the record, such as on a locked post, does not apply. There, call the engine with the record, as the callout under [SSR and hydration](#ssr-and-hydration) shows.
 
 ```ts
 import { createIamPermissionChecker } from '@gentleduck/iam/client/react'
@@ -410,7 +435,7 @@ In the App Router, `router.refresh()` re-runs the layout and produces a new map.
 </Steps>
 
 <Callout tone="warning" title="Server-side checks do not go through this client">
-For a check inside a Server Component, Server Action, or route handler, call the engine - `checkIamAccess` or `createIamSubjectCan` - rather than reading a client map. See the [Next.js integration](/duck-iam/integrations/server/next).
+For a check inside a Server Component, Server Action, or route handler, call the engine - `checkIamAccessWith` or `createIamSubjectCan` - rather than reading a client map, and pass the record: `checkIamAccessWith(engine, userId, 'delete', 'post', { resourceId: post.id, attributes: { status: post.status } })`. A check with the id alone skips a deny on the record's attributes, so an admin deletes a locked post. If a server path must read a map, batch that row's `resourceId` and `attributes` in it. See the [Next.js integration](/duck-iam/integrations/server/next).
 </Callout>
 
 ## Types
@@ -446,7 +471,8 @@ function useAuditedAccess(): IamReactClient.IContextValue<Action, Resource, Scop
 | Whole tree, map from a Server Component | `AccessProvider` plus `useAccess` |
 | Whole tree, map fetched in the browser | `usePermissions`, then `AccessProvider` |
 | One-off gate inside JSX | `Can` or `Cannot` |
-| Check in a utility, loader, or handler | `createIamPermissionChecker` |
+| Check in browser code: a client loader, a form validator, an event handler | `createIamPermissionChecker` |
+| Check on the server, in a Server Component, an action or a route handler | `checkIamAccessWith` with the record, from `@gentleduck/iam/server/next` |
 | Build a key by hand for a test | `iamBuildPermissionKey` |
 
 ## Gotchas
