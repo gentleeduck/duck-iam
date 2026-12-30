@@ -447,7 +447,7 @@ The checks run in this order, so the most specific `reason` wins:
 | More than `MAX_UNBOUNDED_QUANTIFIERS` (4) unbounded quantifiers | `<n> unbounded quantifiers exceed limit of 4` |
 | Adjacent unbounded quantifiers over overlapping characters, e.g. `\w+\d+` | `adjacent unbounded quantifiers over overlapping characters (<pair>) - polynomial backtracking risk` |
 | A chain of unbounded quantifiers competing for the same characters | `<n>+ unbounded quantifiers competing for the same characters (<chain>) - polynomial backtracking risk` |
-| A `^` after a part that can read a character, e.g. `a?^b` | `` `^` after a part that can read a character (e.g. `a?^b`) - write it first; slow to compile `` |
+| A `^` after a part that can read a character, e.g. `a?^b` | `` `^` after a part that can read a character (e.g. `a?^b`) - slow to compile; it matches only where that part reads nothing, so `a?^b` means `^b`: leave the part out, or write `^a?b` if it was meant to read `` |
 | Any other pattern that can take more than 500 million steps on a value of 2,048 characters, e.g. `(\d+)(\d+)x` | ``too many ways to split a value between its parts (e.g. `.*foo.*$` or `(\d+)(\d+)x`) - backtracking risk`` |
 | Any other pattern that V8 would take as long to compile, e.g. 30 optional letters in a row | ``too many ways to read 8 characters in a row (e.g. 30 optional letters) - slow to compile`` |
 | A modifier group that names `i` and holds a `\|` at any depth, e.g. `^(?i:admin\|[a-z]+-ops)$`, which V8 before 15.0 reads differently from other runtimes | ``a modifier group that names `i` holds a `\|` (e.g. `^(?i:admin\|[a-z]+-ops)$`) - V8 before 15.0, as on Node 24 and 25 and Cloudflare Workers, reads some of its branches with the case told apart; write one group per branch, as `^(?:(?i:admin)\|(?i:[a-z]+-ops))$` `` |
@@ -473,8 +473,9 @@ If your pattern is refused, one of these usually helps:
   instead of every one.
 - **Write a part that reads nothing once.** `(?:\b)+` matches where `\b` does, and `()*` where
   nothing does: the repeat adds no character to read.
-- **Write `^` first.** A `^` after a part that can read a character, as in `a?^b`, can only
-  match where that part read nothing, so `^b` says the same. This goes for `(?m:^)` too: for
+- **Leave out what comes before `^`.** A `^` after a part that can read a character, as in
+  `a?^b`, can only match where that part read nothing, so `^b` says the same. Moving the `^`
+  first is not the same: `^a?b` also matches `ab`, so an allow written that way lets more in. This goes for `(?m:^)` too: for
   the start of a line after a part, write `(?<=^|\n)`.
 - **Say what stands between two repeats.** In `/.*/.*$` any `/` of the value could be the second
   one, and the matcher may have to try them all. In `/[^/]*/[^/]*$` there is only one.
