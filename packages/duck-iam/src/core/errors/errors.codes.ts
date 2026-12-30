@@ -128,9 +128,9 @@ export const IAM_ERRORS = {
    * grant, and the ones written before it were taken back, so the subject holds what it held. `'unsettled'`: a write
    * failed in a way that may still land, a take-back failed, a grant at its old scope could not be taken, or one at its
    * new scope could not be written again after the store took the two scopes for one. The subject may hold the role at
-   * both scopes, or at neither until a write lands. After such a failure the only write is a missing ban put back at
-   * its new scope: a role with no permissions and no inherited roles that no stored policy or role can allow by, on an
-   * engine whose `defaultEffect` is `'deny'`. `unsettled` lists every move of the call not done. `'lost'` is no longer thrown.
+   * both scopes, or at neither until a write lands. After such a failure nothing is written again, and `unsettled`
+   * lists every move of the call not done; one read as held at neither scope, removed from the old one and missing at
+   * the new one, has `heldAtNeither: true`, and its grant must be given again by hand. `'lost'` is no longer thrown.
    * The Redis adapter moves a grant itself, in one Lua script. `'no-eval'`: refused, nothing written, as the client has
    * no `eval` or the server refuses it. Give the client `eval` and its Redis user `+eval`. Failing that, revoke the grant
    * with its scope named, never with none, which takes the role at every scope, then grant it at the new one; the moved
@@ -151,7 +151,13 @@ export const IAM_ERRORS = {
       | 'unread'
     subjectId?: string
     constraint?: string
-    unsettled?: readonly { subjectId: string; roleId: string; fromScope: string; toScope?: string }[]
+    unsettled?: readonly {
+      subjectId: string
+      roleId: string
+      fromScope: string
+      toScope?: string
+      heldAtNeither?: true
+    }[]
   }>(500),
   IAM_CACHE_CONFIG_INVALID: detail<{ field: 'maxSize' | 'ttlMs'; got: number; constraint: string }>(500),
   IAM_DT_FLOW_BUFFER_SIZE_INVALID: detail<{ got: number }>(500),

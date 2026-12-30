@@ -122,9 +122,8 @@ export namespace IamEngineTypes {
      * batch that moves more than one role of a subject is refused before any write; run it in `withTransaction`, or
      * make one call per role. Moved as two writes, every new grant is written first, then every old one is taken, so a
      * check in between sees, at each scope, what the subject held before and after together; an add that fails takes
-     * back the ones before it, and after any other failure only a missing ban, a role with no permissions and no
-     * inherited roles that no stored policy or role can allow by, is written again at its new scope, and the error
-     * lists every move not done. A row fails only by throwing; every row that returns is reported applied.
+     * back the ones before it, and after any other failure nothing is written again and the error lists every move not
+     * done, one held at neither scope marked `heldAtNeither`. A row fails only by throwing; every row that returns is reported applied.
      * @throws IAM_ENGINE_SCOPE_MOVE_FAILED with reason `'not-atomic'` and the subject, as above.
      */
     moveRoleScopes(rows: readonly IMoveRow<TRole, TScope>[]): Promise<Batch.Result<IMoveRow<TRole, TScope>>>

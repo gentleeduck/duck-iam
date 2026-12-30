@@ -943,11 +943,11 @@ describe('moveRoleScopes when a removal fails after others landed', () => {
   })
 })
 
-// After a failure, writing a missing grant again could put a plain grant back before the ban beside it. Only a role
-// that grants nothing itself, as a ban, is written again; any other grant is read, and the error lists every move not
-// done. A ban left missing was lost while the error said only that the move was not done.
+// After a failure, writing a missing grant again could put a grant back before the ban beside it, or put a ban where it
+// shadows another, and whether a role only takes access away cannot be read soundly. Nothing is written then: each
+// grant is read, and the error lists every move not done, one held at neither scope marked so.
 describe('moveRoleScopes after a removal fails', () => {
-  it('writes again only a missing ban, and lists as unsettled a plain grant whose new grant is missing', async () => {
+  it('writes no missing grant again, a ban or a plain one, and lists each as held at neither scope', async () => {
     const { store } = blindTo((scope) => scope.replace('_', '-'))
     await holding(store, ['banned', 'org-1'])
     await IamMemoryAdapter.prototype.assignRole.call(store, 'carol', 'editor', 'org-5')
@@ -967,23 +967,28 @@ describe('moveRoleScopes after a removal fails', () => {
     }
     const { engine } = engineOver(store)
 
-    // Inside a transaction, as the case-alike scopes of alice's move are refused outside one.
-    const failed = engine.withTransaction(store).admin.moveRoleScopes([
-      { fromScope: 'org-1', roleId: 'banned', subjectId: 'alice', toScope: 'org_1' },
-      { fromScope: 'org-5', roleId: 'editor', subjectId: 'carol', toScope: 'org_5' },
-      { fromScope: 'org-3', roleId: 'editor', subjectId: 'bob', toScope: 'org-4' },
-    ])
+    // Inside a transaction, as the case-alike scopes are refused outside one.
+    const error = await engine
+      .withTransaction(store)
+      .admin.moveRoleScopes([
+        { fromScope: 'org-1', roleId: 'banned', subjectId: 'alice', toScope: 'org_1' },
+        { fromScope: 'org-5', roleId: 'editor', subjectId: 'carol', toScope: 'org_5' },
+        { fromScope: 'org-3', roleId: 'editor', subjectId: 'bob', toScope: 'org-4' },
+      ])
+      .catch((err: unknown) => err)
 
-    await expect(failed).rejects.toMatchObject({
+    expect(error).toMatchObject({
       cause: refusal,
       meta: {
         reason: 'unsettled',
         unsettled: [
-          { fromScope: 'org-5', roleId: 'editor', subjectId: 'carol', toScope: 'org_5' },
+          { fromScope: 'org-1', heldAtNeither: true, roleId: 'banned', subjectId: 'alice', toScope: 'org_1' },
+          { fromScope: 'org-5', heldAtNeither: true, roleId: 'editor', subjectId: 'carol', toScope: 'org_5' },
           { fromScope: 'org-3', roleId: 'editor', subjectId: 'bob', toScope: 'org-4' },
         ],
       },
     })
+    expect((error as { meta: { unsettled: object[] } }).meta.unsettled[2]).not.toHaveProperty('heldAtNeither')
     expect(written).toEqual([
       '+alice:banned@org_1',
       '+carol:editor@org_5',
@@ -991,140 +996,8 @@ describe('moveRoleScopes after a removal fails', () => {
       '-alice:banned@org-1',
       '-carol:editor@org-5',
       '-bob:editor@org-3',
-      '+alice:banned@org_1',
     ])
-    expect(await store.getSubjectScopedRoles('alice')).toEqual([{ role: 'banned', scope: 'org_1' }])
-    expect(await store.getSubjectScopedRoles('carol')).toEqual([])
-  })
-})
-
-// A role with no permissions still grants where a policy allows by it, by its targets or a condition on the subject's
-// roles, so putting it back after a failure could widen access. It is put back only where no stored policy or role can
-// allow by it; otherwise, and where the policies or roles cannot be read, it is left out and reported unsettled.
-describe('moveRoleScopes after a removal fails, of a role that grants nothing itself', () => {
-  const allowBy = (extra: Partial<AccessControl.IPolicy>, conditions: AccessControl.IConditionGroup) => ({
-    algorithm: 'allow-overrides' as const,
-    id: 'p-allow',
-    name: 'p-allow',
-    rules: [{ actions: ['edit'], conditions, effect: 'allow' as const, id: 'r', priority: 10, resources: ['post'] }],
-    ...extra,
-  })
-  const ANY_ACTION: AccessControl.IConditionGroup = { all: [{ field: 'action', operator: 'eq', value: 'edit' }] }
-  const MOVES = [
-    { fromScope: 'org-1', roleId: 'banned', subjectId: 'alice', toScope: 'org_1' },
-    { fromScope: 'org-3', roleId: 'editor', subjectId: 'bob', toScope: 'org-4' },
-  ]
-
-  /** Moves alice's role and bob's editor on a store that takes `org_1` for `org-1`, where bob's removal is refused. */
-  async function lostRole(prepare: (store: WindowedStore) => Promise<void> | void) {
-    const { store } = blindTo((scope) => scope.replace('_', '-'))
-    await holding(store, ['banned', 'org-1'])
-    await IamMemoryAdapter.prototype.assignRole.call(store, 'bob', 'editor', 'org-3')
-    await prepare(store)
-    const written: string[] = []
-    const assign = store.assignRole.bind(store)
-    const revoke = store.revokeRole.bind(store)
-    store.assignRole = async (id, roleId, scope, opts) => {
-      written.push(`+${id}:${roleId}@${scope}`)
-      await assign(id, roleId, scope, opts)
-    }
-    store.revokeRole = async (id, roleId, scope) => {
-      written.push(`-${id}:${roleId}@${scope}`)
-      if (id === 'bob') throw fail('IAM_SCOPE_INVALID', { adapter: 'blind', reason: 'empty' })
-      await revoke(id, roleId, scope)
-    }
-    const { engine } = engineOver(store)
-    const error = await engine
-      .withTransaction(store)
-      .admin.moveRoleScopes(MOVES)
-      .catch((err: unknown) => err)
-    return { error, held: await store.getSubjectScopedRoles('alice'), written }
-  }
-  const notPutBack = {
-    error: { meta: { reason: 'unsettled', unsettled: MOVES } },
-    held: [],
-    written: ['+alice:banned@org_1', '+bob:editor@org-4', '-alice:banned@org-1', '-bob:editor@org-3'],
-  }
-
-  it("leaves it out where an allow rule reads the subject's roles", async () => {
-    const outcome = await lostRole((store) =>
-      store.savePolicy(allowBy({}, { all: [{ field: 'subject.roles', operator: 'contains', value: 'banned' }] })),
-    )
-    expect(outcome).toMatchObject(notPutBack)
-  })
-
-  it('leaves it out where a policy that allows names it in its targets', async () => {
-    const outcome = await lostRole((store) => store.savePolicy(allowBy({ targets: { roles: ['BANNED'] } }, ANY_ACTION)))
-    expect(outcome).toMatchObject(notPutBack)
-  })
-
-  it('leaves it out where a deny holds only while the subject lacks it', async () => {
-    const outcome = await lostRole((store) =>
-      store.savePolicy({
-        ...allowBy({}, { none: [{ field: 'subject.roles', operator: 'contains', value: 'banned' }] }),
-        rules: [
-          {
-            actions: ['edit'],
-            conditions: { none: [{ field: 'subject.roles', operator: 'contains', value: 'banned' }] },
-            effect: 'deny',
-            id: 'r',
-            priority: 10,
-            resources: ['post'],
-          },
-        ],
-      }),
-    )
-    expect(outcome).toMatchObject(notPutBack)
-  })
-
-  it("leaves it out where a role grants on a condition that reads the subject's roles", async () => {
-    const outcome = await lostRole((store) =>
-      store.saveRole({
-        id: 'beta',
-        name: 'beta',
-        permissions: [
-          {
-            action: 'edit',
-            conditions: { all: [{ field: 'subject.roles', operator: 'contains', value: 'banned' }] },
-            resource: 'post',
-          },
-        ],
-      }),
-    )
-    expect(outcome).toMatchObject(notPutBack)
-  })
-
-  it('leaves it out where the policies cannot be read', async () => {
-    const outcome = await lostRole((store) => {
-      store.listPolicies = async () => {
-        throw new Error('connection reset')
-      }
-    })
-    expect(outcome).toMatchObject(notPutBack)
-  })
-
-  it('CONTROL: puts it back where only a deny names it', async () => {
-    const outcome = await lostRole((store) =>
-      store.savePolicy({
-        ...allowBy({ targets: { roles: ['banned'] } }, ANY_ACTION),
-        id: 'p-deny',
-        rules: [
-          {
-            actions: ['edit'],
-            conditions: { all: [{ field: 'subject.roles', operator: 'contains', value: 'banned' }] },
-            effect: 'deny',
-            id: 'r',
-            priority: 10,
-            resources: ['post'],
-          },
-        ],
-      }),
-    )
-    expect(outcome).toMatchObject({
-      error: { meta: { reason: 'unsettled', unsettled: [MOVES[1]] } },
-      held: [{ role: 'banned', scope: 'org_1' }],
-      written: [...notPutBack.written, '+alice:banned@org_1'],
-    })
+    expect([await store.getSubjectScopedRoles('alice'), await store.getSubjectScopedRoles('carol')]).toEqual([[], []])
   })
 })
 
