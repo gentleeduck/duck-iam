@@ -428,7 +428,7 @@ Admin is the right surface for admin UIs, internal scripts, and IdP or SCIM sync
 - **`revokeRole` without a scope removes every scope.** That is not a bug; passing `undefined` is not the same as passing an unscoped grant.
 - **`assignRole` is idempotent on every shipped adapter.** A repeat grant is a no-op, not an error. On Drizzle a repeat that asks for another window or other attributes throws `IAM_ASSIGN_GRANT_HELD`, since the grant would keep its own. Revoke it, then assign it again.
 - **`setAttributes` merges, and the merge is not transactional.** Concurrent writers to the same subject can lose data.
-- **There is no `listSubjectRoles` on the admin facet.** Use `engine.getEffectiveRoles(subjectId, scope?)` for the resolved role list, or the adapter's own `getSubjectRoles` (unscoped) and `getSubjectScopedRoles` for the raw assignments.
+- **There is no `listSubjectRoles` on the admin facet.** Use `engine.getEffectiveRoles(subjectId, scope?)` for the resolved role list, or the adapter's own `getSubjectRoles` (unscoped) and `getSubjectScopedRoles` for the grants. All three list only grants active now, so on Drizzle a grant booked to start later is not listed, and revoking what they list leaves it to start after the member is gone. To take a subject out, revoke every role that may be granted to them at that scope, listed or not, or delete their `iam_assignments` rows there and call `engine.cache.invalidateSubject()`.
 - **`'*'` cannot be assigned as a scope, but can be revoked.** The two directions ask different questions.
 - **A batch row that comes back `ok` does not mean this call wrote it.** Read `value.changed`, and treat `undefined` as "the driver could not say".
 
