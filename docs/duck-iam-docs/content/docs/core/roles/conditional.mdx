@@ -170,7 +170,7 @@ Worked examples:
 - "Block all writes during maintenance" - a policy targeting the write actions with a deny rule.
 - "Every profile read requires consent" - a policy targeting the `user-profile` resource.
 
-The two produce the same rule shape and run in the same pipeline; the difference is ownership and lifecycle, not capability. See [policies overview](/duck-iam/core/policies).
+The two produce the same rule shape and run in the same pipeline, but they do not decide the same. A `grantWhen()` is a grant of its own, and leaves the other roles' grants alone. Under `'and'` a policy's allow only lets through what a role already grants, and a policy that covers a pair denies every subject its allow does not match there, whatever their roles. So moving a condition from one to the other changes who is allowed. See [policies overview](/duck-iam/core/policies).
 
 ## Gotchas
 
