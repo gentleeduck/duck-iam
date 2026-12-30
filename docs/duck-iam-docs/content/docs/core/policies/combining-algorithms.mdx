@@ -316,6 +316,12 @@ To run one policy's algorithm yourself - in a test, a migration check, or toolin
 ```ts
 import { iamEvaluatePolicy, iamEvaluatePolicyFast } from '@gentleduck/iam'
 
+const request = {
+  subject: { id: 'user-1', roles: ['editor'], attributes: {} },
+  action: 'read',
+  resource: { type: 'post', attributes: {} },
+}
+
 const decision = iamEvaluatePolicy(strict, request, 'deny')
 // AccessControl.IDecision, the development-mode shape
 

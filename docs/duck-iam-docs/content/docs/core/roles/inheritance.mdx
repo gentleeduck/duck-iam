@@ -86,6 +86,8 @@ Which branch contributes a shared permission depends on the order of the `inheri
 If `a` inherits `b` and `b` inherits `a`, neither walk hangs or throws. The second time round the loop the role was already met, and the walk stops there.
 
 ```ts
+import { rolesToPolicy } from '@gentleduck/iam'
+
 const a = defineRole('a').name('A').inherits('b').grant('read', 'post').build()
 const b = defineRole('b').name('B').inherits('a').grant('write', 'post').build()
 

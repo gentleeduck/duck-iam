@@ -23,6 +23,8 @@ grantWhen<R extends TResource | '*'>(
 | `fn` | callback | Receives a fresh [`When`](/duck-iam/core/policies/conditions) builder; everything added to it is combined with AND. |
 
 ```ts
+import { defineRole } from '@gentleduck/iam'
+
 const author = defineRole('author')
   .name('Author')
   .grant('create', 'post')

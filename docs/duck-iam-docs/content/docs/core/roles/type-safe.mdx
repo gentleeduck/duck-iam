@@ -154,7 +154,7 @@ The mechanism is `DotPath.ResolvedResourceAttrPaths<TContext, TActiveResource>`:
 The compiler cannot see relationships between roles. Run the validator over the whole set before persisting:
 
 ```ts
-const roles = [viewer, author, editor, admin]
+const roles = [editor]
 const result = access.validateRoles(roles)
 
 if (!result.valid) {

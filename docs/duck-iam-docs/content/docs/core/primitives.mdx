@@ -6,7 +6,7 @@ section: Core
 Three namespaces hold the whole core type system. `IamPrimitives` holds the scalar and attribute types every value bottoms out in. `IamRequest` holds the request side - who is asking, about what, in which context. `AccessControl` holds the policy side and the result. This page lists every member of the three, with the exact name you import and the exact fields the source declares.
 
 ```ts
-import type { AccessControl, IamPrimitives, IamRequest } from '@gentleduck/iam'
+import type { AccessControl, IamClient, IamPrimitives, IamRequest } from '@gentleduck/iam'
 ```
 
 ## The type map
@@ -109,9 +109,9 @@ Every user-supplied value in duck-iam - subject attributes, resource attributes,
 
 ```ts
 namespace IamPrimitives {
-  type Scalar = string | number | boolean | null
-  type AttributeValue = Scalar | Scalar[] | Record<string, Scalar>
-  type Attributes = Record<string, AttributeValue>
+  export type Scalar = string | number | boolean | null
+  export type AttributeValue = Scalar | Scalar[] | Record<string, Scalar>
+  export type Attributes = Record<string, AttributeValue>
 }
 ```
 

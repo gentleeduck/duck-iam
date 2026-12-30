@@ -31,6 +31,8 @@ The intersection holds for the role you assign. A role it inherits that declares
 ## 1. Role-level scope
 
 ```ts
+import { defineRole } from '@gentleduck/iam'
+
 const orgEditor = defineRole('org-editor')
   .name('Org Editor')
   .scope('org-1')
@@ -212,7 +214,9 @@ Two independent things happen with a request's scope: it decides which scoped as
     NONE -- "yes" --> SAME["return the subject unchanged"]`} />
 
 ```ts
-const engine = access.createEngine({
+import { IamEngine } from '@gentleduck/iam'
+
+const engine = new IamEngine({
   adapter,
   scopeMode: 'hierarchical', // default 'flat'
   scopeCombine: 'union',     // default 'union', ignored under 'flat'

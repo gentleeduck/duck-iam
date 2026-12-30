@@ -40,6 +40,8 @@ interface AccessControl.IRule<TAction extends string = string, TResource extends
 ## Effect
 
 ```ts
+import { defineRule } from '@gentleduck/iam'
+
 defineRule('owner-allow').allow().on('update').of('post').when((w) => w.isOwner()).build()
 
 defineRule('banned-deny').deny().on('*').of('*').when((w) => w.attr('status', 'eq', 'banned')).build()

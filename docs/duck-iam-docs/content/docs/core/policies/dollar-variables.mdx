@@ -342,6 +342,12 @@ Runtime helpers, exported from `@gentleduck/iam` and `@gentleduck/iam/core`:
 ```ts
 import { iamResolveConditionValue } from '@gentleduck/iam'
 
+const request = {
+  subject: { id: 'u1', roles: [], attributes: {} },
+  action: 'read',
+  resource: { type: 'post', attributes: {} },
+}
+
 iamResolveConditionValue(request, '$subject.id')  // 'u1'
 iamResolveConditionValue(request, 'user-1')       // 'user-1'
 iamResolveConditionValue(request, 42)             // 42
