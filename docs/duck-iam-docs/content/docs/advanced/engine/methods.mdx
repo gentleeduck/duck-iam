@@ -85,10 +85,12 @@ can(
 Resolves the subject through the adapter, then calls `authorize`. **Always returns `boolean`, in both modes** - it unwraps the decision when there is one.
 
 ```ts
-if (!(await engine.can('user-1', 'update', { type: 'post', attributes: {} }))) {
+if ((await engine.can('user-1', 'update', { type: 'post', attributes: {} })) !== true) {
   throw new Error('Forbidden')
 }
 ```
+
+Compare with `!== true` rather than negate. `can()` answers a promise, and with the `await` left out `!engine.can(...)` is always `false`, so the guard lets everyone through and still compiles. The `!== true` form is a type error then (TS2367), and a promise is not `true`, so it denies. typescript-eslint's `no-misused-promises` also catches a promise used as a condition, in `!`, and in a `filter`, `some` or `every` callback.
 
 Returns `false` without touching the adapter when `subjectId` is not a string, is empty, or exceeds 1024 characters. Nothing failed, so `onError` does not fire and a dashboard built on it will not see this. `afterEvaluate`, `onDeny` and `onMetrics` do fire, with `failure: 'input'`. A subject that cannot be loaded goes to `onError` with a synthetic request carrying `roles: []`, then to the same three hooks with `failure: 'resolution'`, and the answer is `false`.
 
