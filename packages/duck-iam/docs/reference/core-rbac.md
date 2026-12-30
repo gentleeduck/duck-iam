@@ -176,7 +176,7 @@ Two limits are there to catch a runaway read, not to size a catalog:
 | Limit | Value | What happens past it |
 | --- | --- | --- |
 | `maxRoles` (`IConfig`) | 10,000 unless you set it | the role load throws `IAM_ENGINE_ROW_CAP_EXCEEDED`, so every check is denied |
-| the HTTP adapter's response size | 4 MiB, fixed | the read is refused, so every check is denied |
+| the HTTP adapter's response size | 4 MiB, fixed; a body of exactly 4 MiB is read | the read is refused, so every check is denied |
 
 ### `rolesToPolicy`: roles as one synthetic ABAC policy
 
@@ -259,7 +259,10 @@ return namedScope(perm.scope ?? owner.scope) // `'*'` and null become undefined
 ```
 
 Permission-level wins over role-level. The declaring role's scope is used, not
-the inheriting role's (§3.4).
+the inheriting role's (§3.4). So a role's scope confines the permissions it
+grants itself; the ones it inherits keep the scope of the role that grants
+them, and a scoped role held globally still grants those in every tenant and on
+an unscoped request. A scoped assignment confines both (§3).
 
 **Only no scope and `'*'` are global.** No scope means `undefined`, or the `null`
 a nullable column gives back. Every other string — `''` included — is an ordinary
@@ -351,10 +354,12 @@ descend either, so `eq` is the whole contract.
 An **assignment** carries a scope. This is subject data and it restricts *where
 the subject holds the role*.
 
-The two mechanisms compose by intersection. A role declaring `org-a`, assigned at
-`org-b`, grants in neither: at `org-b` the role is held but its permission is
-declared for `org-a`; at `org-a` the permission applies but the role is not held
-there.
+The two mechanisms compose by intersection for the role you assign. A role
+declaring `org-a`, assigned at `org-b`, grants in neither: at `org-b` the role is
+held but its permission is declared for `org-a`; at `org-a` the permission
+applies but the role is not held there. A role it inherits that declares a scope
+of its own is held at that scope instead, so a grant in one tenant can reach
+another through it (§3.4).
 
 | | declared scope (`IRole.scope` / `IPermission.scope`) | assignment scope (the `(subject, role, scope)` row) |
 | --- | --- | --- |
@@ -564,6 +569,22 @@ to 6.0.0 `O` was held at its own scope only, and such a deny missed in the scope
 a middle role declares, or in the scope a permission scoped `'*'` or granted at
 a scope of its own carried it to. Each place is listed once per row, and the
 places are kept per role list, mode, role and scope, at most 256 scopes a role.
+
+A role that declares its own scope is held there alone. The roles above it, the
+assigned one among them, are not held there, as holding one there would fire
+its own permissions. A deny aimed at the granted role, or at a role between it
+and the role that declares the scope, still counts there (`deniedAlong`): a
+check that allows is evaluated a second time with those roles added, at the
+scope that role is held at, and a deny from the second run stands, while an
+allow from it is never taken, so those roles grant nothing there. This holds
+for `can`, `check`, `permissions`, `explain` and `authorize`, on the table and
+`first-applicable` paths, with `cacheTTL: 0` and after `beforeEvaluate`. Up to
+6.0.0 such a deny missed at that scope, and the permission of the role below
+was granted. Under `override`, a deny aimed at the granted role now also holds
+at the narrower scope a role it inherits declares, where that role displaces
+it. `getEffectiveRoles` is unchanged: it does not list the roles between there,
+so `iamEvaluate` handed its answer does not see them, and a deny on them misses.
+Use the engine.
 
 The rows stay in their places, and the roles each row inherits follow them,
 row by row, in both paths. So `can()` and `authorize()` give a condition that
@@ -788,13 +809,17 @@ must not be missing from a deny.
 
 **The return type is established, not asserted.** `iamIsAttributeValue`
 narrows the resolved node: scalars, arrays of scalars, and
-plain (or null-prototype) objects whose values are all scalars. A `Date`, a `Map`,
-a class instance, a function, a doubly-nested object or a mixed array all resolve
-to `null`. Adapters deserialize JSON and hand the result straight through, so
+plain (or null-prototype) objects whose values are all scalars. A list may mix
+scalar types, as `['a', 1]` does, and is read as a list. A `Date`, a `Map`, a
+class instance, a function, a doubly-nested object or a list that holds an
+object is outside that contract, and only the exported `resolve()` returns
+`null` for such a value. A condition still sees it as there: `exists` is
+`true`, `not_exists` and `eq null` are `false`, and every comparison on it
+throws `IAM_CONDITION_OPERAND_TYPE`, so its policy denies if it holds a deny
+rule. Adapters deserialize JSON and hand the result straight through, so
 these genuinely arrive; asserting the type left each operator's own `typeof`
 guard as the only thing between a non-conforming value and a wrong comparison,
-and a `false` from a deny rule's condition is a silent grant. `null` is
-NotApplicable, which the condition system already handles. The walk still
+and a `false` from a deny rule's condition is a silent grant. The walk still
 *descends* through a nested object even though the object itself is not a value —
 `subject.attributes.nested.deep` resolves.
 
@@ -941,7 +966,11 @@ happened.
    transaction that has **already committed** — dropping one leaves every node's
    cache answering from pre-commit state, which is a stale allow after a revoke.
 3. Mutation events drain **after** the invalidations, so a consumer reacting to
-   an event already reads post-invalidation caches. They drain even when an
+   an event already reads post-invalidation caches of this engine, and of
+   engines in the same process that share its invalidator. An engine on another
+   node drops its cache when the bus delivers the message, or at `cacheTTL` if
+   the bus is down, so a consumer that needs the new answer asks the engine that
+   wrote. They drain even when an
    invalidation failed: the transaction committed, so the history is true
    whatever the cache fan-out did.
 4. A throwing `onMutation` is logged and **swallowed**, never re-buffered. The
