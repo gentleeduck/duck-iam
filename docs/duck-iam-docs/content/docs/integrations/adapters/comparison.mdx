@@ -17,8 +17,8 @@ All six built-in adapters pass the same compliance suite, so under `policyCombin
 | Idempotent `assignRole` | yes, in-memory check | yes, in-memory check | yes, read-then-write, `P2002` is success | yes, `onConflictDoNothing`, or an `ON DUPLICATE KEY UPDATE` that changes nothing on MySQL | yes, `SADD` set semantics | depends on the service |
 | `onPolicyError` hook | no | yes | no, `console.warn` | yes | yes | yes |
 | Row validation on read | no | yes | yes | yes | yes | yes |
-| Temporal grants (`IAssignOptions`) | refused | refused | refused | **yes**, `starts_at` / `expires_at` | refused | refused |
-| Per-grant attributes on `IScopedRole` | no | no | no | **yes** | no | no |
+| Temporal grants (`IAssignOptions`) | refused | refused | refused | **yes**, `starts_at` / `expires_at` | refused | refused; a window your server sends on a scoped grant is honoured |
+| Per-grant attributes on `IScopedRole` | no | no | no | **yes** | no | read from your server, which writes them |
 | Honours `opts.signal` | no | no | no | no | no | yes, via `fetch` |
 | Write cost per mutation | one `Map.set` | full-document rewrite | usually one row | usually one row | usually one command | one request |
 
@@ -149,7 +149,8 @@ Engine, builder, server middleware, and client code are unchanged. The construct
       instead, it must be revoked by hand when it ends, and one that has not started may only be granted when it
       starts.
 
-    Or keep such grants on Drizzle.
+    Or keep such grants on Drizzle. Moving to HTTP, write a scoped grant with its window and attributes into your
+    server's store directly: the adapter reads both from `/scoped-roles`, but its `assignRole` writes neither.
   </Step>
   <Step>
     **Verify with the same decisions**
@@ -228,7 +229,7 @@ Engine, builder, server middleware, and client code are unchanged. The construct
       operators explicitly, and its <code className="rounded bg-muted px-2 py-1">json</code> option chooses between
       native JSON columns and stringified text. Drizzle ships pre-built schema modules for Postgres, MySQL, and SQLite;
       for Prisma you copy the models from the adapter page. Drizzle is also the only adapter that
-      implements temporal grants and per-grant attributes.
+      writes temporal grants and per-grant attributes. HTTP reads them from your server.
     </AccordionContent>
   </AccordionItem>
 

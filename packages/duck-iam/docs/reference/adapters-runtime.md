@@ -697,7 +697,7 @@ its reads and a revoke never reached the checks.
 | `saveRole` | `PUT /roles`, body = the full role JSON | any 2xx |
 | `deleteRole` | `DELETE /roles/{id}` | any 2xx — **and the server must drop the role's grants, and its id from every other role's `inherits`** |
 | `getSubjectRoles` | `GET /subjects/{id}/roles` | JSON array of **unscoped** role id strings — every element, or the read throws |
-| `getSubjectScopedRoles` | `GET /subjects/{id}/scoped-roles` | JSON array of `{ role, scope }`, both non-empty strings — every element, or the read throws |
+| `getSubjectScopedRoles` | `GET /subjects/{id}/scoped-roles` | JSON array of `{ role, scope, attributes?, startsAt?, expiresAt? }`, `role` and `scope` non-empty strings — every element, or the read throws. `attributes` is a flat bag or `null`; `startsAt` and `expiresAt` are RFC 3339 text with a zone (`2027-01-05T00:00:00.000Z`) or `null`. Other fields are ignored |
 | `assignRole` | `POST /subjects/{id}/roles`, body `{"roleId":"...","scope":"..."}` | 2xx — **and a 4xx when the role is not stored** |
 | `revokeRole` | `DELETE /subjects/{id}/roles/{roleId}` plus `?scope=<encoded>` when scoped | 2xx. No `scope` param means remove the role in every scope. |
 | `updateAssignmentScope` | `PATCH /subjects/{id}/roles/{roleId}`, body `{"fromScope":"..."\|null,"toScope":"..."\|null}` | `{"moved":true}`, or `{"moved":false}` with nothing written when no such grant is held. The server moves exactly that grant in one transaction, keeping its window and attributes. Any answer with no boolean `moved` throws `IAM_ENGINE_SCOPE_MOVE_FAILED`, `reason: 'unread'`; a 404 or 405 from a server without the route throws `IAM_HTTP_RESPONSE_ERROR`. Since 6.0.1; up to 6.0.0 the engine sent a `DELETE` and then a `POST`, which lifted a ban between them. |
@@ -716,6 +716,26 @@ disjoint, so a row carrying no `scope` on `/scoped-roles` is the server mixing
 them up, not a global grant, and it throws for the same reason. A *catalog* role
 row from `GET /roles` that will not parse is refused as well, with
 `IAM_UNREADABLE_ROLE`, as it is on every other adapter (§1.3).
+
+**A scoped grant carries its terms.** Each `/scoped-roles` row is read with its
+`attributes` and its window, as the Drizzle adapter reads a grant row
+(`parseHttpSubjectScopedRoles`). A grant is live in `[startsAt, expiresAt)`, a
+missing or `null` bound open, at a clock read once after the answer, and a
+grant that is not live is left out; the rest go to the engine with their bags,
+so `subject.grants` and `subject.scopedRoles` read them as on Drizzle. A bound
+that is not RFC 3339 text with a zone throws
+`IAM_HTTP_SUBJECT_SCOPED_ROLES_INVALID` with `reason: 'entry-window-invalid'`,
+`index` and `field`: a number is refused, since epoch seconds and epoch
+milliseconds cannot be told apart, and so is text with no zone, a day such as
+February 30, or an hour 24. A bag `iamNarrowAttributes` refuses throws
+`IAM_ATTRIBUTES_CORRUPT` with `adapter: 'http'`, `reason: 'not-object'` and
+`index`, and the engine denies the subject. Since 6.0.1. Up to 6.0.0 both were
+dropped, so a deny that reads a grant's `suspended` never fired and a grant
+whose window had ended kept granting, unless the server left it out itself.
+`GET /subjects/{id}/roles` answers ids, which carry no window, so the server
+must still leave out a global grant that is not live. With no
+`getSubjectGrantBoundary`, a grant that ends or starts after a read keeps its
+state in the engine's cache for up to `cacheTTL`.
 
 `src/adapters/http/__tests__/http-compliance.test.ts` contains
 `makeReferenceServer()`, a complete implementation of the above that the full

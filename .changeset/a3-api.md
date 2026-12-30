@@ -76,3 +76,17 @@ and a call the signal stopped before anything was sent does not count against th
 up cannot open it. The other shipped adapters ignore the signal. Moves, `import` and an adapter's own batch methods take
 none. Nothing to change in an app; it may pass `signal` to stop a write it no longer wants. A custom adapter may read
 `opts.signal` and send nothing once it aborted, or ignore it.
+
+**The HTTP adapter reads a scoped grant's attributes and window, where it dropped them.** This is a security weakness
+that 6.0.0 has. `getSubjectScopedRoles` kept only `role` and `scope` of each row `GET /subjects/{id}/scoped-roles`
+answered, though the scope move's contract tells a server to keep a grant's window and attributes. So a deny that reads
+a grant's own attributes, such as `subject.grants.0.attributes.suspended`, never fired over HTTP while the role still
+granted, and a grant whose window had ended kept granting unless the server left it out. The adapter now hands each
+grant's `attributes` to the engine, as the other adapters that store them do, and leaves out a grant whose
+`startsAt` / `expiresAt` window does not hold now. A bag that does not read throws `IAM_ATTRIBUTES_CORRUPT`, with the
+new optional `meta.index` naming the grant. A bound that is not RFC 3339 text with a zone, such as
+`2027-01-05T00:00:00.000Z`, throws `IAM_HTTP_SUBJECT_SCOPED_ROLES_INVALID` with the new reason `'entry-window-invalid'`
+and `meta.field`. Either way the engine denies the subject. Other fields of a row are still ignored. A server should
+send each scoped grant's attributes and window with it, a bound as RFC 3339 text or `null`, never as an epoch number,
+which is refused. A server that sends no window must still leave out the grants that are not live, as before, and
+`GET /subjects/{id}/roles` must always leave them out, since an id carries no window.

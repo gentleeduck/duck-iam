@@ -1,3 +1,4 @@
+import { describe, expect, it } from 'vitest'
 import type { AccessControl, IamPrimitives } from '../../../core/types'
 import { iamRoleWithoutInherit } from '../../../shared/rows'
 import { runAdapterCompliance, type StoreWrite } from '../../__compliance__/compliance'
@@ -18,15 +19,24 @@ function writeOf(method: string, segments: readonly string[]): StoreWrite | unde
   return method === 'DELETE' ? 'revokeRole' : method === 'PATCH' ? 'updateAssignmentScope' : undefined
 }
 
+/** A grant the reference server holds: its terms are set by the server's own store, as no adapter write sends them. */
+interface IHeldGrant {
+  role: string
+  scope?: string
+  attributes?: IamPrimitives.Attributes
+  startsAt?: string
+  expiresAt?: string
+}
+
 /**
  * Reference server for the REST contract `IamHttpAdapter` speaks, so compliance holds it to the shared semantics.
  * Notably, `GET /subjects/:id/roles` returns unscoped roles only. With `fails`, it answers that write with a 503, as a
- * server whose database is down does, and writes nothing.
+ * server whose database is down does, and writes nothing. `held` seeds the grants of each subject.
  */
-function makeReferenceServer(fails?: StoreWrite): typeof globalThis.fetch {
+function makeReferenceServer(fails?: StoreWrite, held: Record<string, IHeldGrant[]> = {}): typeof globalThis.fetch {
   const policies = new Map<string, AccessControl.IPolicy>()
   const roles = new Map<string, AccessControl.IRole>()
-  const assignments = new Map<string, Array<{ role: string; scope?: string }>>()
+  const assignments = new Map<string, IHeldGrant[]>(Object.entries(held))
   const attributes = new Map<string, IamPrimitives.Attributes>()
 
   const json = (body: unknown, status = 200): Response =>
@@ -122,8 +132,9 @@ function makeReferenceServer(fails?: StoreWrite): typeof globalThis.fetch {
         const to = move.toScope ?? undefined
         const at = entries.findIndex((e) => e.role === roleId && e.scope === from)
         if (at === -1) return json({ moved: false })
-        entries.splice(at, 1)
-        if (!entries.some((e) => e.role === roleId && e.scope === to)) entries.push({ role: roleId, scope: to })
+        const [moved] = entries.splice(at, 1)
+        // The grant itself moves, keeping its window and attributes.
+        if (moved && !entries.some((e) => e.role === roleId && e.scope === to)) entries.push({ ...moved, scope: to })
         assignments.set(subjectId, entries)
         return json({ moved: true })
       }
@@ -139,7 +150,8 @@ function makeReferenceServer(fails?: StoreWrite): typeof globalThis.fetch {
         return json({})
       }
       if (segments[2] === 'scoped-roles' && method === 'GET') {
-        return json(entries.filter((e) => e.scope != null).map((e) => ({ role: e.role, scope: e.scope })))
+        // Each grant with its window and attributes, which the adapter judges and hands to the engine.
+        return json(entries.filter((e) => e.scope != null))
       }
       if (segments[2] === 'attributes') {
         if (method === 'GET') return json(attributes.get(subjectId) ?? {})
@@ -190,3 +202,32 @@ runEngineCapabilityCompliance(
       timeoutMs: 0,
     }),
 )
+
+describe('the reference server sends a scoped grant with its window and attributes', () => {
+  const FUTURE = '2999-01-01T00:00:00.000Z'
+  const PAST = '2000-01-01T00:00:00.000Z'
+  const adapterOver = (held: Record<string, IHeldGrant[]>) =>
+    new IamHttpAdapter({
+      allowedHosts: ['iam.example.com'],
+      baseUrl: 'https://iam.example.com/access',
+      fetch: makeReferenceServer(undefined, held),
+      timeoutMs: 0,
+    })
+
+  it('answers the live grants with their attributes, and a move keeps them', async () => {
+    const adapter = adapterOver({
+      alice: [
+        { attributes: { suspended: true }, expiresAt: FUTURE, role: 'member', scope: 'org-1' },
+        { expiresAt: PAST, role: 'member', scope: 'org-2' },
+        { role: 'member', scope: 'org-3', startsAt: FUTURE },
+      ],
+    })
+    expect(await adapter.getSubjectScopedRoles('alice')).toEqual([
+      { attributes: { suspended: true }, role: 'member', scope: 'org-1' },
+    ])
+    expect(await adapter.updateAssignmentScope('alice', 'member', 'org-1', 'org-4')).toBe(true)
+    expect(await adapter.getSubjectScopedRoles('alice')).toEqual([
+      { attributes: { suspended: true }, role: 'member', scope: 'org-4' },
+    ])
+  })
+})

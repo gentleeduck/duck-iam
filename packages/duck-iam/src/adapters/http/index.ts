@@ -1348,7 +1348,14 @@ export class IamHttpAdapter<
     const raw: unknown = await this._request(`/subjects/${segment(subjectId, 'subject id')}/roles`, undefined, opts)
     return parseHttpSubjectRoles<TRole>(raw, subjectId)
   }
-  /** Lists a subject's scoped `(role, scope)` assignments via `GET /subjects/{id}/scoped-roles`; a malformed entry throws. */
+  /**
+   * Lists a subject's scoped `(role, scope)` assignments via `GET /subjects/{id}/scoped-roles`, each with the
+   * `attributes` the server sent for it. A grant whose `startsAt` / `expiresAt` window does not hold now is left out. A
+   * malformed entry throws, a window that is not RFC 3339 text with a zone too, and a bag that does not read throws
+   * `IAM_ATTRIBUTES_CORRUPT`.
+   * WARN: the adapter has no `getSubjectGrantBoundary`, so a grant that ends or starts after the read keeps its state
+   * in the engine's cache for up to `cacheTTL`.
+   */
   async getSubjectScopedRoles(
     subjectId: string,
     opts?: IamAdapter.IReadOptions,
@@ -1610,6 +1617,10 @@ function parseHttpSubjectRoles<TRole extends string>(value: unknown, subjectId: 
   return roles
 }
 
+/**
+ * The scoped grants a server answered, each `{ role, scope }` with its `attributes` when it sent a bag, and only those
+ * whose window holds now. Any other field of a row is left out.
+ */
 function parseHttpSubjectScopedRoles<TRole extends string, TScope extends string>(
   value: unknown,
   subjectId: string,
@@ -1618,6 +1629,8 @@ function parseHttpSubjectScopedRoles<TRole extends string, TScope extends string
     const got = value === null ? 'null' : typeof value
     throwIamError('IAM_HTTP_SUBJECT_SCOPED_ROLES_INVALID', { subjectId, reason: 'not-array', got })
   }
+  // Once, after the answer came, so every grant is judged at one instant.
+  const now = Date.now()
   const out: IamRequest.IScopedRole<TRole, TScope>[] = []
   for (let i = 0; i < value.length; i++) {
     const entry: unknown = value[i]
@@ -1641,9 +1654,93 @@ function parseHttpSubjectScopedRoles<TRole extends string, TScope extends string
         scope: describeEntry(scope),
       })
     }
-    out.push({ role: iamAsRoleLiteral(role), scope: iamAsScopeLiteral(scope) })
+    // SECURITY: up to 6.0.0 the window was dropped, so a grant that had ended kept granting. Read as Drizzle reads one:
+    // live in `[startsAt, expiresAt)`, an absent bound open, and a bound it cannot read throws.
+    const startsAt = grantBound(Reflect.get(entry, 'startsAt'), 'startsAt', subjectId, i)
+    const expiresAt = grantBound(Reflect.get(entry, 'expiresAt'), 'expiresAt', subjectId, i)
+    if (startsAt !== null && now < startsAt) continue
+    if (expiresAt !== null && now >= expiresAt) continue
+    // SECURITY: up to 6.0.0 the bag was dropped and the grant kept, so the role still granted while a deny reading
+    // `subject.grants.0.attributes.suspended` missed. A bag that does not read fails the read, so the check denies. The
+    // bag of a grant left out is not read, as on Drizzle.
+    const attributes = grantAttributes(Reflect.get(entry, 'attributes'), subjectId, i)
+    out.push({
+      role: iamAsRoleLiteral(role),
+      scope: iamAsScopeLiteral(scope),
+      ...(attributes !== undefined && { attributes }),
+    })
   }
   return out
+}
+
+/**
+ * A scoped grant's `attributes` as the server sent them: `undefined` for none, absent or `null`, or the bag as
+ * {@link iamNarrowAttributes} reads a stored one. Any other value throws `IAM_ATTRIBUTES_CORRUPT`, naming the grant's
+ * `index` and never the bag.
+ */
+function grantAttributes(value: unknown, subjectId: string, index: number): IamPrimitives.Attributes | undefined {
+  if (value === undefined || value === null) return undefined
+  const attrs = iamNarrowAttributes(value)
+  if (attrs === null) {
+    throwIamError('IAM_ATTRIBUTES_CORRUPT', { adapter: 'http', index, reason: 'not-object', subjectId })
+  }
+  return attrs
+}
+
+/**
+ * RFC 3339 date-time with a zone, as `Date.prototype.toJSON` writes one: `2027-01-05T00:00:00.000Z`, or with a numeric
+ * offset such as `+05:30`, the fraction up to 9 digits.
+ */
+const RFC3339_INSTANT = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(?:Z|([+-])(\d{2}):(\d{2}))$/
+
+/**
+ * Epoch ms of a grant bound as the server sent it, or `null` for none, absent or `null`. Anything but
+ * {@link RFC3339_INSTANT} text naming an instant that exists throws `IAM_HTTP_SUBJECT_SCOPED_ROLES_INVALID` with
+ * `reason: 'entry-window-invalid'`, naming the field and the value's type, never its text.
+ * SECURITY: a number is refused, since epoch seconds and epoch ms cannot be told apart: seconds read as ms put a ban's
+ * end, or an allow's start, in 1970. Text with no zone is refused, since `Date` reads it at the process's own zone, and
+ * so is a day or an hour that does not exist, such as February 30, which `Date.parse` reads as March 2.
+ */
+function grantBound(value: unknown, field: 'startsAt' | 'expiresAt', subjectId: string, index: number): number | null {
+  if (value === undefined || value === null) return null
+  const at = typeof value === 'string' ? instantOf(value) : undefined
+  if (at !== undefined) return at
+  return throwIamError('IAM_HTTP_SUBJECT_SCOPED_ROLES_INVALID', {
+    field,
+    got: describeEntry(value),
+    index,
+    reason: 'entry-window-invalid',
+    subjectId,
+  })
+}
+
+/**
+ * Epoch ms of {@link RFC3339_INSTANT} text, or `undefined` for other text or a date, time or offset that does not exist.
+ * NOTE: the calendar is checked by hand, as Drizzle's Postgres schema reads a `timestamptz`: `setUTCFullYear`, not
+ * `Date.UTC`, which reads a year from 0 to 99 as one from 1900 to 1999.
+ */
+function instantOf(text: string): number | undefined {
+  const match = RFC3339_INSTANT.exec(text)
+  if (match === null) return undefined
+  const [, yearText, monthText, dayText, hourText, minuteText, secondText, fraction, sign, zoneHours, zoneMinutes] =
+    match
+  const year = Number(yearText)
+  const month = Number(monthText)
+  const day = Number(dayText)
+  const hour = Number(hourText)
+  const minute = Number(minuteText)
+  const second = Number(secondText)
+  const offsetHours = Number(zoneHours ?? 0)
+  const offsetMinutes = Number(zoneMinutes ?? 0)
+  if (month < 1 || month > 12 || hour > 23 || minute > 59 || second > 59) return undefined
+  if (offsetHours > 23 || offsetMinutes > 59) return undefined
+  const at = new Date(0)
+  at.setUTCFullYear(year, month - 1, day)
+  if (at.getUTCFullYear() !== year || at.getUTCMonth() !== month - 1 || at.getUTCDate() !== day) return undefined
+  // Whole milliseconds, as a `Date` keeps them: `.1` is 100, `.123456789` is 123.
+  const ms = Number((fraction ?? '').padEnd(3, '0').slice(0, 3))
+  const offsetMs = (sign === '-' ? -1 : 1) * (offsetHours * 60 + offsetMinutes) * 60_000
+  return at.getTime() + ((hour * 60 + minute) * 60 + second) * 1000 + ms - offsetMs
 }
 
 /** Factory around {@link IamHttpAdapter}, for callers who prefer functions to `new`. */

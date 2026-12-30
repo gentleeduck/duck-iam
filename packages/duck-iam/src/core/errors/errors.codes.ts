@@ -57,7 +57,16 @@ export const IAM_ERRORS = {
    * `P2002` as `cause`.
    */
   IAM_ASSIGN_GRANT_RACED: detail<{ adapter: string }>(409),
-  IAM_ATTRIBUTES_CORRUPT: fault<{ adapter: string; subjectId: string; reason: 'parse-failed' | 'not-object' }>(500),
+  /**
+   * A stored attribute bag does not read: the subject's own, or a scoped grant's. `index` is given for a grant's bag
+   * the HTTP adapter's server sent, and names the grant's place in its answer.
+   */
+  IAM_ATTRIBUTES_CORRUPT: fault<{
+    adapter: string
+    subjectId: string
+    reason: 'parse-failed' | 'not-object'
+    index?: number
+  }>(500),
   /**
    * The engine config cannot be used. `field` names the option, as `'hooks.onDeny'` for a hook, or `'config'` for a
    * config that is no object. For an option or a hook the engine does not read, `got` is `'unknown option'` or
@@ -246,13 +255,19 @@ export const IAM_ERRORS = {
     index?: number
     got?: string
   }>(502),
+  /**
+   * The HTTP adapter's server answered a subject's scoped grants in a form it cannot read. `index` names the grant.
+   * `'entry-window-invalid'`: its `startsAt` or `expiresAt`, named by `field`, is neither `null` nor RFC 3339 text
+   * with a zone, such as `2027-01-05T00:00:00.000Z`; `got` is the value's type, never its text.
+   */
   IAM_HTTP_SUBJECT_SCOPED_ROLES_INVALID: detail<{
     subjectId: string
-    reason: 'not-array' | 'entry-not-object' | 'entry-fields-invalid'
+    reason: 'not-array' | 'entry-not-object' | 'entry-fields-invalid' | 'entry-window-invalid'
     index?: number
     got?: string
     role?: string
     scope?: string
+    field?: 'startsAt' | 'expiresAt'
   }>(502),
   /**
    * A grant's `startsAt` or `expiresAt` the Drizzle adapter cannot read as one instant, on any dialect. On Postgres the
