@@ -450,7 +450,8 @@ The checks run in this order, so the most specific `reason` wins:
 | A `^` after a part that can read a character, e.g. `a?^b` | `` `^` after a part that can read a character (e.g. `a?^b`) - slow to compile; it matches only where that part reads nothing, so `a?^b` means `^b`: leave the part out, or write `^a?b` if it was meant to read `` |
 | Any other pattern that can take more than 500 million steps on a value of 2,048 characters, e.g. `(\d+)(\d+)x` | ``too many ways to split a value between its parts (e.g. `.*foo.*$` or `(\d+)(\d+)x`) - backtracking risk`` |
 | Any other pattern that V8 would take as long to compile, e.g. 30 optional letters in a row | ``too many ways to read 8 characters in a row (e.g. 30 optional letters) - slow to compile`` |
-| A modifier group that names `i` and holds a `\|` at any depth, e.g. `^(?i:admin\|[a-z]+-ops)$`, which V8 before 15.0 reads differently from other runtimes | ``a modifier group that names `i` holds a `\|` (e.g. `^(?i:admin\|[a-z]+-ops)$`) - V8 before 15.0, as on Node 24 and 25 and Cloudflare Workers, reads some of its branches with the case told apart; write one group per branch, as `^(?:(?i:admin)\|(?i:[a-z]+-ops))$` `` |
+| A modifier group that names `i`, as `(?i:`, `(?is:` or `(?-i:` do, at any depth, e.g. `^(?i:admin)$` | ``a modifier group that names `i` (e.g. `^(?i:admin)$`) - V8 before 15.0, as on Node 24 and 25, Deno and Cloudflare Workers, does not always apply it, and each runtime folds letters past ASCII by its own Unicode tables; write both cases out, as `^[Aa][Dd][Mm][Ii][Nn]$` `` |
+| A repeated group a round of which can read nothing, e.g. `(?:a?){6}`, that takes the pattern past 500 million steps once each step counts 8 times | ``a repeated group a round of which can read nothing (e.g. `(?:a?){6}`), with many ways to split a value - slow on Bun; write `a{0,6}`, or spell the rounds out as `a?a?a?a?a?a?` `` |
 | Otherwise | `{ safe: true }` |
 
 `a{5}` (an exact count) is not a range. The pattern is read the way `RegExp` reads it, so the
@@ -462,7 +463,12 @@ to split the value between them before it answers no. That goes for repeats insi
 (`(\d+)(\d+)x`), for parts that can be left out (`(\w\d?)+$`), for a group repeated a fixed
 number of times (`(.*,){11}P`), and for a pattern without `^`, which is tried again from every
 character. The slowest patterns that stay under 500 million steps took up to 0.6 seconds on
-Node 22 to 26. On Bun 1.4 the slowest we found took 0.42 seconds. Steps that take V8 longer count as more: a class of more than 16 ranges, a
+Node 22 to 26. Bun takes about 8 times as long per step over a pattern that repeats a group a
+round of which can read nothing, such as `(?:a?){6}[a-z]+[a-z]$`, so every step of such a
+pattern counts 8 times. Up to 6.0.0 they counted once, and one such pattern took over a second
+of CPU a check on Bun. The slowest of that kind still accepted took 220 ms on Bun 1.4.3. A stored
+row that holds a pattern refused only for that weight is still read, and only that condition is
+refused when it runs. Steps that take V8 longer count as more too: a class of more than 16 ranges, a
 backreference that ignores case, and the ways V8 looks at when it compiles a pattern.
 
 If your pattern is refused, one of these usually helps:
