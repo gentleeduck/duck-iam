@@ -99,8 +99,8 @@ const admin = access.defineRole('admin')
 
 **Role builder API:**
 - `.name(n)` / `.desc(d)` -- display name and description
-- `.inherits(...roleIds)` -- inherit permissions from parent roles (recursive, cycle-safe)
-- `.scope(s)` -- restrict all permissions to a scope
+- `.inherits(...roleIds)` -- inherit permissions from parent roles (recursive, cycle-safe). A second call replaces the parents of the first, so pass them all in one call
+- `.scope(s)` -- restrict the permissions the role grants itself to a scope. The ones it inherits keep the scope of the role that grants them, so a scoped role held globally still grants those everywhere; assign the role at a scope to confine both
 - `.grant(action, resource, scope?)` -- single permission
 - `.grantScoped(scope, action, resource)` -- single scoped permission
 - `.grantWhen(action, resource, fn)` -- conditional permission
