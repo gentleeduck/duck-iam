@@ -396,7 +396,9 @@ suite('E2E compiled table on real Postgres', () => {
 
     it('revoke still takes away a grant 6.0.0 stored under such an id', async () => {
       await insertRole(pool, { id: 'admin', permissions: [{ action: 'read', resource: 'doc' }] })
-      await adapter().assignRole('y\uD800', 'admin')
+      // The adapter now refuses to write this id, so the row goes in as 6.0.0's did: node-postgres writes U+FFFD.
+      await expect(adapter().assignRole('y\uD800', 'admin')).rejects.toThrow('IAM_VALIDATION_FAILED')
+      await assign('y\uD800', 'admin')
       expect(await adapter().getSubjectRoles('y\uFFFD')).toEqual(['admin'])
       await engineWith().admin.revokeRole('y\uD800', 'admin')
       expect(await adapter().getSubjectRoles('y\uFFFD')).toEqual([])

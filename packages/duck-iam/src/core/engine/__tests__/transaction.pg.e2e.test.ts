@@ -264,8 +264,10 @@ suite('E2E IamEngine.withTransaction on real Postgres', () => {
         ])
 
         expect(await perms.getEffectiveRoles('b8')).toContain('admin')
-        // One buffered invalidation per distinct subject, none applied yet.
-        expect(perms.pending.size).toBe(2)
+        // A grant write drops every cached subject, since the store may fold ids: one buffered entry, none applied yet,
+        // and one event per grant.
+        expect(perms.pending.peek()).toEqual([{ kind: 'roles' }])
+        expect(perms.pending.mutationSize).toBe(2)
         expect(await assignmentCount()).toBe(0)
       })
 

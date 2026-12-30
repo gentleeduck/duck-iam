@@ -384,18 +384,23 @@ suite('E2E invalidation failure modes (real Redis, real Postgres)', () => {
   // --- fleet misconfiguration ---
 
   it('a half-rolled-out secret splits the fleet: the signed node and the unsigned node never hear each other', async () => {
-    const ch = channel('mixedsecret')
-    const signed = await makeInstance({ channel: ch, secret: SECRET })
-    const unsigned = await makeInstance({ channel: ch, secret: null })
+    // Each node listens while another one writes: a grant write drops every subject its own engine caches, which would
+    // hide whether a message got through. One channel per direction, so each node hears only the other kind of writer.
+    const fromSigned = channel('mixedsecret-signed')
+    const signedWriter = await makeInstance({ channel: fromSigned, secret: SECRET })
+    const unsigned = await makeInstance({ channel: fromSigned, secret: null })
+    const fromUnsigned = channel('mixedsecret-unsigned')
+    const unsignedWriter = await makeInstance({ channel: fromUnsigned, secret: null })
+    const signed = await makeInstance({ channel: fromUnsigned, secret: SECRET })
 
-    await seedAdminRole(signed)
-    await signed.engine.admin.assignRole('m1', 'admin')
-    await unsigned.engine.admin.assignRole('m2', 'admin')
+    await seedAdminRole(signedWriter)
+    await signedWriter.engine.admin.assignRole('m1', 'admin')
+    await unsignedWriter.engine.admin.assignRole('m2', 'admin')
     await warm(unsigned, 'm1', true)
     await warm(signed, 'm2', true)
 
-    await signed.engine.admin.revokeRole('m1', 'admin')
-    await unsigned.engine.admin.revokeRole('m2', 'admin')
+    await signedWriter.engine.admin.revokeRole('m1', 'admin')
+    await unsignedWriter.engine.admin.revokeRole('m2', 'admin')
 
     const unsignedSaw = await waitFor(
       async () => (await unsigned.engine.can('m1', 'read', READ_POST)) === false,

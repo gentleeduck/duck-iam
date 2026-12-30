@@ -497,14 +497,43 @@ suite('IamPrismaAdapter against real SQL', () => {
       await reset()
       const second = new Pool({ connectionString: URL_ as string, max: 8 })
       try {
-        const b = new IamPrismaAdapter<string, string, string, string>(sqlPrisma(second, true))
+        // A PrismaClient has `$transaction`, which tells the adapter it is not the `tx` of a transaction of yours.
+        // assignRole only looks for it, so this one throws if it is ever called.
+        const client = (on: Pool): IamPrisma.ILike =>
+          Object.assign(sqlPrisma(on, true), {
+            $transaction: () => {
+              throw new Error('assignRole opened a transaction')
+            },
+          })
+        const a = new IamPrismaAdapter<string, string, string, string>(client(pool))
+        const b = new IamPrismaAdapter<string, string, string, string>(client(second))
         // A repeat grant is idempotent, so losing the unique-index race must resolve, not reject.
         const results = await Promise.allSettled(
-          Array.from({ length: 20 }, (_, i) => (i % 2 === 0 ? adapter : b).assignRole('u1', 'editor', 'org-1')),
+          Array.from({ length: 20 }, (_, i) => (i % 2 === 0 ? a : b).assignRole('u1', 'editor', 'org-1')),
         )
         const failed = results.filter((r) => r.status === 'rejected').length
         expect(await assignmentCount()).toBe(1)
         expect(failed, 'a repeat grant of a role the subject already holds was rejected').toBe(0)
+      } finally {
+        await second.end()
+      }
+    }, 30_000)
+
+    it('on the tx of a transaction of yours, a lost race is refused with IAM_ASSIGN_GRANT_RACED', async () => {
+      await reset()
+      const second = new Pool({ connectionString: URL_ as string, max: 8 })
+      try {
+        // `sqlPrisma` has no `$transaction`, as the `tx` that `$transaction(async (tx) => ...)` hands over has none.
+        const b = new IamPrismaAdapter<string, string, string, string>(sqlPrisma(second, true))
+        const results = await Promise.allSettled(
+          Array.from({ length: 20 }, (_, i) => (i % 2 === 0 ? adapter : b).assignRole('u1', 'editor', 'org-1')),
+        )
+        const codes = new Set(
+          results.flatMap((r) => (r.status === 'rejected' ? [(r.reason as { code?: unknown }).code] : [])),
+        )
+        expect(await assignmentCount()).toBe(1)
+        // How many lose the race varies; each loser is coded, so the app can run its transaction again.
+        expect([...codes].filter((c) => c !== 'IAM_ASSIGN_GRANT_RACED')).toEqual([])
       } finally {
         await second.end()
       }

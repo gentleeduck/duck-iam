@@ -139,12 +139,14 @@ suite('E2E scope: tenant isolation on real Postgres', () => {
       ['an SQL-flavoured injection attempt', "org-a' OR '1'='1"],
       ['a percent-encoded separator', 'org-a%2Eteam-1'],
     ]
+    /** Refused before the load, since `node:sqlite` reads a text only up to U+0000, so `onError` hears of it. */
+    const refused = new Set<string | undefined>(['org-a\u0000'])
 
     for (const [label, scope] of hostileScopes) {
       it(`denies with ${label} (${JSON.stringify(scope)})`, async () => {
         const engine = makeEngine()
         expect(await engine.can('u1', 'read', DOC, undefined, scope)).toBe(false)
-        expect(engineErrors).toEqual([])
+        expect(engineErrors).toEqual(refused.has(scope) ? ['IAM_VALIDATION_FAILED'] : [])
       })
     }
 
@@ -152,6 +154,10 @@ suite('E2E scope: tenant isolation on real Postgres', () => {
       const engine = makeEngine()
       expect(await engine.getEffectiveRoles('u1', 'org-a')).toEqual(['admin'])
       for (const [, scope] of hostileScopes) {
+        if (refused.has(scope)) {
+          await expect(engine.getEffectiveRoles('u1', scope)).rejects.toThrow('IAM_VALIDATION_FAILED')
+          continue
+        }
         expect({ roles: await engine.getEffectiveRoles('u1', scope), scope }).toEqual({ roles: [], scope })
       }
     })
@@ -170,7 +176,10 @@ suite('E2E scope: tenant isolation on real Postgres', () => {
         const single = await engine.can('u1', c.action, DOC, undefined, c.scope)
         expect({ batch: verdictFor(batch, key), key }).toEqual({ batch: single, key })
       }
-      expect(engineErrors).toEqual([])
+      // A refused scope is reported twice: once by the batch, once by its own can().
+      expect(engineErrors).toEqual(
+        checks.filter((c) => refused.has(c.scope)).flatMap(() => ['IAM_VALIDATION_FAILED', 'IAM_VALIDATION_FAILED']),
+      )
     })
   })
 
