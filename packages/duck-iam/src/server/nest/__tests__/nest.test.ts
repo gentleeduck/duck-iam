@@ -325,7 +325,14 @@ describe('iamNestAccessGuard', () => {
     })
 
     it('is refused when it names the file in more than one way', async () => {
-      for (const path of [['x', '..', 'secret.txt'], ['', 'secret.txt'], ['a', '', 'b'], ['a\\..\\b']]) {
+      // `['secret.txt', '']` is what Express 5 hands over for a trailing slash, `/files/secret.txt/`.
+      for (const path of [
+        ['x', '..', 'secret.txt'],
+        ['', 'secret.txt'],
+        ['a', '', 'b'],
+        ['secret.txt', ''],
+        ['a\\..\\b'],
+      ]) {
         expect(await idFor({ path }, '/files/{*path}')).toBe('not checked')
       }
     })

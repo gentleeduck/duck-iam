@@ -956,7 +956,17 @@ describe('cross-framework agreement', () => {
       // authorize and serve `/public`, while express, nest and generic refuse the raw target. Both are safe.
       const RESOLVED_BY_THE_PLATFORM = target.includes('/../') || target.includes('/%2e%2e/')
       if (RESOLVED_BY_THE_PLATFORM) return
-      const verdicts = new Set(decisive.map(([, v]) => v.verdict))
+      // Nor for a trailing slash on nest. Express 5 hands nest's `/public/*splat` the list `['thing', '']`, and that
+      // list is what the handler gets. The guard reads the id from it and refuses an empty segment before the engine:
+      // read as `thing`, the check would name another resource than a handler that opens `thing/`, another key in an
+      // object store, or the last segment, `''`. The other four check the path, not the list a handler gets, and their
+      // handlers here serve `public` whatever the id. Nest's deny is the stricter answer, so it is allowed.
+      const STRICTER_ON_A_TRAILING_SLASH = target.endsWith('/') ? 'nest' : undefined
+      const refusedBeforeTheEngine = (name: string, v: (typeof matrix)[string]): boolean =>
+        name === STRICTER_ON_A_TRAILING_SLASH && v.verdict === 'deny' && v.resource === undefined
+      const verdicts = new Set(
+        decisive.filter(([name, v]) => !refusedBeforeTheEngine(name, v)).map(([, v]) => v.verdict),
+      )
       expect(verdicts.size, `verdict divergence on ${target}: ${JSON.stringify(matrix)}`).toBe(1)
     })
   }

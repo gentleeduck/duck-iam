@@ -304,6 +304,23 @@ describe('under a global prefix, a version or a module path (a real Nest app)', 
       '200 files/undefined',
     ])
   })
+
+  // SECURITY: a trailing slash leaves an empty last segment in the list Express 5 hands a wildcard, as
+  // `['secret.txt', '']`, and the handler gets that list. Read as `secret.txt`, the check would name one file while a
+  // handler that opens `secret.txt/`, another key in an object store, or the last segment, `''`, serves another. So it
+  // is refused before the engine, as Fastify's `secret.txt/` is. A plain `:id` gets no empty segment and is checked.
+  it('a trailing slash on a wildcard route is refused, not read as the file without it', async () => {
+    const files = controller('files', '*')
+    const posts = controller('posts', ':id')
+    const setup = (app: INestApplication) => app.setGlobalPrefix('api')
+    const paths = ['/api/files/secret.txt/', '/api/files/2026/plan.txt/', '/api/files/secret.txt', '/api/posts/42/']
+    expect(await checked({ controllers: [files, posts], setup }, ...paths)).toEqual([
+      '403 undefined/undefined',
+      '403 undefined/undefined',
+      '200 files/secret.txt',
+      '200 posts/42',
+    ])
+  })
 })
 
 /** A context as Nest builds it: the controller class from `getClass`, decorated as `paths` and `handlerPaths` say. */
