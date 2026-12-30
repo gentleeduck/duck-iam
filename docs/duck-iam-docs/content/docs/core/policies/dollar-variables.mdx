@@ -121,7 +121,7 @@ In `check()`, `eq()`, `neq()`, `contains()`, and the attribute shorthands `attr(
 Two operators refuse or ignore the `$` form:
 
 - **`matches` refuses it.** A `matches` condition whose value starts with `$` throws the coded `IamError` `IAM_CONDITION_USER_SOURCED_PATTERN` (`meta: { field, value }`) before the reference is resolved, so no attacker-controlled attribute can ever supply the regex. It throws rather than answering `false` because `false` reads as "condition not met": measured through `engine.can` on a seeded policy, `deny when email matches $resource.attributes.bannedPattern` never fired and the banned subject was allowed, with nothing reported to `onPolicyError`. Details on [conditions](/duck-iam/core/policies/conditions#regex-safety-matches).
-- **Array literals are not resolved element by element.** `w.in('resource.attributes.ownerId', ['$subject.id'])` compares against the literal string `'$subject.id'`, not the subject id, and is therefore always false. Only a whole value that is a `$`-string is resolved.
+- **Array literals are not resolved element by element.** `w.in('resource.attributes.ownerId', ['$subject.id'])` compares against the literal string `'$subject.id'`, not the subject id, and is therefore always false. Only a whole value that is a `$`-string is resolved. So the list's type offers no `$`-path: each element takes the field's own type (`DotPath.ListValue`), and a field declared as a union of literals refuses one at compile time.
 
 A `$` path that resolves **to** an array does work with the set operators, because the resolved value is a real array:
 

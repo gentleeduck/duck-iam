@@ -114,6 +114,17 @@ export namespace DotPath {
       ? ConditionValue<TContext, PathValue<RequestContext<TContext>, P>>
       : ConditionValue<TContext, IamPrimitives.AttributeValue>
 
+  /**
+   * An element of the list `in()` takes for the field at `P`: the field's own value, or an element of it when the field
+   * holds a list. Unlike {@link FieldValue} it offers no {@link DollarPaths}: a list is compared element by element as
+   * given, so `'$resource.attributes.tier'` in it is that text, never the value it names. Any
+   * {@link IamPrimitives.Scalar} when the context does not say what the field holds.
+   *
+   * @template TContext - The full evaluation context type.
+   * @template P        - A dot-separated path string.
+   */
+  export type ListValue<TContext, P extends string> = ListElement<PathValue<RequestContext<TContext>, P>>
+
   // Attribute bag shape extractors
 
   /**
@@ -327,6 +338,20 @@ export namespace DotPath {
         }[keyof T & string]
       ? true
       : false
+
+  /** The scalars `V` holds, itself or as a list's elements; any scalar for `any`, `unknown`, or a value holding none. */
+  type ListElement<V> = 0 extends 1 & V
+    ? IamPrimitives.Scalar
+    : unknown extends V
+      ? IamPrimitives.Scalar
+      : [ScalarsOf<V>] extends [never]
+        ? IamPrimitives.Scalar
+        : ScalarsOf<V>
+
+  /** Each member of `V` that is a scalar, and the scalar elements of each that is a list. */
+  type ScalarsOf<V> = V extends readonly (infer E)[]
+    ? Extract<E, IamPrimitives.Scalar>
+    : Extract<V, IamPrimitives.Scalar>
 
   /** Adds `$`-paths to a string input: `string` becomes `$`-paths only, a literal union keeps its literals too. */
   type StringConditionValue<TContext, TValue extends string> = string extends TValue

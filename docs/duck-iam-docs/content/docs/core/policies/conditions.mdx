@@ -254,7 +254,7 @@ class When<TAction, TResource, TRole, TScope, TContext extends object = DotPath.
   check<P extends DotPath.FlexibleDotPaths<TContext>>(field: P, op: AccessControl.Operator, value?: DotPath.FieldValue<TContext, P> | DotPath.FlexibleDollarPaths<TContext>): this
   eq<P>(field: P, value: DotPath.FieldValue<TContext, P> | DotPath.FlexibleDollarPaths<TContext>): this
   neq<P>(field: P, value: ...): this
-  in<P>(field: P, values: Array<DotPath.FieldValue<TContext, P> | DotPath.FlexibleDollarPaths<TContext>>): this
+  in<P>(field: P, values: Array<DotPath.ListValue<TContext, P>>): this
   contains<P>(field: P, value: string): this
   exists<P>(field: P): this
   gt<P>(field: P, value: number): this

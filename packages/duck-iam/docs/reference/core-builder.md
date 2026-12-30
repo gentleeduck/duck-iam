@@ -255,7 +255,10 @@ parameter is `TResource[]`, so with declared resources `'*'` does not compile. `
 (`'$subject.id'`, `'$resource.attributes.ownerId'`), resolved against the request
 at evaluation time. `.gt` / `.gte` / `.lt` / `.lte` take a number only, so use
 `.check()` to compare with a path. A `$` path inside the list of `.in()` stays
-plain text, and `matches` refuses one; see §4.7.
+plain text, and `matches` refuses one; see §4.7. So `.in()` types each element
+as `DotPath.ListValue<TContext, P>`, the field's own type or a list field's
+element type, with no `$` path: a field declared as a union of literals refuses
+one at compile time. Up to 6.0.0 the list offered every `$` path.
 
 `.role()`, `.scope()` and a one-scope `.forScope()` take an id, which is text.
 They write it with `textCondition` (`rbac.libs.ts`), as `rolesToPolicy` does, so

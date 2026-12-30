@@ -130,6 +130,7 @@ The root entry re-exports everything in `@gentleduck/iam/core`, so `AccessContro
 | `DotPath.DollarPaths` | type | Every member of `DotPaths<TContext>` with a `$` prepended - the cross-reference union |
 | `DotPath.FlexibleDollarPaths` | type | `DollarPaths<TContext> \| (string & {})`, used at method signatures so the IDE renders the literals |
 | `DotPath.ConditionValue` | type | Adapts a value type for builder inputs, adding `$`-paths only to the string-capable half |
+| `DotPath.ListValue` | type | An element of the list `in()` takes: the field's own type, or a list field's element type, with no `$`-path |
 | `DotPath.FieldValue` | type | `ConditionValue` applied at a context dot path; falls back to `AttributeValue` on mismatch |
 | `DotPath.SubjectAttrShape` | type | Extracts `TContext['subject']['attributes']`, or `never` |
 | `DotPath.ResourceAttrShape` | type | Extracts `TContext['resource']['attributes']`, or `never` |

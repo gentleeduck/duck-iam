@@ -1,8 +1,8 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, expectTypeOf, it, vi } from 'vitest'
 import { hasIamErrorCode, type IamError, metaOf } from '../../errors'
 import { evaluate } from '../../evaluate/evaluate'
 import { rolesToPolicy } from '../../rbac'
-import type { AccessControl, IamPrimitives, IamRequest } from '../../types'
+import type { AccessControl, DotPath, IamPrimitives, IamRequest } from '../../types'
 import { definePolicy } from '../policy'
 import { defineRole } from '../role'
 import { defineRule } from '../rule'
@@ -121,6 +121,49 @@ describe('a condition callback that returns a different builder', () => {
 
     expect(verdict([rule], REQUEST({}, ['reader']))).toBe(false)
     expect(verdict([rule], REQUEST({}, ['admin']))).toBe(true)
+  })
+})
+
+// SECURITY: a list is compared element by element as given, so a `$`-path the list's type offered was that text: a deny
+// written as `in(field, ['$resource.attributes.tier'])` never matched, and tsc said nothing.
+describe('the list in() takes', () => {
+  type Tier = 'free' | 'pro'
+  interface ICtx {
+    action: string
+    subject: {
+      id: string
+      roles: Array<'admin' | 'editor'>
+      attributes: { level: number; note: string; teams: string[]; tier: Tier }
+    }
+    resource: { type: string; attributes: { tier: Tier } }
+  }
+  const typed = () => new When<string, string, 'admin' | 'editor', string, ICtx>()
+
+  it("holds the field's own values, and a list field's elements", () => {
+    const group = typed()
+      .in('subject.attributes.tier', ['free', 'pro'])
+      .in('subject.attributes.level', [1, 2])
+      .in('subject.attributes.teams', ['red'])
+      .in('subject.roles', ['admin'])
+      .buildAll()
+    expect(group.all).toHaveLength(4)
+    expectTypeOf<DotPath.ListValue<ICtx, 'subject.attributes.tier'>>().toEqualTypeOf<Tier>()
+    expectTypeOf<DotPath.ListValue<ICtx, 'subject.attributes.teams'>>().toEqualTypeOf<string>()
+    expectTypeOf<DotPath.ListValue<ICtx, 'subject.roles'>>().toEqualTypeOf<'admin' | 'editor'>()
+    expectTypeOf<
+      DotPath.ListValue<DotPath.IDefaultContext, 'subject.attributes.tier'>
+    >().toEqualTypeOf<IamPrimitives.Scalar>()
+  })
+
+  it('offers no $-path, and takes no value of another type', () => {
+    const w = typed()
+    // @ts-expect-error - a $-path in a list is that text, so it is no tier
+    w.in('subject.attributes.tier', ['$resource.attributes.tier'])
+    // @ts-expect-error - level holds a number
+    w.in('subject.attributes.level', ['not-a-number'])
+    // @ts-expect-error - a role the context does not name
+    w.in('subject.roles', ['viewer'])
+    expect(w.buildAll().all).toHaveLength(3)
   })
 })
 

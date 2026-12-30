@@ -119,11 +119,13 @@ export class When<
     return this
   }
 
-  /** Asserts `field` is one of `values`. An empty list matches nothing. */
-  in<P extends DotPath.FlexibleDotPaths<TContext>>(
-    field: P,
-    values: Array<DotPath.FieldValue<TContext, P> | DotPath.FlexibleDollarPaths<TContext>>,
-  ): this {
+  /**
+   * Asserts `field` is one of `values`, or for a list field that it shares one. An empty list matches nothing.
+   * Each element is the field's own type, with no `$`-path: a list is compared as given, so a `$`-path in it is that
+   * text, never the value it names. Compare with a request value through `eq` or `check`, as `eq(field, '$path')`.
+   * Up to 6.0.0 the list offered `$`-paths, and a deny written with one never matched.
+   */
+  in<P extends DotPath.FlexibleDotPaths<TContext>>(field: P, values: Array<DotPath.ListValue<TContext, P>>): this {
     this._add({ field, operator: 'in', value: values as IamPrimitives.AttributeValue })
     return this
   }

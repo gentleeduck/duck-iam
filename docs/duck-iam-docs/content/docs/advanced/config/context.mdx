@@ -232,6 +232,7 @@ A `When` created directly by `access.when()` has no active resource, so it sees 
 | `DotPath.PathValue<T, P>` | The value type at path `P`, or `never` |
 | `DotPath.FieldValue<T, P>` | `PathValue` wrapped in `ConditionValue`: `never` on a miss, `AttributeValue` when the type at `P` is not an attribute value |
 | `DotPath.ConditionValue<T, V>` | Passes non-string values through unchanged; adds `$`-paths to the string-capable half |
+| `DotPath.ListValue<T, P>` | An element of `in()`'s list: the scalar type at `P`, or a list field's element type; no `$`-paths, since a list is compared as given. Any scalar when `T` does not say |
 | `DotPath.DollarPaths<T>` | Every literal path a request carries, with a `$` in front; read through `T` as `FlexibleDotPaths` reads it |
 | `DotPath.FlexibleDollarPaths<T>` | `DollarPaths<T> \| (string & {})`, spliced into each method signature so the IDE lists the literals |
 | `DotPath.SubjectAttrShape<T>` | `T['subject']['attributes']` |

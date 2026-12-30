@@ -42,3 +42,11 @@ was reported and read without its bag, so the role still granted while a deny re
 `'not-object'`), as a corrupt bag of the subject's own does, and the engine denies that subject until the row is
 repaired. A grant that has ended is not read. The library never writes such a bag; an app whose rows were edited by
 hand must repair them.
+
+**`when().in()` no longer offers `$`-paths in its list.** This is a weakness that 6.0.0 has. A list is compared element
+by element as given, so `w.in('subject.attributes.tier', ['$resource.attributes.tier'])` compared the tier with that
+text and never matched, yet the type offered every `$`-path there and tsc said nothing. Each element now takes the
+field's own type, or a list field's element type, through the new `DotPath.ListValue<TContext, P>`. A field declared as
+a union of literals now refuses a `$`-path, and a number field refuses text, at compile time; a field declared `string`
+still takes any text, and `validatePolicy` warns about a `$`-path there. An app whose code no longer compiles should
+compare with a request value through `eq(field, '$path')` or `check`, or fix the element's type.
