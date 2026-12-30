@@ -195,7 +195,7 @@ A missing amount fails an allow such as `amount lte 1000`, and does not fire a d
 
 ## Regex safety (`matches`)
 
-`matches` is the only operator that compiles authored input, so it carries four guards. All four refuse rather than answer `false`, for the reason at the top of this page: a `false` inside a `deny` rule reads as "condition not met" and the deny stops firing.
+`matches` is the only operator that compiles authored input, so it carries four guards. All four refuse rather than answer `false`, for the reason at the top of this page: a `false` inside a `deny` rule reads as "condition not met" and the deny stops firing. The pattern is judged before the field is read, so a refused pattern is Indeterminate and reported even when the field is missing. Up to 6.0.0 a missing field answered `false` first, so a deny guarded by `not matches` allowed a subject with no such field, and the broken row went unreported.
 
 | Guard | Trigger | Refusal |
 | --- | --- | --- |
