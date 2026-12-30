@@ -30,13 +30,15 @@ Reads (`listPolicies`, `getPolicy`, `listRoles`, `getRole`, `getAttributes`, `ex
 
 ## API reference
 
+Every single write takes an optional `opts.signal`, an `AbortSignal`, beside `actor`: `savePolicy`, `deletePolicy`, `saveRole`, `deleteRole`, `assignRole`, `revokeRole` and `setAttributes`, and the `opts` of each row of a batch the engine writes one row at a time. The engine hands the adapter a signal that aborts when yours does or when it gives up at `adapterTimeoutMs`. A write whose signal has already aborted is not started and rejects with the signal's reason, and a `signal` that is no `AbortSignal` is refused with `IAM_VALIDATION_FAILED`. Moves, `import`, and an adapter's own `assignRoleMany` and `revokeRoleMany` take none. Only the HTTP adapter acts on it; see [after a write times out](#after-a-write-times-out). Since 6.1.0.
+
 ### Policies
 
 ```ts
 listPolicies(): Promise<AccessControl.IPolicy<TAction, TResource, TRole>[]>
 getPolicy(id: string): Promise<AccessControl.IPolicy<TAction, TResource, TRole> | null>
-savePolicy(policy: AccessControl.IPolicy<TAction, TResource, TRole>, opts?: { actor?: string }): Promise<void>
-deletePolicy(id: string, opts?: { actor?: string }): Promise<void>
+savePolicy(policy: AccessControl.IPolicy<TAction, TResource, TRole>, opts?: { actor?: string; signal?: AbortSignal }): Promise<void>
+deletePolicy(id: string, opts?: { actor?: string; signal?: AbortSignal }): Promise<void>
 ```
 
 ```ts
@@ -78,8 +80,8 @@ Prefer `definePolicy()` over hand-written objects: the builder validates as you 
 ```ts
 listRoles(): Promise<AccessControl.IRole<TAction, TResource, TRole, TScope>[]>
 getRole(id: string): Promise<AccessControl.IRole<TAction, TResource, TRole, TScope> | null>
-saveRole(role: AccessControl.IRole<TAction, TResource, TRole, TScope>, opts?: { actor?: string }): Promise<void>
-deleteRole(id: string, opts?: { actor?: string }): Promise<void>
+saveRole(role: AccessControl.IRole<TAction, TResource, TRole, TScope>, opts?: { actor?: string; signal?: AbortSignal }): Promise<void>
+deleteRole(id: string, opts?: { actor?: string; signal?: AbortSignal }): Promise<void>
 ```
 
 ```ts
@@ -217,7 +219,7 @@ Four behaviours worth knowing:
 ### Subject attributes
 
 ```ts
-setAttributes(subjectId: string, attrs: IamPrimitives.Attributes, opts?: { actor?: string }): Promise<void>
+setAttributes(subjectId: string, attrs: IamPrimitives.Attributes, opts?: { actor?: string; signal?: AbortSignal }): Promise<void>
 getAttributes(subjectId: string): Promise<IamPrimitives.Attributes>
 ```
 

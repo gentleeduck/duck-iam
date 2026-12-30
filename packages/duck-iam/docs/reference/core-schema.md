@@ -345,15 +345,22 @@ export interface ITripleRow<TRole, TScope> {
 export interface IAssignRow<TRole, TScope> extends ITripleRow<TRole, TScope> { readonly opts?: IAssignOptions }
 export interface IRevokeRow<TRole, TScope> extends ITripleRow<TRole, TScope> { readonly opts?: IRevokeOptions }
 
-export interface IAssignOptions {
+export interface IWriteOptions { readonly signal?: AbortSignal }
+export interface IAssignOptions extends IWriteOptions {
   readonly startsAt?: Date
   readonly expiresAt?: Date
   readonly attributes?: IamPrimitives.Attributes
   readonly actor?: string
 }
-export interface IActorOptions { readonly actor?: string }
+export interface IActorOptions extends IWriteOptions { readonly actor?: string }
 export interface IRevokeOptions extends IActorOptions {}
 ```
+
+`signal` (since 6.1.0) is the one the engine hands a write: it aborts when the
+engine gives up at `adapterTimeoutMs` or when the caller's own `opts.signal`
+does. An adapter may send nothing once it has aborted, as the HTTP adapter
+does, or ignore it, as the other shipped adapters do. `deletePolicy` and
+`deleteRole` take an optional `opts?: IWriteOptions` for it.
 
 The asymmetry in `IAssignOptions` is deliberate and load-bearing. An adapter
 that cannot store `startsAt` / `expiresAt` / `attributes` **throws** rather than

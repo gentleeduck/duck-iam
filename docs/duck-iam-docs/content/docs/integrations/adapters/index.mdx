@@ -15,13 +15,13 @@ An adapter is the only thing `IamEngine` requires. It is a plain object implemen
         +listPolicies(opts) IPolicy[]
         +getPolicy(id, opts) IPolicy or null
         +savePolicy(policy, opts) void
-        +deletePolicy(id) void
+        +deletePolicy(id, opts) void
     }
     class IRoleStore {
         +listRoles(opts) IRole[]
         +getRole(id, opts) IRole or null
         +saveRole(role, opts) void
-        +deleteRole(id) void
+        +deleteRole(id, opts) void
     }
     class ISubjectStore {
         +getSubjectRoles(id, opts) TRole[]
@@ -71,18 +71,18 @@ export interface IAdapter<
 
 ## Method reference
 
-Every read method takes an optional `IamAdapter.IReadOptions` - currently just `{ signal?: AbortSignal }`. A write that can name who made it takes `{ actor?: string }`, which fills the audit columns where the adapter has them. Every method except `withClient` returns a promise.
+Every read method takes an optional `IamAdapter.IReadOptions` - currently just `{ signal?: AbortSignal }`. A write that can name who made it takes `{ actor?: string }`, which fills the audit columns where the adapter has them. Every write's options also carry an optional `signal` (`IamAdapter.IWriteOptions`, since 6.1.0), `deletePolicy` and `deleteRole` included, which the engine aborts when it gives up on the call; the HTTP adapter sends nothing once it aborted, and the other shipped adapters ignore it. Every method except `withClient` returns a promise.
 
 | Method | Required | Returns | Contract |
 |---|---|---|---|
 | `listPolicies(opts?)` | yes | `IPolicy[]` | Every stored policy. Under `first-applicable` the first that applies decides; the memory, file and Redis adapters list them in the order they were saved. Also the liveness probe behind `engine.healthCheck()`. |
 | `getPolicy(id, opts?)` | yes | `IPolicy` or `null` | `null` on a miss - never `undefined`, never a throw. |
 | `savePolicy(policy, opts?)` | yes | `void` | Upsert on `policy.id`. The engine invalidates its policy cache afterwards. |
-| `deletePolicy(id)` | yes | `void` | Idempotent; an unknown id resolves. |
+| `deletePolicy(id, opts?)` | yes | `void` | Idempotent; an unknown id resolves. |
 | `listRoles(opts?)` | yes | `IRole[]` | Every stored role. |
 | `getRole(id, opts?)` | yes | `IRole` or `null` | `null` on a miss. |
 | `saveRole(role, opts?)` | yes | `void` | Upsert on `role.id`. Invalidates the role cache. |
-| `deleteRole(id)` | yes | `void` | Idempotent, and it **cascades**: the role, every grant naming it and every `inherits` entry naming it go together. Leaving them is not the harmless option - a role later recreated under the same id goes back to everyone who once held it. |
+| `deleteRole(id, opts?)` | yes | `void` | Idempotent, and it **cascades**: the role, every grant naming it and every `inherits` entry naming it go together. Leaving them is not the harmless option - a role later recreated under the same id goes back to everyone who once held it. |
 | `getSubjectRoles(subjectId, opts?)` | yes | `TRole[]` | **Unscoped assignments only**, deduplicated. `[]` for an unknown subject. |
 | `getSubjectScopedRoles?(subjectId, opts?)` | optional | `IamRequest.IScopedRole[]` | **Scoped assignments only**, one entry per `(role, scope)` pair. Omit it and every subject looks like it has no scoped roles. |
 | `assignRole(subjectId, roleId, scope?, opts?)` | yes | `void` | Idempotent on `(role, scope)`. Refuses a role that is not stored, refuses `scope: ''` and `scope: '*'`, and refuses any `IAssignOptions` field it cannot store. |
