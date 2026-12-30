@@ -138,9 +138,9 @@ Engine, builder, server middleware, and client code are unchanged. The construct
     `IAM_ASSIGN_GRANT_HELD`, and writes nothing. Revoke the grant there first if the old store is right.
 
     The other five adapters refuse a window or attributes with `IAM_ASSIGN_OPTIONS_UNSUPPORTED`. Before you move to
-    one, rewrite every policy that reads `subject.scopedRoles.N.attributes`, since no grant will carry them there. A
-    time-boxed grant has no place there either: replayed without its window it never ends, and one that has not started
-    starts at once. What to do with one depends on what it does:
+    one, rewrite every policy that reads a grant's attributes, as `subject.grants.N.attributes` or
+    `subject.scopedRoles.N.attributes`, since no grant will carry them there. A time-boxed grant has no place there
+    either: replayed without its window it never ends, and one that has not started starts at once. What to do with one depends on what it does:
 
     - A grant of a role a deny targets or checks for, such as `banned` or `suspended`, must be replayed. Left out, the
       ban is lifted. Replay it without its window, keep a list of these grants, and revoke each by hand when its window

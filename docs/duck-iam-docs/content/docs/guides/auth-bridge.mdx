@@ -131,7 +131,8 @@ export function projectToSubject(
 |---|---|---|
 | `id` | `identity.id` | The auth identity ID doubles as the iam subject ID |
 | `roles` | the iam adapter's global grants | Identities carry **no** `roles` field. These are the roles `engine.admin` gave with no scope |
-| `scopedRoles` | the iam adapter's scoped grants, and `membership.roles` mapped to `{ role, scope }` | `scope` is your org ID; `IScopedRole` also accepts per-grant `attributes` |
+| `scopedRoles` | the iam adapter's scoped grants, and `membership.roles` mapped to `{ role, scope }` | `scope` is your org ID; `IScopedRole` also accepts per-grant `attributes`, which a condition reads through `subject.grants` |
+| `grants` | none: leave it out | The engine sets it on every check to the grants of `scopedRoles` held at the request's scope, and replaces one you pass |
 | `attributes.email` | `identity.profile.email` | There is **no** top-level `identity.email`; email lives inside `profile` |
 | `attributes.emailVerified` | `identity.emailVerified` | This one **is** top-level |
 | `attributes.aal` | `session.aal` | `1` \| `2` \| `3`, not the string `'aal2'` |
@@ -141,7 +142,7 @@ export function projectToSubject(
 | `attributes.impersonating` | `session.actingAs` | `true` while an operator acts as this identity |
 | `attributes.operatorId` | `session.actingAs.realIdentityId` | The operator behind an impersonation, `null` otherwise. Log it beside the subject ID |
 
-`IamRequest.ISubject` has exactly four fields: `id`, `roles`, `scopedRoles?`, `attributes`. Everything a policy condition needs to read must be inside `attributes`, reachable at the dot-path `subject.attributes.<key>`. A value is a string, a number, a boolean, `null`, a list of those, or a flat record of them, so map objects and dates to one of these, as `factors` does above.
+`IamRequest.ISubject` has five fields: `id`, `roles`, `scopedRoles?`, `grants?` and `attributes`, and you fill four of them, since the engine sets `grants` itself. Everything else a policy condition needs to read must be inside `attributes`, reachable at the dot-path `subject.attributes.<key>`. A grant's own `attributes` are read by the grant's place in `subject.grants`, as `subject.grants.0.attributes.<key>`, the grants held at the request's scope; a place in `subject.scopedRoles` counts the grants of every org the session holds. A value is a string, a number, a boolean, `null`, a list of those, or a flat record of them, so map objects and dates to one of these, as `factors` does above.
 
 <Callout tone="warning" title="The engine adds the roles yours inherit">
 Project only the roles a membership holds. `authorize()` adds every role they inherit, from the engine's own role catalog, before anything reads them, as `can()` does. A policy that selects on a role, through its target or a condition on `subject.roles`, sees the inherited ones too, and so does `beforeEvaluate`. Up to 6.0.0 such a policy saw only the roles you listed, so a deny on an inherited role was skipped.

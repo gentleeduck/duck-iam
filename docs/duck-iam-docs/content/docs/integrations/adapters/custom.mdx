@@ -106,7 +106,7 @@ export namespace IamAdapter {
 }
 ```
 
-`IamRequest.IScopedRole` is `{ role: TRole; scope?: TScope; attributes?: IamPrimitives.Attributes }`. The `attributes` field carries per-grant data. A policy condition can read it only by position, as in `subject.scopedRoles.0.attributes.department`; leave it undefined when your storage has none.
+`IamRequest.IScopedRole` is `{ role: TRole; scope?: TScope; attributes?: IamPrimitives.Attributes }`. The `attributes` field carries per-grant data. A policy condition can read it only by position, and should read it through `subject.grants`, as in `subject.grants.0.attributes.department`: the engine sets that list on each check to the grants it merges at the request's scope. A place in `subject.scopedRoles` counts every grant your `getSubjectScopedRoles` answers, in every tenant, in your order, so it may read another tenant's grant. Leave `attributes` undefined when your storage has none.
 
 ## Method by method
 
