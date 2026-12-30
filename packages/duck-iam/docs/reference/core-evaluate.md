@@ -738,7 +738,7 @@ NotApplicable**:
 |---|---|---|
 | carries any deny rule (`policyHasDenyRule`) | `deny` | yes |
 | allow-only | `defaultEffect` | yes |
-| `rules` is not an array | `defaultEffect` in `iamEvaluate`. An engine never gets here: it refuses the policy with `IAM_POLICY_COMPILE_FAILED` and every check denies | yes |
+| `rules` is not an array | `defaultEffect` in the internal `evaluate` only. `iamEvaluate`, `iamEvaluatePolicy`, `iamEvaluatePolicyFast` and `explainEvaluation` throw `IAM_POLICY_COMPILE_FAILED` for it (`assertPolicyAsTheEngine`), and an engine refuses the policy the same way, so every check denies | — |
 
 Skipping is the thing that must not happen. Under `policyCombine: 'and'` with
 `defaultEffect: 'deny'`, the vote an allow-only policy would have cast is itself
@@ -1114,6 +1114,8 @@ time can never be refused at evaluation time or the reverse
 | `^` after a part that can read a character | `a?^b`, `x(?=y^)` |
 | more than `MAX_REGEX_STEPS` (500 million) steps on a value of 2048 characters | `(\d+)(\d+)x`, `^(\w\d?)+$`, `.*foo.*bar` |
 | as many steps to compile, at 128 for every way to read 8 characters | 30 optional letters, `a?b?c?...` |
+| a modifier group that names `i`, at any depth | `^(?i:admin)$`, `(?-i:a)` |
+| a repeated group a round of which can read nothing, past `MAX_REGEX_STEPS` once each step counts 8 times | `(?:a?){6}[a-z]+[a-z]$` |
 
 The input cap alone does not stop backtracking: `2048^4` is astronomical, and a
 513-character input already stalled `^a+a+a+a+$` for eight seconds.
@@ -1148,9 +1150,9 @@ the worst value for each state would cost.
 Some steps take V8 much longer, so they count as more than one. Up to Node 25, V8
 calls out of its compiled code to test a class of more than 16 ranges against a
 character outside Latin-1, which costs about 48 steps, and a backreference that
-ignores case costs about 128 steps a character. A part inside `(?i:` is counted
-both with and without the case, since Node 24 and 25 do not always apply it where
-it is written.
+ignores case costs about 128 steps a character. A group that names `i` is
+refused outright (below), so the count never has to guess whether a runtime
+applies it.
 
 V8 also compiles a pattern before it first runs it on a value. To find where a
 match can start, it follows every way to read up to 8 characters from some places
@@ -1164,25 +1166,61 @@ parts with a capture and a count such as `a{4}`, that made a pattern of 117
 characters take 0.4 seconds to compile on Node 22 to 25. `findLateStart` refuses
 such a `^`, also inside a lookahead and inside `(?m:`, since Node 24 and 25 do not
 always apply a modifier where it is written. A lookbehind is read backwards and is
-not slowed, and neither is a `$`.
+not slowed, and neither is a `$`. The reason says what to write instead: such a
+pattern means what it does with those parts left out, so `a?^b` is `^b`; write
+`^a?b` if the part was meant to read, which matches more.
 
-`findMisreadModifier` runs last and refuses a modifier group that names `i`, as
-`(?i:`, `(?is:` and `(?-i:` do, and holds a `|` at any depth. The modifiers
-proposal applies the flag to every branch, and JavaScriptCore and V8 15 do. V8
-14.8 and older, on Node 25, Cloudflare Workers and Chrome 148, read a class in a
-later branch with the case told apart, and older V8 more than that. So
-`^(?i:admin|[a-z]+-ops)$` missed `DEV-OPS` and skipped a deny there, and
-`^(?i:x|[^A-Z])$` matched `q`. It is a refusal for correctness, not cost, so its
-reason (`MISREAD_MODIFIER_REASON`) names the rewrite, one group per branch:
-`^(?:(?i:admin)|(?i:[a-z]+-ops))$`. Running last means a pattern refused for this
-alone is one 6.0.0 accepted, and `validatePolicy` marks that issue so a stored
-row that holds it is still read (`isReadableWhenStored`).
+`findMisreadModifier` runs last and refuses every modifier group that names `i`,
+as `(?i:`, `(?is:` and `(?-i:` do, at any depth, whatever it holds. A pattern
+must decide the same on every runtime, and such a group does not. V8 14.8 and
+older, on Node 25 and Cloudflare Workers, read a class in a later branch with
+the case told apart, so `^(?i:admin|[a-z]+-ops)$` missed `DEV-OPS` and skipped a
+deny there. Deno, and Node 25 once it has compiled about 17,000 patterns, read a
+group of one branch with the case told apart too, so the rewrite into one group
+per branch that this page once gave is refused as well. And past ASCII each
+runtime folds case by its own Unicode tables: Bun 1.4 lacks five pairs of
+Unicode 16. It is a refusal for correctness, not cost, so its reason
+(`MISREAD_MODIFIER_REASON`) names the rewrite: write both cases out, as
+`^[Aa][Dd][Mm][Ii][Nn]$`. Running last means a pattern refused for this alone is
+one 6.0.0 accepted, and `validatePolicy` marks that issue so a stored row that
+holds it is still read, with only its condition Indeterminate
+(`isReadableWhenStored`).
 
 A part that repeats more than once and reads no character, such as `(?:\b)+`,
 `()*` or `(?=a){2}`, means the same written once. Bun 1.4 runs every step of a
 pattern that holds one about six times slower than Node does, which the count does
 not weigh, and such a pattern took 1.1 seconds there. `findRiskyPart` refuses it.
-With that rule the slowest pattern a search found on Bun took 0.42 seconds.
+
+A repeated group a round of which can read nothing, such as `(?:a?){6}` or
+`(?:a?a?){3}`, slows Bun the same way: it took 1.2 seconds over
+`(?:a?){6}[a-z]+[a-z]$` on a value of 2,048 characters, where Node took 0.15
+and the same pattern spelled out, `a?a?a?a?a?a?[a-z]+[a-z]$`, 0.1. So every
+step of a pattern that holds one counts 8 times (`stepWeight`,
+`EMPTY_ROUND_STEPS` in `regex/regex.steps.ts`), and one that the weight alone
+takes past `MAX_REGEX_STEPS` is refused with `EMPTY_ROUND_REASON`, which says to
+write `a{0,6}` or spell the rounds out. The weight is asked last, so such a
+pattern is one 6.0.0 accepted, and a stored row that holds it is still read.
+The run budget is weighted, the compile budget is not. Up to 6.0.0 such steps
+counted once. The slowest pattern of that kind the guard still accepts took
+220 ms of CPU on Bun 1.4.3.
+
+**The pattern budget.** Each pattern is held under `MAX_REGEX_STEPS` alone, and
+one check may run every pattern of a policy on the same value. So the literal
+`matches` patterns of every policy one check reads share the same 500 million
+steps, counted in policy order before any pattern runs (`chargePatternSteps`,
+`evaluate.libs.ts`). The policy that would take the check past them is not
+evaluated: it fails with `IAM_POLICY_COMPILE_FAILED`, naming the policy, and is
+Indeterminate, so it denies if it holds a deny rule and else votes
+`defaultEffect`. This holds in production and development mode, in `explain()`
+and in the public evaluators; the fast path hands such a policy to the
+interpreter (`patternsNeedInterpreter`). The roles' policy is left out, as the
+table reads each grant on its own and each role is held to the limit when it is
+saved. `validatePolicy` holds a policy or a role to 256 literal patterns
+(`POLICY_LIMITS.matchesPerPolicy`) and to the same 500 million steps for all of
+them together, compile cost included, so a save past either is refused, while a
+stored row past them is still read. Up to 6.0.0 nothing added patterns up, so ten
+near copies of `foo.*bar.*baz`, in one policy or spread over many, cost a second
+of CPU on every check.
 
 `getCachedRegex` runs a new pattern once on the empty string before it hands it
 back. V8 runs a pattern in its interpreter, up to 8 times slower, until it has run
@@ -1547,10 +1585,12 @@ cast `defaultEffect` — still applicable, still not skippable.
   policy the interpreter refuses.
 - **The index memo is keyed on the rules array**, with the array's `length` and
   the policy's `algorithm` recorded alongside. Swapping the array is honoured;
-  so is any in-place edit that changes the length, or an algorithm change.
-  Replacing or mutating a rule *object* in place, at the same length and the
-  same algorithm, is **not** — the memo will serve a stale index. Build a new
-  array.
+  so is any in-place edit that changes the length, or an algorithm change. The
+  public wrappers also drop the memo when the array holds other rules than at
+  their last call (§4), so a rule replaced by index, a splice or a reorder is
+  seen through them. Only a field edited inside a rule *object* is **not** seen,
+  by the memo or by the wrappers. `indexPolicy` called directly checks the
+  length and the algorithm alone.
 - **Do not import `ops` or `regexCache`.** They are excluded from the barrel on
   purpose. `ops.eq = () => false` retires every `eq` deny rule in both modes,
   and a mutable shared `regexCache` lets a caller seat a permissive `RegExp`
@@ -1566,8 +1606,15 @@ cast `defaultEffect` — still applicable, still not skippable.
   one and `after`/`before` against `$environment.now` throws
   `IAM_CONDITION_OPERAND_TYPE` (a `$`-reference that resolved to nothing) —
   Indeterminate, not `false`.
-- **Negated operators are permissive on absent fields.** `neq`, `nin`,
-  `not_contains`, `not_exists`. Guard them with `exists` in the same `all`.
+- **Negated operators are permissive on absent fields.** `neq`, `nin` and
+  `not_contains` hold when the field is missing. In an *allow*, guard them with
+  `exists` in the same `all`, so a request that lacks the field is not let in.
+  Never guard a *deny* that way: a deny with a negated operator already fires on
+  a missing field, and the guard turns it off for every check that does not
+  carry the field, so a guard that passes no resource attributes lets a
+  non-owner delete the owner's document. For a deny, give the check the record
+  (the resource's `attributes`, or a guard's `getResourceAttributes`) or check
+  again in the handler with the loaded row.
 - **`{ any: [] }` never matches** and `{ all: [] }` / `{ none: [] }` / `{}`
   always do. An adapter that writes an empty `any` for "no conditions" disables
   every rule it touches.
