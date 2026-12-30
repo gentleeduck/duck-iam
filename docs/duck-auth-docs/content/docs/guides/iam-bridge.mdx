@@ -36,7 +36,7 @@ app.delete('/api/posts/:id', async (req, res) => {
 })
 ```
 
-duck-iam's [Express guard](/duck-iam/integrations/server/express) runs the same check as middleware: its `getUserId`, `getEnvironment` and `getScope` read what your own middleware resolved.
+duck-iam's [Express guard](/duck-iam/server/express) runs the same check as middleware: its `getUserId`, `getEnvironment` and `getScope` read what your own middleware resolved.
 
 ## Requiring a second factor
 
