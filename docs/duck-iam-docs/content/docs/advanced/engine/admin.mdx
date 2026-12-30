@@ -44,26 +44,28 @@ await engine.admin.savePolicy({
   id: 'office-hours',
   name: 'Office hours only',
   algorithm: 'deny-overrides',
+  targets: { actions: ['create', 'update', 'delete'], resources: ['post', 'comment'] },
   rules: [
     {
-      id: 'deny-outside-hours',
-      effect: 'deny',
-      priority: 100,
-      actions: ['*'],
-      resources: ['*'],
+      id: 'allow-in-hours',
+      effect: 'allow',
+      priority: 1,
+      actions: ['create', 'update', 'delete'],
+      resources: ['post', 'comment'],
       conditions: {
-        any: [
-          { field: 'environment.hour', operator: 'lt', value: 9 },
-          { field: 'environment.hour', operator: 'gt', value: 17 },
+        all: [
+          { field: 'environment.hour', operator: 'gte', value: 9 },
+          { field: 'environment.hour', operator: 'lt', value: 18 },
         ],
       },
     },
-    { id: 'allow-all', effect: 'allow', priority: 1, actions: ['*'], resources: ['*'], conditions: { all: [] } },
   ],
 })
 
 await engine.admin.deletePolicy('office-hours')
 ```
+
+The policy allows writes on posts and comments from 9:00 to 18:00. Outside those hours, and for a check with no `hour`, no rule matches and it votes `defaultEffect`, a deny. A deny for the night with an allow for the rest would let a check with no `hour` through, since `hour lt 9` is then false. Name only pairs your roles grant, and keep the target to them: on a pair no role grants, an allow is the only vote and lets everyone in, a subject with no role included. See [cross-policy evaluation](/duck-iam/core/cross-policy).
 
 `savePolicy` is upsert in every shipped adapter - saving an existing ID replaces it. Both writes call `invalidatePolicies()`.
 
