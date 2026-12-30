@@ -19,18 +19,31 @@ Modern ABAC/RBAC access control engine. Framework-agnostic core with integration
 ```
 @gentleduck/iam              # Main entry (re-exports core)
 @gentleduck/iam/core         # Core engine, builders, evaluate, explain
-@gentleduck/iam/adapters/memory   # In-memory adapter (testing/prototyping)
+@gentleduck/iam/core/validate     # validatePolicy, validateRole(s), parsePolicyRow, parseRoleRow
+@gentleduck/iam/core/builder      # Builders alone, for config-time code
+@gentleduck/iam/core/explain      # explainEvaluation, iamEscapeHtml
+@gentleduck/iam/core/schema       # POLICY_JSON_SCHEMA
+@gentleduck/iam/adapters/memory   # In-memory adapter (tests, one-process prototypes)
+@gentleduck/iam/adapters/file     # JSON file adapter
 @gentleduck/iam/adapters/prisma   # Prisma ORM adapter
 @gentleduck/iam/adapters/drizzle  # Drizzle ORM adapter
+@gentleduck/iam/adapters/drizzle/pg      # Drizzle tables for Postgres
+@gentleduck/iam/adapters/drizzle/mysql   # Drizzle tables for MySQL
+@gentleduck/iam/adapters/drizzle/sqlite  # Drizzle tables for SQLite
+@gentleduck/iam/adapters/redis    # Redis adapter
 @gentleduck/iam/adapters/http     # HTTP adapter (remote engine)
+@gentleduck/iam/invalidators/redis     # createIamRedisInvalidator: cache clears across processes
+@gentleduck/iam/observability/metrics  # iamCreateMetricsAggregator for hooks.onMetrics
 @gentleduck/iam/server/express    # Express middleware + guards
 @gentleduck/iam/server/hono       # Hono middleware + guards
 @gentleduck/iam/server/next       # Next.js App Router integration
-@gentleduck/iam/server/nest       # NestJS decorators + module
+@gentleduck/iam/server/nest       # NestJS guard + @IamAuthorize decorator (bind the guard, or nothing is checked)
 @gentleduck/iam/server/generic    # Framework-agnostic server helpers
 @gentleduck/iam/client/react      # React provider, hooks, components
 @gentleduck/iam/client/vue        # Vue composables
 @gentleduck/iam/client/vanilla    # Vanilla JS permission checker
+@gentleduck/iam/dt                # Devtools panels (development only)
+@gentleduck/iam/dt/v2             # Devtools panels on duck-ui + Tailwind
 ```
 
 ## Quick Setup
@@ -397,7 +410,7 @@ Use `engine.explain()` to debug failing assertions -- it returns the full evalua
 
 ## Do Not
 
-- Do NOT import from `dist/` paths -- use the package export paths listed above.
+- Do NOT import from `dist/` or `src/` paths -- use the package export paths listed above, which are every path the package exports.
 - Do NOT skip `.build()` -- builders are mutable; only the built object is safe to pass around.
 - Do NOT use `allow-overrides` for restriction policies -- a deny rule will be ignored if any allow matches.
 - Do NOT hardcode role checks in application code -- use the engine or permission maps instead.
