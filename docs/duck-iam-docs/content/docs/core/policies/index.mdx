@@ -37,7 +37,7 @@ Use a policy for:
 - **Maintenance mode** - deny all writes globally when a feature flag is on (`A5`).
 - **Attribute-gated grants** - only senior staff may publish (`A6`).
 
-Do not use a standalone policy when the condition belongs to a single role's permission. Use [`grantWhen()`](/duck-iam/core/roles/conditional) on the role instead; it compiles into the same rule shape.
+Do not use a standalone policy when the condition belongs to a single role's permission. Use [`grantWhen()`](/duck-iam/core/roles/conditional) on the role instead; it compiles into the same rule shape. The two do not decide the same, though. Under `'and'` a policy's allow only lets through what a role already grants, and its covering a pair denies every subject its allow does not match there, whatever their roles. A `grantWhen()` is a grant of its own, and leaves the other roles' grants alone. So moving a condition from one to the other changes who is allowed.
 
 Roles and policies share one pipeline: [`rolesToPolicy()`](/duck-iam/core/roles/roles-to-policy) turns roles into a synthetic policy (`id: '__rbac__'`, `algorithm: 'allow-overrides'`) that the engine evaluates next to yours. By default the engine combines policies with `policyCombine: 'and'` - a deny from any applicable policy is final. See [cross-policy combining](/duck-iam/core/cross-policy).
 
