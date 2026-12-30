@@ -396,11 +396,20 @@ import { iamAdminRouter } from '@gentleduck/iam/server/express'
 app.use(
   '/api/access-admin',
   requireAuth(),
+  // The router reads req.body as parsed, so a JSON body parser goes in front of it.
+  express.json(),
   iamAdminRouter(engine, {
-    authorize: (req) => req.user?.role === 'platform-admin',
+    // Ask the engine, with no scope, so a suspension or a ban on the admin applies.
+    // An impersonated session belongs to the target, so refuse it.
+    authorize: async (req) =>
+      req.user && !req.user.actingAs && (await engine.can(req.user.id, 'manage', { type: 'access-admin', attributes: {} }))
+        ? { id: req.user.id }
+        : false,
   })(() => express.Router()),
 )
 ```
+
+`authorize` asks the engine rather than reading a role off the session, so a suspended admin cannot lift her own suspension, and it refuses a session in which support acts as someone else. Without `express.json()` every write answers 400.
 
 In TypeScript the two routers need a cast each: see [the Express page](/duck-iam/integrations/server/express).
 
