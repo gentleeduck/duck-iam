@@ -2936,8 +2936,18 @@ export function createAdmin<
       assertTriple(subjectId, roleId, scope, 'lookup')
       assertRevokeOptions('opts', opts)
       assertOptionalNonEmptyStringParam('actor', opts?.actor)
-      await writeThenInvalidate(
-        () => run(() => adapter.revokeRole(subjectId, roleId, scope, opts), 'admin.revokeRole'),
+      // SECURITY: a revoke that removed nothing sent `role.revoked` as if it had, so an audit log recorded a revocation
+      // while the subject kept the access. Through `revokeRoleMany`, where the adapter has it, the event says whether a
+      // grant went; `revokeRole` resolves with nothing, so there the event leaves `changed` out.
+      const many = adapter.revokeRoleMany
+      const row = { roleId, subjectId, ...(scope !== undefined && { scope }), ...(opts !== undefined && { opts }) }
+      const removed = await writeThenInvalidate(
+        () =>
+          run(async (): Promise<readonly number[] | null | undefined> => {
+            if (many) return await many.call(adapter, [row])
+            await adapter.revokeRole(subjectId, roleId, scope, opts)
+            return undefined
+          }, 'admin.revokeRole'),
         dropEverySubject,
       )
       await emitter()?.({
@@ -2946,6 +2956,7 @@ export function createAdmin<
         subjectId,
         roleId,
         ...(scope !== undefined && { scope }),
+        ...(Array.isArray(removed) && { changed: removed.includes(0) }),
         ...actorOf(opts),
       })
     },

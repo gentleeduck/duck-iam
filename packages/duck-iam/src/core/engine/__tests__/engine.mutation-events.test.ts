@@ -337,3 +337,51 @@ describe('onMutation is read when an event is sent, as a method of the hooks obj
     expect(events).toEqual(['role.assigned'])
   })
 })
+
+// SECURITY: a revoke that removed nothing sent role.revoked with no changed field, so an audit log recorded a revocation
+// while the subject kept the access. Where the adapter has revokeRoleMany, a single revoke goes through it and the event
+// says whether a grant was removed.
+describe('revokeRole says whether it removed a grant, where the adapter can tell', () => {
+  /** A memory adapter with a revokeRoleMany that reports the rows that held a grant, as Drizzle's does. */
+  function reporting() {
+    const adapter = new IamMemoryAdapter({ roles: GRANTABLE })
+    const revokeRoleMany = vi.fn(async (rows: readonly { subjectId: string; roleId: string; scope?: string }[]) => {
+      const removed: number[] = []
+      for (const [i, r] of rows.entries()) {
+        const held = await adapter.getSubjectScopedRoles(r.subjectId)
+        const had =
+          r.scope === undefined
+            ? (await adapter.getSubjectRoles(r.subjectId)).includes(r.roleId) || held.some((h) => h.role === r.roleId)
+            : held.some((h) => h.role === r.roleId && h.scope === r.scope)
+        await adapter.revokeRole(r.subjectId, r.roleId, r.scope)
+        if (had) removed.push(i)
+      }
+      return removed
+    })
+    return { adapter: Object.assign(adapter, { revokeRoleMany }), revokeRoleMany }
+  }
+
+  it('reports changed: false for a revoke that removed nothing, and true for one that did', async () => {
+    const { events, onMutation } = recorder()
+    const { adapter, revokeRoleMany } = reporting()
+    const engine = new IamEngine({ adapter, hooks: { onMutation } })
+    await engine.admin.assignRole('u1', 'admin', 'org-1')
+
+    await engine.admin.revokeRole('u1', 'admin', 'org-2')
+    await engine.admin.revokeRole('u1', 'admin', 'org-1', { actor: 'ops' })
+
+    expect(revokeRoleMany).toHaveBeenCalledTimes(2)
+    expect(events.slice(1)).toMatchObject([
+      { changed: false, scope: 'org-2', type: 'role.revoked' },
+      { actor: 'ops', changed: true, scope: 'org-1', type: 'role.revoked' },
+    ])
+    expect(await adapter.getSubjectScopedRoles('u1')).toEqual([])
+  })
+
+  it('CONTROL: sends no changed field where the adapter has no revokeRoleMany', async () => {
+    const { events, onMutation } = recorder()
+    const engine = new IamEngine({ adapter: new IamMemoryAdapter({ roles: GRANTABLE }), hooks: { onMutation } })
+    await engine.admin.revokeRole('u1', 'admin', 'org-2')
+    expect(events[0]).not.toHaveProperty('changed')
+  })
+})
