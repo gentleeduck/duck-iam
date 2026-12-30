@@ -40,7 +40,7 @@ compatibility and name the parameter `_opts` to say so.
 
 ### 1.1 Every method
 
-Every write's options carry an optional `signal` (`IWriteOptions`, since 6.0.1), aborted when the engine gives up
+Every write's options carry an optional `signal` (`IWriteOptions`, since 6.1.0), aborted when the engine gives up
 at `adapterTimeoutMs` or the caller's own signal aborts. `IamHttpAdapter` sends nothing once it aborted, and lets a
 request already sent run on under `timeoutMs`, so the engine still hears when it lands; the other shipped adapters
 ignore it, and a custom adapter may too.
@@ -69,7 +69,7 @@ ignore it, and a custom adapter may too.
 | `withClient` | `(client: unknown) => IAdapter` | optional | Re-binds to a driver handle, typically a transaction. Absent means `IamEngine.withTransaction` throws rather than silently writing outside the caller's transaction. |
 | `assertWritableId` | `(kind: 'policy' \| 'role', id: string) => void \| Promise<void>` | optional | Throws, as the writes would, for an id the adapter cannot write. `engine.admin.import` asks it of every id it would save or delete before its first write, and awaits it (`assertWritableRows`), so such an id cannot stop an import halfway. `IamHttpAdapter` refuses what `segment` refuses; drizzle and prisma refuse an id longer than its column, or on Postgres over the 2,692 bytes a btree key holds (`shared/store-limits.ts`). |
 | `assertWritableRow` | `(kind: 'policy' \| 'role', row, opts?: IActorOptions) => void \| Promise<void>` | optional | Throws, as the save would with `opts`, for a row the adapter cannot keep as it is. `import` asks it of every row it would save, before its first write, with the import's actor, and awaits it. drizzle runs `_assertFits` on the id, name, description, role scope and actor, the Postgres key limit on a role scope (`idx_iam_roles_scope`), and on MySQL the 100-level `JSON` depth (`shared/store-limits.ts`); prisma refuses on MySQL, or a provider the client does not name, any of those text values over 191 characters and the same depth, and on Postgres the key limit on an id or a role scope. |
-| `assertWritableGrant` | `(subjectId, roleId, scope?, opts?: IAssignOptions) => void \| Promise<void>` | optional | Throws, as `assignRole` would, for a grant the adapter cannot write. The engine asks it, and awaits it, of every row of a grant batch it writes one `assignRole` at a time (`assertLoopGrantsWritable`), and of both ends of a scope move it makes as a grant and a revoke (`prepareMove`), before the first write. Up to 6.0.0 the move revoked first, and a grant refused after that revoke was gone, a ban with it. `IamHttpAdapter` refuses what its `assignRole` refuses, a grant whose revoke URL would pass 8 KiB included. Since 6.0.1. |
+| `assertWritableGrant` | `(subjectId, roleId, scope?, opts?: IAssignOptions) => void \| Promise<void>` | optional | Throws, as `assignRole` would, for a grant the adapter cannot write. The engine asks it, and awaits it, of every row of a grant batch it writes one `assignRole` at a time (`assertLoopGrantsWritable`), and of both ends of a scope move it makes as a grant and a revoke (`prepareMove`), before the first write. Up to 6.0.0 the move revoked first, and a grant refused after that revoke was gone, a ban with it. `IamHttpAdapter` refuses what its `assignRole` refuses, a grant whose revoke URL would pass 8 KiB included. Since 6.1.0. |
 | `idsKeptAsOne` | `(kind: 'policy' \| 'role', ids: readonly string[]) => Promise<IIdsKeptAsOne \| undefined>` | optional | The first of the ids an import writes that the store keeps as one with an earlier one (`with`: its index) or with a row of another spelling (`with: 'stored'`). `engine.admin.import` asks it before its first write and refuses with `IAM_ENGINE_PARAM_INVALID`, `reason: 'collides'`, naming both rows. |
 
 Every write must throw, never resolve, when the store fails it: a revoke that
@@ -295,7 +295,7 @@ adapter in an `IamEngine` with an `onMutation` hook and asserts
 every clause runs on every adapter. One thing differs: with no
 `updateAssignmentScope` the engine refuses to move an unscoped grant, so an adapter
 like that passes `{ movesUnscopedGrants: false }`, and those clauses assert the
-refusal and that nothing was written. No shipped adapter does since 6.0.1, when
+refusal and that nothing was written. No shipped adapter does since 6.1.0, when
 http got its own move. The engine moves a scoped grant as a grant and a revoke
 only when no window would be dropped, so an adapter with neither
 `updateAssignmentScope` nor `getSubjectGrantBoundary` declares
@@ -700,10 +700,10 @@ its reads and a revoke never reached the checks.
 | `deleteRole` | `DELETE /roles/{id}` | any 2xx — **and the server must drop the role's grants, and its id from every other role's `inherits`** |
 | `getSubjectRoles` | `GET /subjects/{id}/roles` | JSON array of **unscoped** role id strings — every element, or the read throws |
 | `getSubjectScopedRoles` | `GET /subjects/{id}/scoped-roles` | JSON array of `{ role, scope, attributes?, startsAt?, expiresAt? }`, `role` and `scope` non-empty strings — every element, or the read throws. `attributes` is a flat bag or `null`; `startsAt` and `expiresAt` are RFC 3339 text with a zone (`2027-01-05T00:00:00.000Z`) or `null`. Other fields are ignored |
-| `getSubjectGrantBoundary` | `GET /subjects/{id}/scoped-roles` again | read as for `getSubjectScopedRoles`; answers the earliest `startsAt` / `expiresAt` ahead of a clock read before the request, or `null`. Not sent under `storesGrantWindows: false`. Since 6.0.1 |
+| `getSubjectGrantBoundary` | `GET /subjects/{id}/scoped-roles` again | read as for `getSubjectScopedRoles`; answers the earliest `startsAt` / `expiresAt` ahead of a clock read before the request, or `null`. Not sent under `storesGrantWindows: false`. Since 6.1.0 |
 | `assignRole` | `POST /subjects/{id}/roles`, body `{"roleId":"...","scope":"..."}` | 2xx — **and a 4xx when the role is not stored** |
 | `revokeRole` | `DELETE /subjects/{id}/roles/{roleId}` plus `?scope=<encoded>` when scoped | 2xx. No `scope` param means remove the role in every scope. |
-| `updateAssignmentScope` | `PATCH /subjects/{id}/roles/{roleId}`, body `{"fromScope":"..."\|null,"toScope":"..."\|null}` | `{"moved":true}`, or `{"moved":false}` with nothing written when no such grant is held. The server moves exactly that grant in one transaction, keeping its window and attributes. Any answer with no boolean `moved` throws `IAM_ENGINE_SCOPE_MOVE_FAILED`, `reason: 'unread'`; a 404 or 405 from a server without the route throws `IAM_HTTP_RESPONSE_ERROR`. Since 6.0.1; up to 6.0.0 the engine sent a `DELETE` and then a `POST`, which lifted a ban between them. |
+| `updateAssignmentScope` | `PATCH /subjects/{id}/roles/{roleId}`, body `{"fromScope":"..."\|null,"toScope":"..."\|null}` | `{"moved":true}`, or `{"moved":false}` with nothing written when no such grant is held. The server moves exactly that grant in one transaction, keeping its window and attributes. Any answer with no boolean `moved` throws `IAM_ENGINE_SCOPE_MOVE_FAILED`, `reason: 'unread'`; a 404 or 405 from a server without the route throws `IAM_HTTP_RESPONSE_ERROR`. Since 6.1.0; up to 6.0.0 the engine sent a `DELETE` and then a `POST`, which lifted a ban between them. |
 | `getSubjectAttributes` | `GET /subjects/{id}/attributes` | JSON object whose values are scalars, arrays of scalars or flat records of scalars |
 | `setSubjectAttributes` | `PATCH /subjects/{id}/attributes`, body = the partial bag | 2xx — the server **merges**, it does not replace |
 
@@ -732,7 +732,7 @@ that is not RFC 3339 text with a zone throws
 milliseconds cannot be told apart, and so is text with no zone, a day such as
 February 30, or an hour 24. A bag `iamNarrowAttributes` refuses throws
 `IAM_ATTRIBUTES_CORRUPT` with `adapter: 'http'`, `reason: 'not-object'` and
-`index`, and the engine denies the subject. Since 6.0.1. Up to 6.0.0 both were
+`index`, and the engine denies the subject. Since 6.1.0. Up to 6.0.0 both were
 dropped, so a deny that reads a grant's `suspended` never fired and a grant
 whose window had ended kept granting, unless the server left it out itself.
 `GET /subjects/{id}/roles` answers ids, which carry no window, so the server
@@ -989,7 +989,7 @@ With `p` = `keyPrefix ?? ''`:
 | Key | Type | Contents |
 | --- | --- | --- |
 | `${p}policies` | hash | field = policy id, value = JSON policy |
-| `${p}policy-order` | hash | field = policy id, value = its place in the order saved, from `1` (since 6.0.1) |
+| `${p}policy-order` | hash | field = policy id, value = its place in the order saved, from `1` (since 6.1.0) |
 | `${p}roles` | hash | field = role id, value = JSON role |
 | `${p}assignments:${subjectId}` | set | members are `roleId` + `NUL` + `scope` |
 | `${p}attrs:${subjectId}` | string | JSON attribute bag |
@@ -1154,7 +1154,7 @@ tells ioredis from a wrapper by its `isCluster` and `options` members.
   wrapper's `keys` must answer every matching key on every node, named as its
   other methods take them.
 
-Before 6.0.1 the sweep sent `KEYS` through the client. Behind an ioredis
+Before 6.1.0 the sweep sent `KEYS` through the client. Behind an ioredis
 `keyPrefix` it found no set at all, and on a `Cluster` only one master's, and
 the grants it missed came back with the role id.
 
@@ -1408,7 +1408,7 @@ replaces. On a replica that is behind, a check can find a grant revoked a moment
 ago, and the engine caches that answer until `cacheTTL`. The adapter cannot tell
 those reads from a check's, so keep `scaleReads` at `'master'`.
 
-`updateAssignmentScope` (since 6.0.1) sends one Lua script with `eval`: when one
+`updateAssignmentScope` (since 6.1.0) sends one Lua script with `eval`: when one
 of the members the adapter reads as the grant is there (the NUL form and the
 older forms it still decodes), `SADD` of the moved one, then `SREM` of the others;
 a grant already at the target is left alone. `EVAL` goes to the master, so a

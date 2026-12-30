@@ -358,10 +358,10 @@ has a `secret`.
 ```
 
 `nonce` is 16 random bytes from `node:crypto`, new for every publish, since
-6.0.1. It makes each signature unique, so the replay check below never takes a
+6.1.0. It makes each signature unique, so the replay check below never takes a
 second real publish for a replay. Receivers never read it and verify the
 signature over the payload as it arrives, so 5.13 and 6.0.0 nodes accept an
-envelope with a nonce, and 6.0.1 nodes accept one without.
+envelope with a nonce, and 6.1.0 nodes accept one without.
 
 **v1, signed but channel-unbound (legacy).** Same shape without
 `payload.channel`. Refused by default; accepted only under

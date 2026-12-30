@@ -967,7 +967,7 @@ them.
 
 `peek` returns a fresh array of fresh entries each read. The declared `readonly`
 erases at runtime, and the live array is about to be flushed — a caller could
-otherwise inject or reorder entries in it, or, before 6.0.1, edit an entry in
+otherwise inject or reorder entries in it, or, before 6.1.0, edit an entry in
 place, so the flush cleared the wrong cache and left a revoked role cached.
 
 ### De-duplication is asymmetric
@@ -992,7 +992,7 @@ happened.
    once, and only then does the flush wait for the broadcasts, together, each
    bounded by `adapterTimeoutMs`. Waiting on one broadcast before sending the next
    entry left a later revoke still allowed here while it hung. An entry whose
-   broadcast throws, rejects or times out is collected, not abandoned. Before 6.0.1 the engine swallowed a failed
+   broadcast throws, rejects or times out is collected, not abandoned. Before 6.1.0 the engine swallowed a failed
    broadcast, so the flush resolved and kept nothing to retry. The target fans out
    to the fleet invalidator, so a failure is a network failure, and the entries
    belong to a

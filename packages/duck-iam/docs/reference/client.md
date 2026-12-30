@@ -442,7 +442,7 @@ fetched for. Read `revision()` when the fetch starts and pass it as
 `update(map, since)`: a map that lands after the source moved on then only
 narrows the new subject's map, so it grants nothing. Without `since` it applies
 in full to the subject the source shows, until the source runs again.
-`revision()` and `since` are new in 6.0.1; a map read once answers `revision()`
+`revision()` and `since` are new in 6.1.0; a map read once answers `revision()`
 with 0 and ignores `since`. To grant, change the source. A prop passed as `props.permissions` is read once, so a component Vue
 reuses for another subject would keep the first subject's map. `createAccessPlugin(permissions)`
 returns `{ install(app) }`, which does the same via `app.provide` and also sets

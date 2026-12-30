@@ -99,7 +99,7 @@ stop, but given anonymous arms it inlines the tree into itself until the stack
 goes — `nestia sdk` died with SIGSEGV and no message.
 
 Exactly one key must be present. `{ all: [...], any: [...] }` is refused
-(`INVALID_CONDITION`), and since 6.0.1 `evalConditionGroup` refuses it too,
+(`INVALID_CONDITION`), and since 6.1.0 `evalConditionGroup` refuses it too,
 with `IAM_CONDITION_GROUP_INVALID` (`reason: 'several-keys'`). Up to 6.0.0 the
 evaluator read one key and ignored the rest, so the author's second restriction
 was simply gone. The same goes for a group with another key beside its one
@@ -445,7 +445,7 @@ function parseRoleRow<TAction, TResource, TRole, TScope>(raw: unknown): AccessCo
 `parsePolicyRow` returns the *identical object* on success — it is a validated
 narrowing, not a copy or a normaliser. Warning-level issues do not stop it: a
 `BROAD_ALLOW` policy still parses (`validate-rows.test.ts`). Nor does an error
-that names what 6.0.0 accepted and 6.0.1 refuses on a write, a `matches`
+that names what 6.0.0 accepted and 6.1.0 refuses on a write, a `matches`
 pattern with a modifier group that names `i` and holds a `|`. `validate.libs.ts`
 marks such an issue in a `WeakSet` (`isReadableWhenStored`). The evaluator
 refuses the pattern on its own, so the row is read and its policy denies where

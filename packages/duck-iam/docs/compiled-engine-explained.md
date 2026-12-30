@@ -439,7 +439,7 @@ return false
   the permission and the permission's action and resource. An `IamError` is
   reported as a copy with those in `meta.roleId` and `meta.permission`, its code
   kept and the original on `cause`. The interpreter reads the same from a mark
-  `rolesToPolicy` leaves on each rule. Before 6.0.1 the report said `__rbac__`
+  `rolesToPolicy` leaves on each rule. Before 6.1.0 the report said `__rbac__`
   and nothing else.
 - **`IAM_RBAC_CONDITION_DEPTH`, not 0.** `rolesToPolicy` nests the same
   conditions one level down for the interpreter. Starting at 0 would give the
@@ -595,7 +595,7 @@ keeps it on `evaluatePolicyFast`, which rejects it the same way. A
 compile time, since it depends only on the (action, resource)
 pair, which is already the cell's own key. A flat policy's targets hold
 no wildcard, so `compileTable` reads each list as a set, once a policy,
-and files each distinct action and resource of a rule once. Before 6.0.1
+and files each distinct action and resource of a rule once. Before 6.1.0
 it ran `policyTargetsActionResource` (`evaluate.libs.ts`) against the
 whole lists for every pair, which took seconds for long ones, and a rule
 that repeated a name was filed, and evaluated, once per repeat. A role-only target

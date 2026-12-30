@@ -88,7 +88,7 @@ against the engine.
 `assertFailOpenOptIn` (`evaluate.libs.ts`) is the one gate the engine's constructor,
 these three and `explainEvaluation` ask. Only the boolean `true` opts in; `undefined`
 or `null` is `false`. An `allowFailOpen` that is no boolean, or a `defaultEffect` that
-is neither `'allow'` nor `'deny'`, throws `IAM_ENGINE_INVALID_CONFIG`. Before 6.0.1
+is neither `'allow'` nor `'deny'`, throws `IAM_ENGINE_INVALID_CONFIG`. Before 6.1.0
 the gate took any truthy value, so the text `'false'` turned on the widest allow, and
 `explainEvaluation` had no gate.
 
@@ -353,7 +353,7 @@ the RBAC policy's `defaultEffect` deny and never reached the ABAC allow.
 different policy than the decision. The remaining order is the stored policies'
 own, which is the adapter's row order — the same guarantee rule order carries.
 The memory, file and Redis adapters list policies in the order they were saved,
-a policy saved again keeping its place (file and Redis since 6.0.1: before, a
+a policy saved again keeping its place (file and Redis since 6.1.0: before, a
 whole-number id such as `2024` listed first); the SQL adapters order nothing.
 
 The compiled table implements `'and'` and `'allow-overrides'` only; anything else
@@ -670,7 +670,7 @@ The engine injects `environment.now = Date.now()` (`ensureEnvNow`,
 `engine.libs.ts`) after `beforeEvaluate`, so a hook-pinned clock survives, and
 reads a `now` of `null` as none. The public evaluators and `explainEvaluation`
 call the same helper, so a request built by hand reads the same clock. Before
-6.0.1 they did not: a temporal rule against `$environment.now` on such a request
+6.1.0 they did not: a temporal rule against `$environment.now` on such a request
 threw `IAM_CONDITION_OPERAND_TYPE` by the rule above, and a deny in the field form
 (`environment.now after <date>`) read nothing and was skipped.
 
@@ -800,7 +800,7 @@ In the allow-only policy `rolesToPolicy` builds (id `__rbac__`, no deny rule), a
 rule with a condition to evaluate sets the flag. The interpreter skips a rule that
 throws there (`rulesAbstainOnThrow`), and a condition can throw from a request field
 of the wrong type, such as `resource.attributes.size` holding text under `gt`, which
-no row above sees. Before 6.0.1 `iamEvaluatePolicyFast` threw on such a request
+no row above sees. Before 6.1.0 `iamEvaluatePolicyFast` threw on such a request
 where `iamEvaluate` and `iamEvaluatePolicy` skipped the grant.
 
 Flagging only `matches` and unknown operators missed three shapes that throw on
@@ -991,7 +991,7 @@ even when it starts with `$`. Only the package makes one, for what is below a sc
 that starts with `$` (`textCondition` in `rbac.libs.ts`), and the mark is a symbol,
 so no stored row carries it. It is made with `Symbol.for`, so another copy of the
 package in the process (the CJS build beside the ESM one, or another version)
-reads it too; before 6.0.1 each copy read the other's as a path and denied. `resolveValue` resolves a reference whose path has an
+reads it too; before 6.1.0 each copy read the other's as a path and denied. `resolveValue` resolves a reference whose path has an
 empty segment, such as `$resource.attributes.tenant.`, to `null`, so a copy that
 lost the mark is Indeterminate rather than reading a key `''` the request supplies.
 `validatePolicy` warns about such a reference with `UNRESOLVABLE_VALUE`, as
@@ -1302,7 +1302,7 @@ system opens up, and the boolean verdict hides it.
 clear it for another: under `'and'` every vote has to be an allow, so one that
 fell back is enough. Under `'allow-overrides'` it is the other way round: an
 allow by a rule decides whatever the fallback says, so the flag stays down when
-one is there. Before 6.0.1 both engines raised it there all the same, the table
+one is there. Before 6.1.0 both engines raised it there all the same, the table
 always and the interpreter when the policy that fell back came first.
 
 `onMetrics` gets the same flag in both modes, because a metric that moves in
@@ -1527,7 +1527,7 @@ controls, which no catalog validator ever sees.
 7. `safeEval` catches, calls `safeErrorReport(onPolicyError, err, policy)`, sees
    `policyHasDenyRule(policy) === true`, and returns
    `{ allowed: false, effect: 'deny', policy: 'p-deny-bots', reason: 'Policy evaluation error - denied (indeterminate)' }`.
-   The decision names the policy, as `explain()` does; before 6.0.1 it named none,
+   The decision names the policy, as `explain()` does; before 6.1.0 it named none,
    so a development deny cast this way could not be traced.
 8. Final verdict: **deny**, under every `combine`, and under
    `defaultEffect: 'allow'` as well. The padded header cost the attacker the
@@ -1601,7 +1601,7 @@ cast `defaultEffect` — still applicable, still not skippable.
   human.** The raw operator table skips the `$`-pattern refusal, so an explain
   trace built on it reports a condition as satisfied that the engine refused.
 - **`environment.now` is injected when absent or `null`.** By the engine and, since
-  6.0.1, by `iamEvaluate`, `iamEvaluatePolicy`, `iamEvaluatePolicyFast` and
+  6.1.0, by `iamEvaluate`, `iamEvaluatePolicy`, `iamEvaluatePolicyFast` and
   `explainEvaluation`, all through `ensureEnvNow`. Call the raw `evaluate` without
   one and `after`/`before` against `$environment.now` throws
   `IAM_CONDITION_OPERAND_TYPE` (a `$`-reference that resolved to nothing) —

@@ -615,13 +615,13 @@ MySQL and SQLite have no infinity value. On those dialects, "never expires" is
   all three; Prisma on Postgres and CockroachDB runs the same check. `assertWritableId`
   and `assertWritableRow` run the same checks for `import`, before its first
   write.
-  Before 6.0.1 the grant insert was `INSERT IGNORE`, which kept the first 191
+  Before 6.1.0 the grant insert was `INSERT IGNORE`, which kept the first 191
   characters instead, and MySQL cuts trailing spaces past the limit even in
   strict mode. 191 is the usual `utf8mb4` index-length ceiling; widen it only if
   your index limits allow.
 - Every id and scope column uses `utf8mb4_0900_bin`, which needs MySQL 8.0.17.
   MySQL's default, `utf8mb4_0900_ai_ci`, ignores case and accents, so before
-  6.0.1 `ALICE` read the grants of `alice` and saving `ADMIN` overwrote `admin`.
+  6.1.0 `ALICE` read the grants of `alice` and saving `ADMIN` overwrote `admin`.
   A database whose default is `utf8mb4_unicode_ci` or `utf8mb4_general_ci`
   ignores trailing spaces too, so there `alice ` did the same, and a trailing
   space is enough for the lockout below.
@@ -674,7 +674,7 @@ MySQL and SQLite have no infinity value. On those dialects, "never expires" is
   under another spelling of its id, and its own `setSubjectAttributes` is refused
   by the same read. Where people choose their ids, another user can cause that by
   having a bag stored under such an id. Reading that bag as the subject's is the
-  bug 6.0.1 fixes, and reading none could skip a deny, so the refusal stays, and
+  bug 6.1.0 fixes, and reading none could skip a deny, so the refusal stays, and
   the migration is what ends it: run it before the upgrade or in the same deploy.
   Deleting the other bag is no safe way around it: the app may store it again,
   and until then a deny that tests it no longer applies to the other subject.
@@ -1120,14 +1120,14 @@ Drizzle (`index.ts`):
    `false` when it touched no row.
 
 At the same scope, step 4 would find the source row itself as the target, so it
-is skipped. Before 6.0.1 it was not, and a move to the scope the grant already
+is skipped. Before 6.1.0 it was not, and a move to the scope the grant already
 had deleted the grant, on every dialect.
 
 A scope column that ignores case finds the source row at the target of a move
 from `org-1` to `ORG-1` as well: `citext`, `collate nocase` and a MySQL table
 not yet migrated all do. That MySQL table also takes `orgé` for `orge`, and
 `org-1 ` with a trailing space for `org-1` where its collation pads, as
-`utf8mb4_unicode_ci` and `utf8mb4_general_ci` do. Before 6.0.1 step 4 took it
+`utf8mb4_unicode_ci` and `utf8mb4_general_ci` do. Before 6.1.0 step 4 took it
 for a grant already held there, and the move deleted the grant. So step 4 now
 tells the rows there from the source row by the grant each one stores: its
 subject, role and scope as the row holds them. That is the key
@@ -1172,7 +1172,7 @@ readings of `NOT` so it stays that way. The rows at the target are also told
 from the source rows by the grant each one stores, as for Drizzle: a column that
 ignores case, accents or trailing spaces finds the source row there for a move
 from `org-1` to `ORG-1`, `orge` to `orgé` or `org-1` to `org-1 `, and then
-nothing at the target is in the way and the row moves. Before 6.0.1 the delete
+nothing at the target is in the way and the row moves. Before 6.1.0 the delete
 took it and the move returned `false`.
 
 ### 7.6 Provenance

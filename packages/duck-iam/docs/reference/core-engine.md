@@ -626,7 +626,7 @@ Behaviour worth knowing:
   id). Unlike `can`/`check`, an invalid batch is a caller bug, not a fail-closed
   deny. A key is made of text, so the map would have no place for the answer
   either. Past 16,383 characters Node files every key of the map in one hash
-  bucket, so one batch of long scopes cost seconds of CPU before 6.0.1.
+  bucket, so one batch of long scopes cost seconds of CPU before 6.1.0.
 - **The table is built up front**, alongside `resolveSubject`, so a failure to
   load or compile denies the whole batch, and is reported once, instead of
   surfacing on whichever check happened to run first. `'first-applicable'` has no
@@ -926,7 +926,7 @@ Three consequences follow from the adapter contract.
 
 A **read** takes `IReadOptions.signal`, so the abort reaches an adapter that
 honours it and the query is cancelled. A **write** takes `opts.signal` too
-(`IamAdapter.IWriteOptions`, since 6.0.1): a single admin write, and each row of
+(`IamAdapter.IWriteOptions`, since 6.1.0): a single admin write, and each row of
 a batch written one at a time, gets the engine's signal combined with the
 caller's own (`runWrite` in `engine.libs.ts`). Only the HTTP adapter honours it,
 sending nothing once it aborted; elsewhere the timeout frees the caller while
@@ -1441,7 +1441,7 @@ their clear with `iamRegisterSharedCache` (`src/shared/shared-caches.ts`), which
 keeps one `Set` on `globalThis` under `Symbol.for('@gentleduck/iam:shared-caches')`.
 A clear that throws is reported with `console.error`, and the rest still run.
 Should that key hold something that is not a `Set`, a copy keeps its own and the
-flush reaches that copy alone. A copy from before 6.0.1 does not register
+flush reaches that copy alone. A copy from before 6.1.0 does not register
 (`a-flush-across-builds.test.ts`). These caches are the fallbacks used by
 direct `evaluate()`, `explainEvaluation()` and operator calls. Every `can()` path
 and `engine.explain()` use the engine's own per-instance `_caches` (`engine.ts`),
@@ -2235,7 +2235,7 @@ A nested transaction, `perms.engine.withTransaction(sp)`, is built over the same
 shared engine, not over `perms.engine`. Each of its writes also reaches the outer
 admin's sink, clearing the outer view and recording into the outer `pending`, so
 the outer flush after the commit clears the shared caches for the nested
-writes whether or not the nested `pending` was flushed. Before 6.0.1 the nested
+writes whether or not the nested `pending` was flushed. Before 6.1.0 the nested
 writes cleared only `perms.engine` and never reached the shared engine or its
 peers. Only the outermost flush, after the real commit, clears the shared
 caches, publishes and sends events. A nested flush, once its savepoint is

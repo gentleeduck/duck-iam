@@ -263,7 +263,7 @@ one at compile time. Up to 6.0.0 the list offered every `$` path.
 `.role()`, `.scope()` and a one-scope `.forScope()` take an id, which is text.
 They write it with `textCondition` (`rbac.libs.ts`), as `rolesToPolicy` does, so
 an id that starts with `$` is written as `in [id]`, which is never resolved, and
-stays text through JSON. Before 6.0.1, `.forScope('$scope')` and
+stays text through JSON. Before 6.1.0, `.forScope('$scope')` and
 `.scope('$scope')` compared the request's scope with itself and held in every
 scope, and `.role('$scope')` held for a subject whose roles held the request's
 scope.
@@ -530,7 +530,7 @@ collection that came out empty is a legitimate way to say "nobody". So
 `rule.ts`), and reads a condition by `leafAlwaysHolds` and `leafNeverHolds`
 (`conditions.ts`), the pair the engine's report of a rule no request can reach
 uses, so `.when(w => w.and(a => a))` and `.when(w => w.check(f, 'nin', []))`
-throw too: before 6.0.1 only the top
+throw too: before 6.1.0 only the top
 level was read, and an empty list one level down let allow `*` on `*` through.
 
 ### 4.3 A condition callback's return value is honoured
@@ -559,11 +559,11 @@ load the ESM and the CJS build at once, or two versions, and each holds its own
 `When` class, so `instanceof` misses the other one's. Each copy marks its `When`
 with a brand made by `Symbol.for('@gentleduck/iam:when')`, and `iamChosenWhen`
 reads a branded builder through its own `buildAll`/`buildAny`/`buildNone`.
-Before 6.0.1 such a builder was taken for "nothing returned", and the rule or
+Before 6.1.0 such a builder was taken for "nothing returned", and the rule or
 role permission granted everyone. A callback that returns anything else throws
 `IAM_BUILDER_WHEN_CALLBACK_INVALID` with `reason: 'not-a-builder'` and what it
 got: a built group such as `when().isOwner().buildAll()`, a `RuleBuilder`,
-`null`, or a `When` of a copy older than 6.0.1, which has no brand. Only
+`null`, or a `When` of a copy older than 6.1.0, which has no brand. Only
 `undefined`, which plain JavaScript returns from a callback with no `return`,
 still means the builder passed in.
 
