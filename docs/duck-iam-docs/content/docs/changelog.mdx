@@ -36,6 +36,9 @@ the first list before you upgrade. Everything below changed since 6.0.0.
   `--experimental-global-webcrypto` to make an id.
 - If you deleted a role on 6.0.0 with Redis, Prisma or Drizzle, follow the checks on that adapter's page: grants or
   `inherits` edges may have stayed.
+- A batch that gives one subject more than one role is refused outside `withTransaction` on an adapter with no batch
+  form of the call, and so is a `moveRoleScopes` batch that moves more than one role of a subject. Run such batches in
+  a transaction, or make one call per role. Put a batch row's `startsAt`, `expiresAt` and `attributes` under `opts`.
 
 ### Engine and checks
 
@@ -120,6 +123,22 @@ the first list before you upgrade. Everything below changed since 6.0.0.
 - A batch grant with a role nothing defines writes nothing.
 - The engine's own scope move no longer widens a grant or lifts a ban: it refuses to move a time-boxed grant or an
   unscoped one.
+- A batch that gives one subject more than one role is written whole, or refused with `IAM_ENGINE_BATCH_NOT_ATOMIC`.
+  Drizzle runs its batches in a transaction of its own and refuses such a batch where it cannot open one. Prisma
+  refuses one where `$transaction` runs no interactive transaction.
+- The engine's own scope move writes the new grant before it revokes the old one, so a ban is never held at neither
+  scope. Outside a transaction it refuses a move between two spellings of one scope. After a failure it writes nothing
+  more and lists each move not done in `meta.unsettled`. `reason: 'lost'` is no longer thrown.
+- A batch row, a grant option, a revoke option or an import option the engine does not read is refused, naming the
+  field. `invalidateSubjects` refuses a bare string.
+- A grant whose `expiresAt` has already passed is refused.
+- An import refuses a mistyped `mode` and a role list that is not a list, saves a moved policy back when its delete
+  fails, and with `keepOrder: true` keeps the snapshot's order in a merge too.
+- `onMutation` is read when each event is sent. A nested transaction's events reach the outermost flush. A
+  `revokeRole` event says whether it removed a grant where the adapter has `revokeRoleMany`, and each import event
+  carries the time of its own write.
+- `setAttributes` caps the subject's stored bag at 256 keys after the merge.
+- The adapter's write checks are bounded by `adapterTimeoutMs`.
 
 ### Adapters
 

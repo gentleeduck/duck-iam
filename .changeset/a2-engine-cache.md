@@ -43,9 +43,10 @@ refuses an `adapterTimeoutMs` above 1,073,741,823 and a `hookTimeoutMs` above 2,
 `pending.discard()` now clears, on the shared engine, what the transaction wrote, so an engine that read on the
 transaction's connection, as on one SQLite connection, no longer keeps allowing a grant the rollback undid. A nested
 `perms.engine.withTransaction(sp)` is now built over the shared engine, so its writes reach the shared engine and its
-peers, and its entries sit in the outer `pending`. `pending.peek()` and `peekMutations()` copy each entry, so editing
-one no longer changes what `flush()` clears. The engine copies its config once, so a field changed on your config
-object later no longer reaches the next `withTransaction()` engine; the `hooks` object is still shared. `flush()` sends
+peers, and its cache entries sit in the outer `pending`; its events reach the outer `pending` when it is flushed.
+`pending.peek()` and `peekMutations()` copy each entry, so editing one no longer changes what `flush()` clears. The
+engine copies its config once, so a field changed on your config object later no longer reaches the next
+`withTransaction()` engine; the `hooks` object is still shared. `flush()` sends
 every entry first, which clears this engine at once, then waits for the broadcasts together, each for at most
 `adapterTimeoutMs`, and keeps each one that fails behind the `AggregateError` for a retry, as the docs said. Before, it
 resolved after a failed broadcast and kept nothing. The Redis invalidator's `publish()` now rejects when the publish
