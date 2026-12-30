@@ -30,9 +30,10 @@ linked, not repeated.
 | `compiled/compiled.types.ts` | `CompiledTable`, `CellKind`, `DynamicPolicyGroup`, `RbacGrant` |
 | `compiled/compiled.patterns.ts` | `PatternMap` — finds the wildcard role grants that match a request |
 
-The public barrel (`src/core/engine/index.ts`) exports exactly seven names:
+The public barrel (`src/core/engine/index.ts`) exports exactly eight names:
 
 ```ts
+export { IAM_MAX_TABLE_PAIRS } from './compiled/compiled.types'
 export { IamEngine, iamEngine, iamFlushSharedCaches } from './engine'
 export type { Bound } from './engine.bound'
 export { scopeAncestors as iamScopeAncestors, scopeCovers as iamScopeCovers } from './engine.libs'
@@ -96,12 +97,20 @@ default, and only an operator who had already read about it was protected.
 
 ### 2.2 What the constructor refuses
 
-Eleven checks run in the constructor body, plus two more inside `IamLRUCache`'s
-own constructor when the caches are built. All of them are boot-time, so a bad
-config is a failed start rather than a surprise on the first request.
+The constructor first reads the config by name (`readEngineConfig`,
+`engine.config.ts`), then runs eleven checks in its body, plus two more inside
+`IamLRUCache`'s own constructor when the caches are built. All of them are
+boot-time, so a bad config is a failed start rather than a surprise on the first
+request.
 
 | Condition | Throws |
 | --- | --- |
+| the config is not an object | `IamError: IAM_ENGINE_INVALID_CONFIG` (`field: 'config'`) |
+| a key the engine does not read, such as a misspelt option | `IamError: IAM_ENGINE_INVALID_CONFIG` (`field` the key, `got: 'unknown option'`, `nearest` the option it was most likely meant as) |
+| a hook written at the top level, such as `onDeny` | `IamError: IAM_ENGINE_INVALID_CONFIG` (`field` the key, `nearest: 'hooks'`) |
+| `hooks` neither an object, `null` nor `undefined` | `IamError: IAM_ENGINE_INVALID_CONFIG` (`field: 'hooks'`) |
+| a hook the engine does not call, a method of a hooks class included | `IamError: IAM_ENGINE_INVALID_CONFIG` (`field: 'hooks.<key>'`, `got: 'unknown hook'`, with `nearest`) |
+| a hook that is neither a function nor `undefined`, `null` included | `IamError: IAM_ENGINE_INVALID_CONFIG` (`field: 'hooks.<key>'`) |
 | `mode` not in `VALID_MODES` | `IamError: IAM_ENGINE_INVALID_CONFIG` (`field: 'mode'`) |
 | `policyCombine` not in `VALID_POLICY_COMBINES` | `IamError: IAM_ENGINE_INVALID_CONFIG` (`field: 'policyCombine'`) |
 | `mode: 'production'` + `policyCombine: 'first-applicable'` | `IamError: IAM_ENGINE_POLICY_COMBINE_INCOMPATIBLE` |
@@ -113,8 +122,19 @@ config is a failed start rather than a surprise on the first request.
 | `maxConcurrentSubjectLoads` non-finite, or neither `0` nor `>= 1` | `IamError: IAM_ENGINE_INVALID_CONFIG` |
 | `cacheTTL` non-finite or negative | `IamError: IAM_CACHE_CONFIG_INVALID` (`field: 'ttlMs'`), from `IamLRUCache` |
 | `maxCacheSize` non-finite or `< 1` | `IamError: IAM_CACHE_CONFIG_INVALID` (`field: 'maxSize'`), from `IamLRUCache` |
-| `scopeMode` not in `VALID_SCOPE_MODES` | `IamError: IAM_ENGINE_INVALID_CONFIG` (`field: 'scopeMode'`) |
-| `scopeCombine` not in `VALID_SCOPE_COMBINES` | `IamError: IAM_ENGINE_INVALID_CONFIG` (`field: 'scopeCombine'`) |
+| `scopeMode` not in `VALID_SCOPE_MODES`, `null` included | `IamError: IAM_ENGINE_INVALID_CONFIG` (`field: 'scopeMode'`) |
+| `scopeCombine` not in `VALID_SCOPE_COMBINES`, `null` included | `IamError: IAM_ENGINE_INVALID_CONFIG` (`field: 'scopeCombine'`) |
+
+Up to 6.0.0 the engine spread its config, so an option a class getter or
+`Object.create(defaults)` gave was lost, and a misspelt key, a hook at the top
+level, a misspelt hook or one that was no function was ignored, each leaving a
+default in place that could widen access. A `null` `scopeMode` or
+`scopeCombine` was read as unset, and each default is the wider choice
+somewhere. `createIam()` refuses its input the same way: one that is not an
+object (`field: 'createIam'`), and any key but `actions`, `resources`,
+`scopes`, `roles` and `context`. An engine option written there, such as
+`scopeCombine: 'override'`, is refused with a message that it goes to
+`createEngine`; 6.0.0 ignored it and kept the default.
 
 The `policyCombine` guard exists because neither evaluator refuses an unknown
 value: the interpreter falls through to `first-applicable` — the most permissive
@@ -377,9 +397,17 @@ that landed while it ran applies to the check, published or not, and so does a
 `cacheTTL` that lapsed. The scoped roles given are merged at the scope the hook
 returns, so a hook that sets the scope from the host gets the roles held there,
 and none of those of the scope it was called with. What the hook leaves out
-takes nothing away: with no `subject.scopedRoles`, the grants given are merged
-as before, so a scoped ban still applies to a subject the hook builds again
-without them. A list it returns is read as written, by role and scope
+takes nothing away (`pinnedRequest`): a `scope` or an `environment` it leaves out
+is the one it was handed, and so are the `attributes` of a subject with the id
+it was handed; set `scope` or `environment` to `undefined` to drop it. Up to
+6.0.0 a scope left out was read as none, so a ban held there no longer applied,
+and an environment or attributes left out lifted a deny on a field of them.
+With no `subject.scopedRoles`, the grants given are merged as before, so a
+scoped ban still applies to a subject the hook builds again without them, and
+the conditions read those grants. A hook that then takes a role out of
+`subject.roles` that only such a grant holds is refused with
+`IAM_VALIDATION_FAILED` naming the role (`refuseTakenGrantRole`), as it says two
+things: keep the role, or return `subject.scopedRoles` without the grant. A list it returns is read as written, by role and scope
 (`grantsStillHeld`): a grant it takes out is merged no more, unless its role is
 still in `subject.roles` and the scope is the one it was merged at. A role it
 takes out of `subject.roles` stays out, whatever the list says. A
@@ -442,13 +470,20 @@ same. `beforeEvaluate`'s copy is what gets evaluated, so when it fails the check
 denies, and in `can()` and `check()` `onError` gets the id alone, as for a
 subject that could not be loaded.
 
-With `beforeEvaluate` wired, `authorize()` copies the subject it is given as
-well, as its caller may hand that subject to the next check. And every check
-hands the hook a plain copy of the request (`plainRequest`), with `environment`
-and `resource` copied as the subject is, at any depth. So a role the hook
+With a hook wired that is handed the request (`beforeEvaluate`,
+`afterEvaluate`, `onDeny` or `onError`), every check reads one plain copy of
+the request (`plainRequest`), made at the call, before the first await:
+`can()` and `check()` make theirs before they load the subject, and
+`authorize()` copies the subject it is given as well, as its caller may hand
+that subject to the next check. Every field is read once, every own key is
+kept, a non-enumerable one too, and every list and plain object of the subject,
+the resource and the environment is new, at any depth. So a role the hook
 pushes, or a flag it sets in the environment or in a list it holds, changes
-neither the caller's objects nor the next check. An object of a class is kept as
-it is. A value nested more than 1,024 levels deep is refused with
+neither the caller's objects nor the next check, and what the caller changes in
+them while the check runs does not reach the check. A list is copied into a new
+plain list, its items and its own named fields, and the getters of a class
+below `Array.prototype` are read once into own fields. An object of a class is
+kept as it is. A value nested more than 1,024 levels deep is refused with
 `IAM_VALIDATION_FAILED` (`MAX_COPY_DEPTH`), before the calls that copy it run
 out of stack, and a check of `permissions()` that failed is reported with what
 could be copied, an empty environment otherwise (`_reportedCheck`), so the
@@ -457,8 +492,13 @@ may share their `attributes`, so each check gets its own copy of both whenever a
 hook that is handed the request is wired, and the request `onError` gets is
 copied too. What the hook returns is read once, field by field
 (`pinnedRequest`), as `readField` reads it, so a getter cannot answer one scope
-for the merge and another for the evaluation. With no hook wired nothing is
-copied.
+for the merge and another for the evaluation. With no such hook wired, what
+decides the check is copied one level deep at the call (`bagRead`): the
+resource read once, with its attributes, and the environment, every own key
+once. A value nested deeper is read when the conditions run, as 6.0.0 read it,
+so an app must not change it until the check answers. A getter that throws at
+that level denies the check with no hook wired too. Nothing writes to the caller's objects: the clock goes on the engine's copy
+of the environment.
 
 The copy is made up front only for `beforeEvaluate`, since what it returns is
 what gets evaluated. `afterEvaluate` and `onDeny` share one copy, made when one
@@ -581,9 +621,12 @@ absent one (`engine-permissions-key-collision.test.ts`).
 Behaviour worth knowing:
 
 - **A batch over 1024 checks throws, and so does a check whose `action`,
-  `resource`, `resourceId` or `scope` is not text.** Unlike `can`/`check`, an
-  invalid batch is a caller bug, not a fail-closed deny. A key is made of text, so
-  the map would have no place for the answer either.
+  `resource`, `resourceId` or `scope` is not text, or is text longer than 1,024
+  characters** (`MAX_REQUEST_TEXT_LENGTH`, as for a request's scope and resource
+  id). Unlike `can`/`check`, an invalid batch is a caller bug, not a fail-closed
+  deny. A key is made of text, so the map would have no place for the answer
+  either. Past 16,383 characters Node files every key of the map in one hash
+  bucket, so one batch of long scopes cost seconds of CPU before 6.0.1.
 - **The table is built up front**, alongside `resolveSubject`, so a failure to
   load or compile denies the whole batch, and is reported once, instead of
   surfacing on whichever check happened to run first. `'first-applicable'` has no
@@ -622,7 +665,8 @@ imported lazily so production bundles never pull the explain chunk in.
 
 `explain` applies `beforeEvaluate` (it changes the evaluation) but fires none of
 `afterEvaluate` / `onDeny` / `onError` — it is read-only. It also runs the
-**interpreter only**, not the compiled table, and reports `originalRoles` plus
+**interpreter only**, not the compiled table, with the engine's own regex and
+path caches (`this._caches`), and reports `originalRoles` plus
 `scopedRolesApplied` alongside the decision. Both are the roles the decision
 used: after `beforeEvaluate`, closed over `inherits` against the rows it reads,
 as a check closes them. Up to 6.0.0 they were the roles from before the hook,
@@ -849,7 +893,7 @@ precisely because role permissions are allow-only — there is no deny to lose.
 | `new IamEngine(...)` | Any of the config guards in §2.2 |
 | `setInvalidator(x)` | `x` is neither `null` nor an object with `publish` **and** `subscribe` methods (`IAM_ENGINE_INVALIDATOR_SHAPE_INVALID`) |
 | `explain()` | Engine is in production mode, `subjectId` is malformed, the request holds something else than text where text belongs (§5.1), the subject cannot be resolved, as for `getEffectiveRoles()` below (no catch on this path either), or the stored rows are ones the compiled table refuses: one it cannot read, or more than `IAM_MAX_TABLE_PAIRS` (§7.4) |
-| `permissions()` | `subjectId` malformed, `checks.length > 1024`, or a check whose `action`, `resource`, `resourceId` or `scope` is not text |
+| `permissions()` | `subjectId` malformed, `checks.length > 1024`, or a check whose `action`, `resource`, `resourceId` or `scope` is not text, or is text longer than 1,024 characters |
 | `getEffectiveRoles()` | `scope` is not text, the adapter read fails or does not answer with role ids, the subject holds a role with a chain of more than 32 levels or with an `inherits` that cannot be read, or a stored policy or role cannot be read or shares its id with another, as for `explain()`, or the checks' load passes `IAM_MAX_TABLE_PAIRS` (`IAM_TABLE_TOO_LARGE`) or `maxPolicies` (`IAM_ENGINE_ROW_CAP_EXCEEDED`) (no catch on this path) |
 | `withTransaction(client)` | The adapter has no `withClient` |
 | `engine.admin.*` | Input validation (see §9), validator rejection, adapter errors |
@@ -1396,9 +1440,10 @@ A clear that throws is reported with `console.error`, and the rest still run.
 Should that key hold something that is not a `Set`, a copy keeps its own and the
 flush reaches that copy alone. A copy from before 6.0.1 does not register
 (`a-flush-across-builds.test.ts`). These caches are the fallbacks used by
-direct `evaluate()` / operator calls and by `explain()`. Every `can()` path uses
-the engine's own per-instance `_caches` (`engine.ts`), which this does not
-touch. It is therefore **not** a multi-tenancy mitigation and needs no periodic
+direct `evaluate()`, `explainEvaluation()` and operator calls. Every `can()` path
+and `engine.explain()` use the engine's own per-instance `_caches` (`engine.ts`),
+which this does not touch; up to 6.0.0 `engine.explain()` read the shared ones,
+and compiled again what its engine had kept. It is therefore **not** a multi-tenancy mitigation and needs no periodic
 schedule. Multi-tenant deployments instantiate one engine per tenant; each owns
 its own regex and path maps and cannot be evicted by hostile-tenant pattern
 flooding.
@@ -1882,15 +1927,26 @@ nothing matches — which is what lets `authorize` skip the request-object rebui
 scopeAncestors('org-1.team-2.repo-3')  // ['org-1.team-2.repo-3', 'org-1.team-2', 'org-1']
 ```
 
-Merged roles are de-duplicated against the base assignment. A grant with **no**
-`scope` (the field is optional on `IScopedRole`) never matches a request scope in
-any mode, and under `'override'` it does not shadow a real ancestor grant either.
+Merged roles are de-duplicated against the base assignment. A scoped row an
+adapter loads with **no** `scope` (`undefined` or `null`) refuses the subject with
+`IAM_VALIDATION_FAILED` (`storedScopedGrants`), so every check of that subject
+denies, and `getEffectiveRoles` rejects, until the row moves to
+`getSubjectRoles()`: a global grant belongs there, and a ban written as such a
+row was lost when it was read as none. The shipped adapters cannot produce such
+a row. An entry the caller hands `authorize()` in `subject.scopedRoles` with no
+scope is not refused: it never matches a request scope in any mode, and under
+`'override'` it does not shadow a real ancestor grant either.
 
 A role assigned at `''` is held nowhere. The adapters refuse to store one, so a
 stored one is a scope that went missing, and an empty request scope most often is
 one too: two such mistakes must not add up to a grant. The function returns early
 for a request scope `''`, and `scopeAncestors` stops before an empty level, so in
 `'hierarchical'` mode `''` is the ancestor of neither `.x` nor `.`.
+
+A row held nowhere, at `''`, or an entry handed to `authorize()` with no scope or a
+`null` one, also holds nothing it inherits (`placesOf`). Up to 6.0.0 such a row
+still held each inherited role that declares its own scope at that scope, and
+under `'hierarchical'` with `'override'` that role lifted a real ban there.
 
 ### 9.4 `scopeCovers`, and why it is exported
 
@@ -1940,7 +1996,11 @@ request scope. `''` is an ordinary scope value, never a wildcard.
 assignments, attributes, `export`/`import`. Every write validates its input
 first, calls the adapter, invalidates the matching cache, and only then emits its
 `onMutation` event — in that order, so a write that threw emits nothing and a
-consumer reacting to an event never reads a cache holding the old answer. The
+consumer reacting to an event never reads a cache of this engine holding the
+old answer. That holds for the writing engine and for engines in the same
+process that share its invalidator. An engine on another node drops its cache
+when the bus delivers the message, or at `cacheTTL` if the bus is down, so a
+consumer that needs the new answer asks the engine that wrote. The
 mutations sink is left off entirely when `hooks.onMutation` is unset, so an
 unobserved install allocates no events at all.
 
@@ -2036,9 +2096,12 @@ Points where the admin layer is load-bearing for the engine's own guarantees:
   `setAttributes` and `getAttributes` such a subject id, with
   `IAM_VALIDATION_FAILED` before the adapter is asked (`assertWellFormedId`).
   `revokeRole`, `revokeRoles`, `deleteRole` and `deletePolicy`
-  take such ids, so what 6.0.0 stored under them can still be removed. The store
-  looks the id up as U+FFFD, so such a revoke also takes the grant away from the
-  U+FFFD form of the id. `invalidateSubject` and `invalidateRoles` drop the cached
+  take such ids, so what 6.0.0 stored under them can still be removed. A store
+  that keeps text as UTF-8 looks the id up as U+FFFD, so such a revoke also takes
+  the grant away from the U+FFFD form of the id. On Prisma 6 the query engine
+  refuses the half itself: such a revoke, delete or move throws
+  `PrismaClientUnknownRequestError` and removes nothing, so pass the U+FFFD form
+  there. `invalidateSubject` and `invalidateRoles` drop the cached
   checks of that form too and publish both forms, so no engine serves the grant
   or the role the store took until `cacheTTL` ends.
 - **A write refuses a row that a store would refuse or keep as other values.**
