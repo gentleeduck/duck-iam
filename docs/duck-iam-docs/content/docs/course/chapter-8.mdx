@@ -237,7 +237,7 @@ import { validatePolicy, validateRoles } from '@gentleduck/iam/core/validate'
 const result = validateRoles(roles)
 if (!result.valid) {
   for (const issue of result.issues) console.error(`${issue.type} ${issue.code}: ${issue.message}`)
-  process.exit(1)
+  process.exitCode = 1
 }
 ```
 

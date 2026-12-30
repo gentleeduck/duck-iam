@@ -8,7 +8,7 @@ Everything so far ran in `src/main.ts`. This chapter puts DocDuck behind an HTTP
 
 ## What you should already have
 
-After chapter 5, `src/access.ts` exports `adapter`, `engine` (with `scopeMode: 'hierarchical'`) and the `seeded` promise; `src/policies.ts` exports `policies`, now including `tenantIsolation`; `src/documents.ts` exports `findDocument` and `documentAttributes`; and `src/access.ts` already carries the `beforeEvaluate` hook from chapter 4. This chapter adds one new file, `src/server.ts`, and one helper to `src/documents.ts`.
+After chapter 5, `src/access.ts` exports `adapter`, `engine` (with `scopeMode: 'hierarchical'`) and the `seeded` promise; `src/policies.ts` exports `policies`, now including `tenantIsolation`; `src/documents.ts` exports `findDocument` and `documentAttributes`; and `src/access.ts` already carries the `beforeEvaluate` hook from chapter 4. This chapter adds one new file, `src/server.ts`, and three helpers to `src/documents.ts`.
 
 ## Learning goals
 
@@ -220,13 +220,27 @@ Write `deny when environment.ip in BLOCKLIST` on a default wiring and it never f
 
 Every wrapper accepts `getScope(request)`, so a team in the path or the session is no reason to leave the guard. The guards also take a static `scope`, one value fixed at mount time. Drop into the handler when the check depends on the body, or on something the handler loads first.
 
-The body sets the status, and the status is what chapter 3's lifecycle policy reads. Setting it to `archived` archives the document, which chapter 2 grants to admins alone, and freezes it for everyone. So the handler reads the status first, and answers 400 for anything but a text value the app knows, before its own checks and before it stores anything. A number or a list stored as the status would make every later check of that document throw, and deny. Add the helper to `src/documents.ts`:
+The body sets the status, and the status is what chapter 3's lifecycle policy reads. Setting it to `archived` archives the document, which chapter 2 grants to admins alone, and freezes it for everyone. So the handler reads the status first, and answers 400 for anything but a text value the app knows, before its own checks and before it stores anything. A number or a list stored as the status would make every later check of that document throw, and deny. Add the helper to `src/documents.ts`, with the two writes the routes make:
 
 ```ts title="src/documents.ts"
 /** The status a request body sets, or null when the body is not a JSON object or its status is not one of `allowed`. */
 export function bodyStatus(body: unknown, allowed: readonly Document['status'][]): Document['status'] | null {
   const status = typeof body === 'object' && body !== null ? (body as { status?: unknown }).status : undefined
   return allowed.find((known) => known === status) ?? null
+}
+
+export async function createDocument(input: Omit<Document, 'id'>): Promise<Document> {
+  const doc: Document = { ...input, id: crypto.randomUUID() }
+  store.set(doc.id, doc)
+  return doc
+}
+
+export async function setDocumentStatus(id: string, status: Document['status']): Promise<Document> {
+  const doc = store.get(id)
+  if (!doc) throw new Error(`no document ${id}`)
+  const next: Document = { ...doc, status }
+  store.set(id, next)
+  return next
 }
 ```
 
@@ -235,7 +249,7 @@ The create route takes a draft or a published document, and the PATCH route's ha
 ```ts title="src/server.ts"
 import type { Request, Response } from 'express'
 import { createIamSubjectCan } from '@gentleduck/iam/server/generic'
-import { bodyStatus } from './documents'
+import { bodyStatus, createDocument, setDocumentStatus } from './documents'
 
 app.post('/teams/:team/documents', async (req, res) => {
   if (!req.user) {
@@ -396,7 +410,7 @@ Every wrapper is built on the same generic helpers, so the concepts above transf
 import { Hono } from 'hono'
 import { createIamSubjectCan } from '@gentleduck/iam/server/generic'
 import { iamBindAdminRouter, iamGuard } from '@gentleduck/iam/server/hono'
-import { bodyStatus } from './documents'
+import { bodyStatus, setDocumentStatus } from './documents'
 
 const app = new Hono<{ Variables: { userId: string; actingAs?: string } }>()
 
@@ -426,7 +440,7 @@ app.patch(
   },
 )
 
-const admin = new Hono()
+const admin = new Hono<{ Variables: { userId: string; actingAs?: string } }>()
 iamBindAdminRouter(admin, engine, {
   // As on Express: the engine decides, and an acting session never gets in.
   authorize: async (c) => {
@@ -492,6 +506,7 @@ Each middleware rule is `{ pattern, resource, action?, scope? }`, where `pattern
 
 ```ts title="src/access.guard.ts"
 import { Injectable, type CanActivate } from '@nestjs/common'
+import type { IamPrimitives } from '@gentleduck/iam'
 import { iamNestAccessGuard } from '@gentleduck/iam/server/nest'
 import { engine } from './access'
 import { findDocument } from './documents'
@@ -500,7 +515,7 @@ import { findDocument } from './documents'
 export class AccessGuard implements CanActivate {
   canActivate = iamNestAccessGuard(engine, {
     getScope: (req) => req.params?.team,
-    getResourceAttributes: async (req, ctx) =>
+    getResourceAttributes: async (req, ctx): Promise<IamPrimitives.Attributes> =>
       ctx.resource === 'document' && req.params?.id
         ? { ownerId: (await findDocument(req.params.id))?.ownerId ?? null }
         : {},
