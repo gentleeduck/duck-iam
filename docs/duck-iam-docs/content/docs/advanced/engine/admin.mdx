@@ -127,7 +127,7 @@ A revoke with no scope takes the role at every scope, so moving an unscoped gran
 
 When the grant half fails, the call throws `IAM_ENGINE_SCOPE_MOVE_FAILED`, with the failure as its `cause`, and `onMutation` gets a `role.revoked` for the revoke that landed. If the store refused the grant before writing, the engine grants the old one back, with its attributes, and sends `role.assigned` for it: `reason: 'restored'`, or `'lost'` when that fails too. A refusal is one of the codes raised before any write, such as `IAM_SCOPE_INVALID`, `IAM_ROLE_NOT_FOUND` or `IAM_ASSIGN_OPTIONS_UNSUPPORTED`, or an HTTP status that says the server applied nothing, such as 400, 403, 404, 409 or 422. Any other failure may still land: a timeout, a lost connection, a 5xx, a 408 or 499, or a response too large to read after a 2xx. Then the old grant is not put back next to it: `reason: 'unsettled'`, and the subject may hold neither grant until the write lands. Reading the grants again cannot settle that, as the write may land after the read. Before 6.0.1 the grant was lost with no event. The `actor` argument reaches the store's provenance column where one exists (`updated_by` on the Drizzle and Prisma schemas) and `onMutation`.
 
-All three invalidate exactly one subject.
+All three drop every cached subject and publish `{ kind: 'roles' }`; see the table on [caching and invalidation](/duck-iam/advanced/engine/caching).
 
 #### `'*'` is refused as an assignment scope
 
