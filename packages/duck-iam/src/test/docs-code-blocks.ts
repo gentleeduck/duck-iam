@@ -49,14 +49,15 @@ export const REASONS = {
   'needs-service': 'service',
   /**
    * Imports a module the repo does not have (`needs-module:redis`): a package it does not install, or a file of the
-   * reader's app that no page shows. Type-checked with that module as `any`, so the rest must compile; not run.
+   * reader's app that no page shows. Type-checked with what it imports from that module as `any`, so the rest must
+   * compile, but for what an `any` brings on (see FROM_ANY); not run.
    */
   'needs-module': 'module',
   /** Throws on purpose (`throws:IAM_SCOPE_INVALID`): it must compile and throw an error with this `code` or name. */
   throws: 'error-code',
 } as const
 export type TReason = keyof typeof REASONS
-export const SERVICES = ['database', 'redis', 'server', 'browser', 'network', 'test-runner'] as const
+export const SERVICES = ['database', 'redis', 'server', 'browser', 'network', 'file-system', 'test-runner'] as const
 
 export interface IMarker {
   reason: TReason
@@ -604,6 +605,8 @@ async function tsc(work: string, files: string[]): Promise<IRawError[]> {
  */
 const isSyntax = (code: string) => /^TS(1\d{3}|2657|17\d{3})$/.test(code)
 const MISSING_NAME = new Set(['TS2304', 'TS2552', 'TS18004', 'TS2503'])
+/** What an `any` brings on: a parameter or binding with an implicit `any`, and type arguments to an untyped call. */
+const FROM_ANY = new Set(['TS7006', 'TS7031', 'TS2347'])
 
 function fileOf(u: IUnit) {
   return `${u.module}.${u.block.ext}`
@@ -702,6 +705,40 @@ function importsOf(code: string): Set<string> {
   return new Set([...codeOnly(code, true).matchAll(/(?:\bfrom|\bimport)\s*\(?\s*(['"])([^'"]+)\1/g)].map((m) => m[2] ?? ''))
 }
 
+/**
+ * A declaration for each module a needs-module marker names, with every name a marked block imports from it as `any`,
+ * a value and a type both, the type taking up to four type arguments. A bare `declare module` would type the values
+ * only, so `import type { Db } from 'mongodb'` could not annotate anything.
+ */
+function absentDeclarations(absent: Set<string>, units: IUnit[]): string {
+  const names = new Map<string, Set<string>>([...absent].map((m) => [m, new Set<string>()]))
+  for (const u of units) {
+    if (u.block.marker?.reason !== 'needs-module') continue
+    for (const m of codeOnly(u.block.code, true).matchAll(/\bimport\s+(?:type\s+)?([^'";]*?)\s*from\s*(['"])([^'"]+)\2/g)) {
+      const [, clause = '', , spec = ''] = m
+      const into = names.get(spec)
+      if (!into) continue
+      const braces = /\{([^}]*)\}/.exec(clause)?.[1]
+      for (const part of braces?.split(',') ?? []) {
+        const name = part.trim().replace(/^type\s+/, '').split(/\s+as\s+/)[0]
+        if (name) into.add(name)
+      }
+      if (/^\s*[A-Za-z_$][\w$]*\s*(,|$)/.test(clause)) into.add('default')
+    }
+  }
+  const params = '<A = any, B = any, C = any, D = any>'
+  return [...names]
+    .map(([m, set]) => {
+      const lines = [...set].sort().map((n) =>
+        n === 'default'
+          ? `  const __default: any\n  type __default${params} = any\n  export default __default`
+          : `  export const ${n}: any\n  export type ${n}${params} = any`,
+      )
+      return `declare module '${m}' {\n${lines.join('\n')}\n}\n`
+    })
+    .join('')
+}
+
 /** Whether a module resolves without a marker: the package itself, an installed package, or a file a page shows. */
 function resolves(spec: string, u: IUnit, seq: IUnit[]): boolean {
   if (spec === '@gentleduck/iam' || spec.startsWith('@gentleduck/iam/')) return true
@@ -758,7 +795,7 @@ export async function checkDocs(options: ICheckOptions = {}): Promise<{
     // The modules a needs-module marker names, as `any`. The declarations are global, so a block that imports one
     // and is not marked fails below rather than compile against them.
     const absent = new Set(units.flatMap((u) => (u.block.marker?.reason === 'needs-module' ? u.block.marker.args : [])))
-    writeFileSync(join(work, '__absent.d.ts'), [...absent].map((m) => `declare module '${m}'\n`).join(''))
+    writeFileSync(join(work, '__absent.d.ts'), absentDeclarations(absent, units))
     const standInFiles = [...Object.keys(STAND_INS).map((f) => `${f}.ts`), '__absent.d.ts']
     // Pass 1: every block alone, until tsc gets past the syntax phase; a block it cannot parse is left out.
     const all = units.filter((u) => !u.block.markerError)
@@ -803,7 +840,10 @@ export async function checkDocs(options: ICheckOptions = {}): Promise<{
         r.compiled = 'parse'
         r.errors = (unparsed.get(u) ?? []).map((e) => toPageError(u, e))
       } else {
-        const errs = finalErrors.get(u) ?? []
+        // A callback or a type argument handed to the absent module's `any` has no type to meet: not the page's error.
+        const errs = (finalErrors.get(u) ?? []).filter(
+          (e) => u.block.marker?.reason !== 'needs-module' || !FROM_ANY.has(e.code),
+        )
         r.compiled = errs.length ? 'errors' : 'clean'
         r.errors = errs.map((e) => toPageError(u, e))
       }
