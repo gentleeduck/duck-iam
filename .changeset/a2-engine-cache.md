@@ -26,8 +26,9 @@ longer keeps an old answer past `cacheTTL`.
 the call that started a load armed `adapterTimeoutMs`. On Workers that call's timer goes with its request, so a read it
 left behind never settled, and every later check and `healthCheck()` in the isolate hung. A check that joins a load
 now waits no longer than what is left of `adapterTimeoutMs` from when the load began, twice that for a subject's load,
-and then denies. A load older than that is started again, and subject loads past their time stop counting against
-`maxConcurrentSubjectLoads`. A check that starts a load pays nothing more.
+and then denies. A load older than that is started again. A subject load the engine gave up on still counts against
+`maxConcurrentSubjectLoads` until the store answers it, but one whose timeout never ran, as on Workers, stops counting,
+as it will never settle. A check that starts a load pays nothing more.
 
 **The last cache clear after a failed admin write runs on Workers too, and timeouts too large for a timer are
 refused.** The clear that follows a write with no coded refusal runs on a timer, and Workers drop a timer with the
@@ -52,8 +53,9 @@ fails, with a handler already attached, so a caller that drops the promise does 
 warning of its own to the invalidator's. If you call `flush()`, handle its rejection and call it again.
 
 **The engine's own scope move no longer widens a grant or lifts a ban.** This is a security weakness that 6.0.0 has. On
-an adapter with no `updateAssignmentScope`, among the shipped ones only `IamHttpAdapter`, the engine moves a grant as a
-revoke and then a grant. That move dropped the grant's time window and attributes, so a time-boxed grant came back
+an adapter with no `updateAssignmentScope`, the engine moves a grant as a revoke and then a grant. In 6.0.0 that was
+`IamHttpAdapter`; it now moves a grant itself in one `PATCH`, so this move is left to a custom adapter without the
+method. That move dropped the grant's time window and attributes, so a time-boxed grant came back
 permanent. It read a role list answered as text with a substring test, so `'editor-in-chief'` counted as holding
 `editor`. When the grant half failed, the grant was lost and no event was sent. And a revoke with no scope takes the
 role at every scope, so moving an unscoped grant took a ban held at a scope too. Now the grant's attributes go with it,
@@ -65,9 +67,9 @@ throws the same code with the failure as its `cause`, after a `role.revoked` eve
 from a fixed list of codes and HTTP statuses, gets the old grant put back (`'restored'`, or `'lost'` when that fails
 too). Any other failure may still land, so nothing is put back: `'unsettled'`. The late cache clear after a failed write
 uses the same lists. The memory and Redis adapters declare `storesGrantWindows: false`. `IamHttpAdapter` takes a new
-`storesGrantWindows` option: set it to `false` if your server keeps no grant windows, or every move over HTTP is refused
-as `'window-unknown'`. An unscoped grant can no longer be moved over HTTP; move it on the server. A custom adapter with
-no `updateAssignmentScope` needs `getSubjectGrantBoundary` or `storesGrantWindows: false` for its moves.
+`storesGrantWindows` option, `false` when your server keeps no grant windows. It changes none of its moves, which go in
+one `PATCH`, an unscoped grant's too. A custom adapter with no `updateAssignmentScope` needs `getSubjectGrantBoundary`
+or `storesGrantWindows: false` for its moves.
 
 **The Redis adapter moves a grant itself, and needs `eval` for it.** This is a security weakness that 6.0.0 has. With
 no `updateAssignmentScope`, the engine moved a Redis grant after reads that follow `scaleReads`, and with no scope its
