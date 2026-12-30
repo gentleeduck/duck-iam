@@ -221,7 +221,7 @@ The root entry re-exports everything in `@gentleduck/iam/core`, so `AccessContro
 
 ### `IamError`
 
-`import type { IamError } from '@gentleduck/iam'` - the coded-error vocabulary every throw in the package uses instead of a raw `Error`.
+`import type { IamError } from '@gentleduck/iam'` - the coded-error vocabulary the package throws instead of a raw `Error`. A few throws stay plain, such as the `Error` of a call past `adapterTimeoutMs`, which names the call and the time.
 
 | Namespaced name | Kind | One line |
 |---|---|---|
