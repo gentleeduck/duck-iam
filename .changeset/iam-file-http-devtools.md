@@ -120,7 +120,9 @@ refused. Look for
 U+FFFD in the id and scope columns of your IAM tables: the Drizzle adapter page has a query for each database. A store
 that keeps such text as it was written, such as SQLite's JSON columns or the file adapter, can also hold a policy or
 role with it in a target, a scope, an `inherits` edge or a condition. Every check denies after the upgrade until such a
-row is saved again with well-formed text, and `onPolicyError` names it. The engine reads every stored policy and role
+row is saved again with well-formed text, and `onPolicyError` names it. When a role's id is what is wrong, save the role
+again under a well-formed id, grant that id to every holder of the old one and point the policies at it, and only then
+delete the old row, since deleting it takes its grants, a ban's included. The engine reads every stored policy and role
 for such text when it builds its table, so the first check of an engine, and the first after a policy or role changes,
 takes longer: about 25 microseconds more for 100 roles with conditions, 95 against 71 in `bun run bench role-count`, and
 about a quarter of a millisecond more for 1,000.
@@ -132,9 +134,10 @@ store kept at `0640` for a small group of readers moved to another group. A writ
 owner's bits alone, gives it the store's group, and its owner when the process runs as root, and then the store's mode.
 When the group cannot be kept, because the process is not in it or the driver cannot change it, the store loses its
 group bits instead. A new store is created `0600`. ACLs and extended attributes are still not kept. This needs a driver
-with `stat` and `chmod`, which `node:fs/promises` has. A driver without them works as before. Check the mode and group
-of your store file after you upgrade: if an earlier write widened them, set them back with `chmod` and `chgrp`, and the
-adapter keeps them from then on.
+with `stat` and `chmod`, which `node:fs/promises` has. A driver without them works as before. A 6.0.0 process that
+writes the file still widens them, so check the mode and group of your store file once the last 6.0.0 process using it
+has stopped: if an earlier write widened them, set them back with `chmod` and `chgrp`, and the adapter keeps them from
+then on.
 
 **What changes for a custom file driver.** `IFS` gains optional `stat`, `chmod` and `chown`, and a driver with none of
 them works as it did. One that adds `stat` and `chmod` takes on a few things with them. Its `writeFile` gets
@@ -191,7 +194,8 @@ pair, such as `'x\uD800'`, has no UTF-8 form for a URL, so every call that puts 
 `revokeRole` with such a scope, threw a bare `URIError`, as in 6.0.0. They now throw `IAM_HTTP_ID_INVALID` with
 `reason: 'not-well-formed'` and send nothing, and `assignRole` refuses such a scope the same way. Revokes and deletes
 are refused too: the SQL and Redis adapters look such an id up as its U+FFFD form, and this adapter does not send that
-form, since it names another id. Revoke or delete by the id your server holds.
+form, since it names another id. Fix such a row or grant on the server, in its own store. When that store keeps it
+under its U+FFFD form, as a SQL or Redis store does, send that form.
 
 **A blocked `IamMetricsPanel` reads nothing.** Without a development signal it rendered nothing, but it still called
 `engine.stats.get()` and `metrics.snapshot()` once to fill its first render. It now checks first, as the other panels

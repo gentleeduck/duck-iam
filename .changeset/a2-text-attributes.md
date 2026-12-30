@@ -43,7 +43,8 @@ caller who sends a bad id.
 an emoji cut in half. A check with a hook refused such a subject, and one without a hook used the grant, so the same
 subject was allowed or denied by which path asked. Now loading the subject refuses it, on every path, with
 `IAM_VALIDATION_FAILED` and an issue that names the grant. Revoke the grant by its exact text and the subject is
-answered again. The memory and file adapters' own `assignRole` still take such a scope.
+answered again. When the grant is of a role that a deny targets, such as a ban, grant that role at a well-formed scope,
+or under a well-formed id that every policy points at, first, since the revoke lifts the ban. The memory and file adapters' own `assignRole` still take such a scope.
 
 **A row nested too deep to copy is refused with a code.** On Node a copy of a row nested about 2,200 levels deep
 overflows the stack, and on Bun JSON does at about 40,000. A policy or role whose `metadata` was nested that deep, a few
@@ -57,8 +58,11 @@ condition groups. A row nested deeper threw `IAM_VALIDATION_FAILED` with a messa
 the issue `LIMIT_EXCEEDED` where the walk stopped. No check reads a group that deep, so such a row granted nothing.
 
 **Check after you upgrade.** An attribute write that passed before can now be refused. Set a key to `null` to blank it,
-and write a date as a number or a string. A bag the file, Drizzle or Prisma adapter reads as `IAM_ATTRIBUTES_CORRUPT`
-holds a nested value 6.0.0 stored, and its deny attributes were lost at the next write: set them again. A bag a JSON
+and write a date as a number or a string. A bag the file, Redis, Drizzle or Prisma adapter reads as
+`IAM_ATTRIBUTES_CORRUPT` holds a nested value 6.0.0 stored, or a hand edit. If 6.0.0 wrote to it since, its deny
+attributes were lost: set them again. If not, it still holds them, and a write onto it is refused until it names every
+key the read refuses, which repairs the bag and keeps the keys that read. Find such bags before the app writes to them:
+read each subject's attributes and look for that code, as the Drizzle and Prisma pages show. A bag a JSON
 adapter stored holds `null` where `Infinity` was, so look at `null` in limits and dates such as `lockedUntil`.
 
 On SQLite, these find grants that hold U+0000, U+FEFF or U+FFFE. Read the hex, since `node:sqlite` gives back only the
@@ -73,4 +77,4 @@ WHERE instr(cast(subject_id || role_id || coalesce(scope, '') AS blob), x'00') >
 ```
 
 If `onError` reports a subject refused for a grant that is not well-formed, revoke that grant by the text the issue
-names.
+names, after you grant what it held again in well-formed text when it is a ban.

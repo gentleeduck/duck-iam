@@ -81,7 +81,10 @@ JSON columns and Prisma's query engine keep some numbers with 16 or 17 significa
 deny could compare against another number. A save, a grant's `attributes` and `setSubjectAttributes` on Drizzle with
 MySQL, and the same on every Prisma provider, now refuse a number with more than 15 significant digits, or one that
 needs a power of ten past 10^22 either way, unless it is a whole number below 2^63. `setSubjectAttributes` checks the
-bag it writes back too, naming the stored key to correct. Round such values to 15 digits. Stored rows still read.
+bag it writes back too, naming the stored key to correct. Store such a value as a whole number in a smaller unit, such
+as a score in basis points, or round it toward the side every deny on it still covers: rounded to the nearest 15
+digits, 0.9999999999999999 is 1, which gets past a deny on `score lt 1`. A value such as 1.5e-30 stays refused however
+it is rounded. Stored rows still read.
 
 **A row bun:sqlite wrote with half a surrogate pair can be revoked and deleted.** This is a security weakness that
 6.0.0 has. bun:sqlite wrote such a half as three bytes that are not UTF-8, which every SQLite driver reads back as
