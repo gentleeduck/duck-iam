@@ -84,6 +84,10 @@ Stored ABAC policies. `src/adapters/drizzle/pg/pg.schema.ts`.
 | `created_at` | `timestamptz` | `datetime(3)` | `integer` (ms) | no | now |
 | `updated_at` | `timestamptz` | `datetime(3)` | `integer` (ms) | no | now, `$onUpdate` |
 
+In every table here, "now" on MySQL is `UTC_TIMESTAMP(3)`, an expression
+default that needs MySQL 8.0.13; up to 6.0.0 it was `CURRENT_TIMESTAMP(3)`, see
+§5.4.
+
 Constraints: `pk_iam_policies` on `id`; `ch_iam_policies_name_not_blank`;
 `ch_iam_policies_version_positive` (`version >= 1`). Postgres alone carries
 `idx_iam_policies_rules_gin`, a GIN index for containment search over `rules`.
@@ -151,11 +155,11 @@ Constraints on every dialect:
 - `fk_iam_assignments_role` → `iam_roles(id)`, `ON DELETE CASCADE`. The adapter
   does the same work itself, since SQLite checks a foreign key only on a
   connection that turns the checks on: `deleteRole` deletes the role's grants
-  before the role, and `assignRole` and `assignRoleMany` look the role up before
-  they write (`src/shared/assignment-target.ts`). An orphan grant would go to
-  everyone who held it as soon as a role is recreated under the same id. Where
-  the key is checked, it still refuses a grant that races a role delete, which
-  the look-up cannot. The constraint cannot reach the other
+  before the role and again after it, and `assignRole` and `assignRoleMany` look
+  the role up before they write and again after, and take back a grant whose
+  role went meanwhile (`src/shared/assignment-target.ts`). An orphan grant would
+  go to everyone who held it as soon as a role is recreated under the same id.
+  Where the key is checked, it also refuses such a grant at the write. The constraint cannot reach the other
   place a role id is written down — `iam_roles.inherits` is a JSON array, not a
   referencing column — so `deleteRole` sweeps those edges itself
   (`iamRoleWithoutInherit`), on every adapter but http, which leaves it to the
@@ -230,7 +234,9 @@ read of this table is a lookup by `subject_id`.
 ### 2.5 Postgres DDL, verbatim
 
 `src/test/pg-e2e-schema.sql` is the mirror the parity test checks against
-`pg.schema.ts`, and it is a runnable migration:
+`pg.schema.ts`, and the whole file is a runnable migration. Below is its
+`iam_assignments` table alone. Its foreign key names `iam_roles`, so this excerpt
+does not run on an empty database: run the whole file.
 
 ```sql
 DO $$ BEGIN
@@ -327,10 +333,14 @@ detect the dialect for you. Omitting `dialect: 'mysql'` sends
 `onConflictDoUpdate()` and `onConflictDoNothing()` to a MySQL insert builder that
 has neither, so every method that inserts fails at runtime: `savePolicy`,
 `saveRole`, `setSubjectAttributes`, `assignRole` and `assignRoleMany`.
-`revokeRoleMany` fails too, because it asks for a `returning()` MySQL has not got.
-`deletePolicy`, `deleteRole`, `revokeRole` and `updateAssignmentScope` need neither
-and keep working, so the misconfiguration surfaces as "writes fail, single revokes
-succeed" rather than as a dead adapter. The sixth type parameter
+`revokeRoleMany` and `updateAssignmentScope` fail too, because they ask for a
+`returning()` MySQL has not got. `deleteRole` fails as well, but only after it
+has removed the role and its grants: its sweep of `inherits` casts the column as
+Postgres does, which MySQL refuses, so the edges that name the role stay until
+`deleteRole` runs again with `dialect: 'mysql'` set. `deletePolicy` and
+`revokeRole` keep working, so the misconfiguration surfaces as "writes fail,
+single revokes succeed" rather than as a dead adapter. Without the dialect the
+adapter also does not compare subject ids again (§5.5). The sixth type parameter
 (`'mysql'`) only narrows `IConfig`'s table types; the branch the adapter takes is
 the runtime `dialect` field.
 
@@ -408,30 +418,39 @@ makes goes to `console.warn` (§8.3).
 | `tables` | `{ policies, roles, assignments, attrs }` | — | Drizzle table objects. Column *property* names are the contract (§2). |
 | `ops.eq` | `BinaryOperator` | — | Required. |
 | `ops.and` | `(...c) => SQL \| undefined` | — | Required. |
-| `ops.isNull` | `(col: SQLWrapper) => SQL` | absent | Optional. Gates `updateAssignmentScope` entirely. |
+| `ops.isNull` | `(col: SQLWrapper) => SQL` | absent | Optional, but every `updateAssignmentScope` throws `IAM_ENGINE_INVALID_CONFIG` (`field: 'ops.isNull'`) without it. |
 | `ops.or` | `(...c) => SQL \| undefined` | absent | Optional. Collapses `revokeRoleMany` into one `DELETE`. |
 | `dialect` | `'pg' \| 'mysql' \| 'sqlite'` | `'pg'` | Only `'mysql'` changes behaviour. |
 | `json` | `'native' \| 'string'` | `'native'` | Write encoding. The read path accepts both, so switching is migration-safe. |
 | `onPolicyError` | `(err, { adapter, rowId }) => void` | `console.warn` | Fires for a malformed row, before any throw. A policy or role list read stops at the first one. |
 
+The config is read by name, so one built from a class with getters or from
+`Object.create(defaults)` keeps every option, here and across `withClient`. An
+option the adapter does not know, a `dialect` or `json` it does not name, and a
+missing `db`, `tables` or `ops` throw `IAM_ENGINE_INVALID_CONFIG` at
+construction; an unknown option names the nearest known one in `meta.nearest`.
+
 ### The two optional operators are gates, not decorations
 
 Without `or` a batch revoke is slower. Without `isNull` no grant can be moved.
-Neither says so when it happens, which is why the adapter warns at construction
+Neither shows at construction otherwise, which is why the adapter warns there
 (`warnMissingOps`, `index.ts`):
 
 ```
 [@gentleduck/iam:drizzle] running on a degraded path; ops is missing
-`isNull` - updateAssignmentScope() cannot match an unscoped (NULL) assignment, so it moves no grant at all;
+`isNull` - updateAssignmentScope() throws, since it cannot tell an unscoped (NULL) grant from a scoped one;
 `or` - revokeRoleMany() issues one DELETE per row instead of one statement.
 Pass them through from drizzle-orm: `ops: { eq, and, isNull, or }`.
 ```
 
 Neither can be derived. `eq(col, null)` is not `IS NULL` in SQL, and there is no
-way to synthesise an `OR` builder from `eq` and `and`. Without `isNull`,
-`updateAssignmentScope` always returns `false` (`index.ts`). The engine reads that
-as "no such grant": it writes nothing and sends no event, and
-`admin.moveRoleScopes` still counts the row as applied. Pass `isNull`.
+way to synthesise an `OR` builder from `eq` and `and`. Without `isNull`, every
+`updateAssignmentScope`, scoped or not, throws `IAM_ENGINE_INVALID_CONFIG`
+(`field: 'ops.isNull'`) and writes nothing. Up to 6.0.0 it returned `false`, which
+the engine read as "no such grant": it wrote nothing and sent no event, and
+`admin.moveRoleScopes` still counted the row as applied. A batch grant refused
+after its insert also needs `isNull` to delete an unscoped grant of a table
+without an `id`. Pass `isNull`.
 
 The warning set is **module-level**, not per-instance
 (`warnedMissingOps`, `index.ts`). `withClient` re-constructs the adapter for
@@ -464,7 +483,7 @@ one was dark outside the Docker e2e tier.
 | Timestamp precision | `timestamptz` (µs) | `datetime(3)` (ms) | `integer` epoch ms | see §5.4 |
 | `infinity` timestamps | yes | no | no | custom column type, pg only |
 | Identifier length | unbounded `text` | `varchar(191)` | unbounded `text` | a longer value is refused before the write, see §5.5 |
-| Id comparison | as the column compares | `utf8mb4_0900_bin`, MySQL 8.0.17+ | as the column compares | on MySQL reads keep only the exact id, see §5.5 |
+| Id comparison | role and policy ids and scopes exact; subject ids as the column compares | `utf8mb4_0900_bin`, MySQL 8.0.17+; every id exact | as on Postgres | the adapter compares again in JavaScript, see §5.5 |
 
 ### 5.2 Why MySQL upserts by hand
 
@@ -507,9 +526,17 @@ driver cannot name which of them were new, so the engine leaves `changed` off
 the outcome rather than guessing. Finding out would cost a second round trip for
 an answer nobody asked for.
 
-Crediting is per-statement, so two batch rows asking for the same grant credit
-one index, and a subsuming revoke (a row with no `scope`, which revokes the role
-everywhere) credits itself rather than the narrower row it already covers.
+Crediting is per statement, so two batch rows asking for the same grant credit
+one index, the first. A subsuming revoke (a row with no `scope`, which revokes
+the role everywhere) is credited before the scoped rows, whichever comes first
+in the batch, so it credits itself rather than the narrower row it already
+covers. Up to 6.0.0 a scoped row listed before it took the credit. A grant that
+`RETURNING` names in another spelling of its subject, role or scope, as a
+`citext`, `collate nocase` or `uuid` column hands it back, is credited by the
+column's own comparison. A large batch is split into statements, 250 grants to
+a revoke and as many rows to an insert as the dialect's bound-parameter limit
+allows (32,766 on SQLite, 65,535 on Postgres and MySQL), and each is credited
+on its own.
 
 ### 5.4 Timestamps
 
@@ -520,6 +547,31 @@ through as itself. `_isActive` (`index.ts`) then answers
 millisecond by the fake-clock cases in
 `drizzle-assignment-expiry-attributes.test.ts`.
 
+A bound that does not read (`boundMs`) throws `IAM_DRIZZLE_TIMESTAMP_UNREADABLE`,
+so the read fails and the check is denied, on every dialect. Up to 6.0.0 it read
+as "row inactive", which lifted a ban as well as an allow, and for good. A
+hand-written forever does it: `'infinity'` or INT64 max in a SQLite `integer`
+column, a zone-less text that a `datetime` column of your own cannot place, or
+a MySQL zero date. Write a real date or `NULL`. On Postgres the schema reads a
+`timestamptz` only as DateStyle `ISO` prints it, the default, and refuses
+`German`, `Postgres` and `SQL` text the same way: those name the zone, and one
+name can stand for several zones. Up to 6.0.0 `new Date` read that text, so
+`SQL` under DMY swapped the day and the month and a grant that had ended read
+as live.
+
+A write refuses a bound before the year 1 or from the year 10000 with
+`IAM_ASSIGN_WINDOW_INVALID_DATE`, since no dialect keeps one, and so a bound with
+milliseconds on a window column of your own that keeps whole seconds, such as
+drizzle's `integer({ mode: 'timestamp' })`, a Postgres `timestamp(0)` or a MySQL
+`datetime` with no fraction, which would move it by up to 999 ms.
+
+On MySQL `created_at` and `updated_at` default to `UTC_TIMESTAMP(3)`, since
+drizzle writes and reads a `datetime` as UTC. Up to 6.0.0 they defaulted to
+`CURRENT_TIMESTAMP(3)`, the session's local time, so on a host not on UTC a
+row's `created_at` was off by the zone while the `updated_at` drizzle sets was
+not. Regenerate the migration to set the new default; rows written before keep
+the time they got.
+
 The precision differences are real but rarely load-bearing: `datetime(3)` and
 SQLite's epoch-ms columns both hold milliseconds, and the engine compares in
 milliseconds. Postgres's microseconds round-trip fine and are simply finer than
@@ -529,18 +581,17 @@ anything the adapter reads.
 as `expires_at = 'infinity'`, and node-postgres parses it to the JS number, not
 a `Date`. Drizzle's own `timestamp()` maps every driver value through
 `new Date(...)`, and `new Date('infinity')` is an Invalid Date —
-indistinguishable from a genuinely corrupt column, which the adapter reads as
-"bound unreadable, row inactive". A grant written to mean *always* read back as
-*expired*: a wrong DENY on the exact value an operator writes to prevent one. So
+indistinguishable from a genuinely corrupt column, which the adapter refuses as
+unreadable. A grant written to mean *always* would fail every read of its
+subject: a wrong DENY on the exact value an operator writes to prevent one. So
 the pg schema declares a `customType` (`pg.schema.ts`) that keeps
 `±Infinity` as numbers; the SQL type is unchanged, so this is not a migration.
 The comparisons then give all four spellings the right answer with no special
 case: `now < -Infinity` is false, so a `-infinity` start has always begun;
 `now >= Infinity` is false, so an `infinity` expiry never lapses.
 
-`_isActive` uses `Number.isNaN`, not `!Number.isFinite`, for exactly this reason
-(`index.ts`): only an *unreadable* bound makes a row inactive on sight.
-`±Infinity` is readable.
+`boundMs` uses `Number.isNaN`, not `!Number.isFinite`, for exactly this reason
+(`index.ts`): only an *unreadable* bound is refused. `±Infinity` is readable.
 
 MySQL and SQLite have no infinity value. On those dialects, "never expires" is
 `NULL`, which the same code already handles.
@@ -582,18 +633,34 @@ MySQL and SQLite have no infinity value. On those dialects, "never expires" is
   for `'refuse'` the row kept as `r\uFFFD` is the row of `r\uD800`
   (`iamIsSameStoredId`), as it is for Prisma's `_findExact`.
   `updateAssignmentScope` reads both scopes the same way (`_grantAt`, §7.5) and
-  refuses a grant of another spelling at either one. Revokes are not checked,
-  since they only take access away. The exact read has no `LIMIT 1`, so a table
+  refuses a grant of another spelling at either one. Revokes are not checked:
+  until the migration runs, `revokeRole` and `revokeRoleMany` remove the grants
+  of every spelling, and a revoke of a role that a deny targets, such as
+  `banned`, gives access, so revoking the ban of `ALICE` lifts the ban of
+  `alice` too. Run the migration before you rely on a revoke by one spelling.
+  The exact read has no `LIMIT 1`, so a table
   of your own without the key still finds the exact row among other spellings.
   The migration is on the Drizzle page, under "Upgrading MySQL to exact ids". A
   number column of your own still matches: `iamIsExactId` compares it as its
   decimal text.
-- Only MySQL gets that check. On pg and sqlite the adapter takes rows as the
-  database answers them: the shipped `text` columns compare exactly, and a
-  `citext`, `collate nocase` or integer column of your own decides which id a row
-  belongs to, for reads and writes alike. Comparing again in JavaScript there
-  would make a read miss the row that `onConflictDoUpdate` then overwrites, so a
-  write under another case would replace a bag holding `suspended: true`.
+- Role ids, policy ids and scopes are compared exactly on every dialect,
+  whatever the column, as the engine compares them (`_selectExact`,
+  `_findAssignment`). On a `citext`, `collate nocase` or `uuid` column of your
+  own, a grant at `ORG-1` while the same grant is stored at `org-1` is refused
+  with `IAM_ENGINE_PARAM_INVALID` and `reason: 'collides'`, and a row the
+  database stored in another spelling, as a `uuid` column stores `ABC` in lower
+  case, is deleted again and the write refused the same way. Up to 6.0.0 such a
+  grant was stored folded and reported done, while a check at the scope written
+  never saw it, so a ban did nothing. A policy or role stored only under another
+  case reads as absent, and a save or delete under another case is refused. So
+  give a `uuid` column lower-case ids.
+- Subject ids are compared again on MySQL only. On pg and sqlite the adapter
+  takes a subject's rows as the database answers them: the shipped `text`
+  columns compare exactly, and a `citext`, `collate nocase` or integer column of
+  your own decides which subject a row belongs to, for reads and writes alike.
+  Comparing again in JavaScript there would make a read miss the row that
+  `onConflictDoUpdate` then overwrites, so a write under another case would
+  replace a bag holding `suspended: true`.
 - On MySQL, until the migration runs, the `'refuse-alone'` read can lock a
   subject out. Every check reads the subject's attributes, so a subject with no
   bag of its own is denied every check, RBAC-only ones too, while a bag is stored
@@ -712,17 +779,26 @@ the identical row. Arrays, numbers, booleans and strings are refused the same
 way. The error never carries the column value — that is pinned by a test, because
 errors reach operator logs.
 
-`setSubjectAttributes` reads-merges-writes, and it deliberately *recovers* from
-a corrupt existing bag: it is reported through `onPolicyError` (drizzle) or
-`console.warn` (prisma), and the write proceeds with `existing = {}`. The
-alternative is an operator locked out of repairing the row by the row they are
-repairing.
+`setSubjectAttributes` reads-merges-writes. A corrupt existing bag is reported
+through `onPolicyError` (drizzle) or `console.warn` (prisma), and then the write
+is refused with `IAM_ATTRIBUTES_CORRUPT` and writes nothing, unless the bag is an
+object whose only fault is some keys that do not read, such as a nested value
+6.0.0 stored, and the call names every such key. That call repairs the bag and
+keeps every key that reads (`iamRepairableAttributes`). A bag that does not
+parse, or is no object, is repaired by hand. Up to 6.0.0 the write merged onto
+`{}`, so a write of any key dropped what the bag held, a `suspended` among it,
+and the subject was let in.
 
-Corruption is the only failure it recovers from. A read that fails for another
-reason, such as a dropped connection, rejects and nothing is written, because
-merging onto `{}` would replace the subject's whole bag with the keys in this
-call. The redis adapter draws the same line
-([`adapters-runtime.md`](./adapters-runtime.md) §6.4).
+A read that fails for another reason, such as a dropped connection, rejects and
+nothing is written too, because merging onto `{}` would replace the subject's
+whole bag with the keys in this call. The redis adapter draws the same line
+([`adapters-runtime.md`](./adapters-runtime.md) §6.4). On drizzle's
+`withReplicas` the read goes to `$primary`, as every read a write depends on
+does. On Postgres with a `jsonb` column and `json: 'native'`, the drizzle merge
+runs in the upsert itself (`data || the new keys`), so a write racing this one,
+a subject's first bag included, keeps its keys. On MySQL, SQLite and Prisma it
+is a read and then a write, and a write landing between them is lost; run such
+writes in a serializable transaction of your own where they can race.
 
 Both adapters run `iamAssertAttributesParam` first, so a non-object `attrs`
 throws `IAM_ATTRIBUTES_INVALID` before anything is written. Before that guard
@@ -795,9 +871,11 @@ nested deeper than the 100 levels MySQL keeps, with `LIMIT_EXCEEDED` at the
 column, and a save, a grant's `attributes` and `setSubjectAttributes` refuse a
 number with more than 15 significant digits, or one that needs a power of ten
 past 10^22 either way, unless it is a whole number below 2^63
-(`iamKeepsJsonNumber`, `shared/store-limits.ts`). Within those bounds a double
-parse is one correctly rounded step; past them no run has shown MySQL or
-Prisma keep the number, so it fails closed. `setSubjectAttributes` checks the
+(`iamKeepsJsonNumber`, `shared/store-limits.ts`). A whole number from 2^63 up
+to 1e21, which JavaScript writes with no exponent, is refused whatever its
+digits; up to 6.0.0 one whose digits end in zeros, such as 1e20, passed.
+Within those bounds a double parse is one correctly rounded step; past them no
+run has shown MySQL or Prisma keep the number, so it fails closed. `setSubjectAttributes` checks the
 merged bag too, since it writes stored numbers again. MySQL's JSON parser kept
 1 - 2^-53 as 1, so a deny on `lt 1` let the subject through. Prisma refuses the
 same numbers on every provider, since its query engine parses `Json` before the
@@ -828,7 +906,9 @@ Calling the adapter directly skips these checks.
 A 6.0.0 store can hold grants and attributes written under such a subject id,
 which the U+FFFD form of the id now reads, and grants in a scope written that
 way, which a request in the original scope missed. The engine now refuses such
-a request. To find them, look for U+FFFD in the id and scope columns:
+a request. Stop every 6.0.0 process that writes to these tables before you look,
+since it can write such a row again. To find them, look for U+FFFD in the id
+and scope columns:
 
 ```sql
 -- Postgres
@@ -842,13 +922,16 @@ SELECT id FROM iam_roles WHERE strpos(id || coalesce(scope, ''), U&'\FFFD') > 0;
 SELECT subject_id, role_id, scope FROM iam_assignments
 WHERE LOCATE(UNHEX('EFBFBD'), CAST(CONCAT(subject_id, role_id, COALESCE(scope, '')) AS BINARY)) > 0;
 
--- SQLite
+-- SQLite; the GLOB finds what bun:sqlite wrote
 SELECT subject_id, role_id, scope FROM iam_assignments
-WHERE instr(subject_id || role_id || coalesce(scope, ''), char(65533)) > 0;
+WHERE instr(subject_id || role_id || coalesce(scope, ''), char(65533)) > 0
+   OR hex(subject_id || role_id || coalesce(scope, '')) GLOB '*ED[AB]*';
 ```
 
-Run the same test on `iam_subject_attrs`, `iam_policies` and `iam_roles` for the
-other two. A U+FFFD that your own ids hold on purpose is fine. One that came from
+Run the same test on `iam_subject_attrs`, `iam_policies` and `iam_roles` for
+MySQL and SQLite, the GLOB included. The GLOB can also list a row without such
+bytes, where the hex digits of two characters line up; look at its `hex()` to
+tell. A U+FFFD that your own ids hold on purpose is fine. One that came from
 half of a pair names a subject, role or scope that the request still sends the
 original way, so give its grants to a well-formed id and revoke the old ones. On
 SQLite, also look for the escape in the JSON columns, which a load now refuses
@@ -920,20 +1003,32 @@ revocation is the worse of the two outcomes.
 
 ### 7.2 `assignRole`
 
-Insert-or-skip. A duplicate `(subject, role, scope)` is a no-op, matching every
-other adapter. On drizzle a stored row whose time window is not open, because it
-has ended or has not started, does not count as a duplicate: it is deleted first,
-so the new grant takes its place.
+Insert-or-skip. An exact repeat of a held `(subject, role, scope)` is a no-op,
+matching every other adapter. On drizzle a grant the subject holds, active or
+with its start still ahead, keeps its window and its attributes: a call with the
+same `startsAt`, `expiresAt` and `attributes` is a no-op, and one that asks for
+anything else throws `IAM_ASSIGN_GRANT_HELD`, names the fields in `meta.fields`,
+and writes nothing. An option the call leaves out asks for none. Only a grant
+whose end has passed is deleted first, so the new grant takes its place. Up to
+6.0.0 the insert skipped the held row and reported success, so a grant cut short
+kept granting, and a grant not yet started was deleted and written again with
+whatever window the next call named. A table that has no `startsAt`,
+`expiresAt` or `attributes` column refuses a grant that asks for one, and so
+does a grant with `attributes` and no scope, with
+`IAM_ASSIGN_OPTIONS_UNSUPPORTED` before any write; up to 6.0.0 the value was
+dropped.
 
-An unknown `roleId` is refused by `fk_iam_assignments_role` and translated:
-`_refusingUnknownRole` (`index.ts`) catches the driver error and throws
-`IAM_ROLE_NOT_FOUND` with that error kept as `cause`. The database is the check
-here — checking first would leave a window where the role is deleted before the
-insert lands — but drizzle buries the constraint on `.cause` under a
-`Failed query: <sql>` message, so without the translation an operator sees the
-statement and never the reason. `iamIsForeignKeyViolation` walks the cause chain
-and matches on the constraint text (portable across all three drivers) plus
-Postgres's SQLSTATE `23503`.
+An unknown `roleId` is refused three ways. The adapter looks the role up before
+it writes (`_roleIsStored`), since SQLite checks a foreign key only on a
+connection that turns the checks on, and again after (`_refuseIfRoleGone`): a
+role deleted in between is refused with `IAM_ROLE_NOT_FOUND`, and its grants go.
+Where the key is checked, `fk_iam_assignments_role` refuses the insert too, and
+`_refusingUnknownRole` (`index.ts`) translates the driver error into
+`IAM_ROLE_NOT_FOUND`, keeping it as `cause`: drizzle buries the constraint on
+`.cause` under a `Failed query: <sql>` message, so without the translation an
+operator sees the statement and never the reason. `iamIsForeignKeyViolation`
+walks the cause chain and matches on the constraint text (portable across all
+three drivers) plus Postgres's SQLSTATE `23503`.
 
 `opts.actor` is written to `created_by` **by spread**, so an insert against a
 table that predates the column names no such column unless an actor is supplied.
@@ -945,8 +1040,14 @@ both were wired these columns were null for every request-driven write, and
 
 ### 7.3 `assignRoleMany` and the column list
 
-Clears the rows whose window is not open, as `assignRole` does, then runs one
-multi-row insert. One subtlety worth stating: a multi-row insert builds its
+Checks every row against the grants held before its first write, as
+`assignRole` does, so a refusal leaves the batch unwritten, and two rows of one
+grant that ask for different windows are refused the same way. It clears the
+rows whose end has passed, then runs one multi-row insert per chunk (§5.3). A
+role deleted while the batch runs makes it throw `IAM_ROLE_NOT_FOUND`: on
+Postgres and SQLite the rows it wrote are deleted first, and on MySQL, which
+names no rows it wrote, the grants of the other roles stay. One subtlety worth
+stating: a multi-row insert builds its
 column list from the value objects, so if *any* row names an actor, **every** row
 carries `createdBy` — `null` where it has none (`index.ts`). Otherwise no row
 carries the column at all.
@@ -963,20 +1064,33 @@ refused by the scope guard anyway).
 
 Moves a grant to a different scope with one `UPDATE`, preserving the row's `id`
 and `created_at` instead of delete + create. Returning `false` means "no such
-grant", and the engine then writes nothing. It revokes and assigns only for an
-adapter that has no `updateAssignmentScope` at all.
+grant", judged by the write, so a move that a revoke raced answers `false` too,
+and the engine then writes nothing. It revokes and assigns only for an adapter
+that has no `updateAssignmentScope` at all.
 
 Drizzle (`index.ts`):
 
-1. `if (!this._isNull) return false` — the unscoped case needs `IS NULL`.
-2. Select the source row. Absent → `false`.
-3. Unless both scopes are the same, select the target row. Present and active →
-   delete the *source* and return `true`; the target scope is already granted,
-   so collapsing onto it is the answer. Present with a window that is not open →
-   delete that row and go on.
-4. Otherwise `UPDATE ... SET scope = ?`, plus `updated_by` when an actor is named.
+1. Without `ops.isNull`, throw `IAM_ENGINE_INVALID_CONFIG` (`field: 'ops.isNull'`)
+   — the unscoped case needs `IS NULL`. Up to 6.0.0 this returned `false`.
+2. On Postgres and MySQL, open a transaction (a savepoint inside one of yours)
+   whose reads lock the rows they find (`FOR UPDATE`). SQLite, and a driver whose
+   `transaction` refuses, such as neon-http, open none: run the move inside
+   `engine.withTransaction` there to make it atomic.
+3. Select the source row. Absent → `false`. A move to no scope of a grant that
+   holds attributes throws `IAM_ASSIGN_OPTIONS_UNSUPPORTED`, since no read returns
+   them.
+4. Unless both scopes are the same, select the rows at the target. A held one,
+   active or with its start still ahead, with the same `startsAt`, `expiresAt`
+   and `attributes` as the source → delete the *source*, keep the target and
+   return `true`. A held one that differs → throw `IAM_ASSIGN_GRANT_HELD`, naming
+   the fields, and write nothing. A row whose end has passed → delete it by its
+   `id` and go on. Up to 6.0.0 the held target took the moved grant's place
+   whatever its window, so a ban ending tonight moved onto a grant that never
+   ends became that grant.
+5. Otherwise `UPDATE ... SET scope = ?`, plus `updated_by` when an actor is named;
+   `false` when it touched no row.
 
-At the same scope, step 3 would find the source row itself as the target, so it
+At the same scope, step 4 would find the source row itself as the target, so it
 is skipped. Before 6.0.1 it was not, and a move to the scope the grant already
 had deleted the grant, on every dialect.
 
@@ -984,13 +1098,13 @@ A scope column that ignores case finds the source row at the target of a move
 from `org-1` to `ORG-1` as well: `citext`, `collate nocase` and a MySQL table
 not yet migrated all do. That MySQL table also takes `orgé` for `orge`, and
 `org-1 ` with a trailing space for `org-1` where its collation pads, as
-`utf8mb4_unicode_ci` and `utf8mb4_general_ci` do. Before 6.0.1 step 3 took it
-for a grant already held there, and the move deleted the grant. So step 3 now
+`utf8mb4_unicode_ci` and `utf8mb4_general_ci` do. Before 6.0.1 step 4 took it
+for a grant already held there, and the move deleted the grant. So step 4 now
 tells the rows there from the source row by the grant each one stores: its
 subject, role and scope as the row holds them. That is the key
 `uq_iam_assignments_subject_role_scope` holds and, on the shipped tables, the
 row its `id` names (`isSameStoredGrant`). When the target holds the source row,
-the column takes the two scopes for one, nothing there is a conflict, and step 4
+the column takes the two scopes for one, nothing there is a conflict, and step 5
 moves every row the column puts at the source. That target read has no `LIMIT 1`
 on any dialect, so it finds the source row among the rows of a table of your own
 without the key. The shipped SQLite key indexes `scope` itself, so it takes the
@@ -1010,21 +1124,27 @@ grant at the source, the answer is `false`. Half of a surrogate pair in
 `org\uD800` moves the grant kept at `org\uFFFD` (`_grantAt` matches
 `'as-kept'`), as Prisma's `updateAssignmentScope` does.
 
-Prisma (`prisma/index.ts`) has no time windows, so it deletes the *target* row
-when there is one and then moves the source row onto that scope, with
-`findMany`/`deleteMany`/`updateMany`. That delete carries a hard-won correction.
-It used to guard the source row with `NOT: { scope: fromScope }`, and on a
-nullable column that is three-valued logic: moving `org-1` to global asked for
+Prisma (`prisma/index.ts`) has no time windows. When the target scope already
+holds the grant, it deletes the *source* row and keeps the row at the target, so
+the subject holds the grant at every step; otherwise it moves the source row,
+with `findMany`/`deleteMany`/`updateMany`. Up to 6.0.0 it deleted the target row
+first and then updated the source, so a crash or a check between the two found
+the grant at neither scope, and a revoke of the source between them took the
+subject's last grant. A call with a stale `fromScope` returns `false` before it
+writes anything. An older correction still holds: the target read once guarded
+the source row with `NOT: { scope: fromScope }`, and on a nullable column that
+is three-valued logic: moving `org-1` to global asked for
 `scope IS NULL AND NOT (scope = 'org-1')`, whose second half is `NULL` for
 exactly the rows the first half selected. The global row was never deleted, the
 update left two of them, and which reading Prisma emitted for `NOT` had varied
 across client versions. The clause is gone; the two scopes are compared in
 JavaScript, where `null` compares the way it reads. The e2e suite runs both
-readings of `NOT` so it stays that way. The delete is also skipped when the rows
-at the target include a source row, by the grant each one stores, as for
-Drizzle: a column that ignores case, accents or trailing spaces finds the source
-row there for a move from `org-1` to `ORG-1`, `orge` to `orgé` or `org-1` to
-`org-1 `, and before 6.0.1 the delete took it and the move returned `false`.
+readings of `NOT` so it stays that way. The rows at the target are also told
+from the source rows by the grant each one stores, as for Drizzle: a column that
+ignores case, accents or trailing spaces finds the source row there for a move
+from `org-1` to `ORG-1`, `orge` to `orgé` or `org-1` to `org-1 `, and then
+nothing at the target is in the way and the row moves. Before 6.0.1 the delete
+took it and the move returned `false`.
 
 ### 7.6 Provenance
 
@@ -1189,7 +1309,7 @@ without changing its constructor.
 | | Drizzle | Prisma |
 | --- | --- | --- |
 | `getSubjectGrantBoundary` | yes | **no** |
-| `assignRoleMany` | yes, one insert | yes, per row in one `$transaction` |
+| `assignRoleMany` | yes, one insert per chunk | yes, per row in one `$transaction`; row by row where `$transaction` refuses an interactive one, taking back the rows written when a row is refused |
 | `revokeRoleMany` | yes | **no** (engine loops) |
 | `updateAssignmentScope` | yes (needs `ops.isNull`) | yes |
 | `withClient` | yes | yes |
@@ -1197,9 +1317,16 @@ without changing its constructor.
 | Per-grant `attributes` | stored, surfaced on `IScopedRole` | **refused at the write** |
 | Corrupt-row reporting | `onPolicyError`, falling back to `console.warn` | `console.warn` only |
 | Deletes | `DELETE ... WHERE id = ?` | `deleteMany`, never `delete` |
-| Unknown role on assign | FK, translated from the driver error | FK, translated from `P2003` |
+| Unknown role on assign | looked up before and after the write, and the FK translated from the driver error | looked up before and after the write, and the FK translated from `P2003`; a grant written for a role deleted meanwhile is taken away |
 | JSON encoding | `json: 'native' \| 'string'` | Prisma's own `Json` handling; never a string |
-| Ids compared again in JavaScript | on MySQL only | on every database |
+| Ids compared again in JavaScript | role and policy ids and scopes on every dialect, subject ids on MySQL only | on every database |
+
+Prisma ends an interactive transaction after 5 seconds by default, and the
+adapter passes no `timeout`, so an `assignRoleMany` that takes longer fails whole,
+and runs out of time again when it is retried. Split such a batch, or run it
+inside a `prisma.$transaction` of your own with a longer `timeout`, through
+`engine.withTransaction`, so the adapter writes on your transaction, under your
+limit.
 
 The support matrix is declared once in
 `src/adapters/__compliance__/optional-support.ts` and checked against the real
@@ -1288,6 +1415,15 @@ What the adapter layer adds:
 - Reads go to the rebound client too, not only writes.
 - `withClient` re-runs the constructor, which re-runs `warnMissingOps` — hence
   the module-level warning set (§4).
+- Given a `db` from drizzle's `withReplicas`, the adapter runs every write method
+  on `db.$primary`, with each read the write depends on: the bag
+  `setSubjectAttributes` merges into, the grant `assignRole` finds or replaces,
+  the role checks before a grant, and the rows a scope move or `deleteRole`
+  reads (`_writer`). Up to 6.0.0 those reads went to a replica, so a write could
+  merge onto a bag that lacked the suspension written a moment before. Every
+  other read follows drizzle's routing, the engine's included, so a check right
+  after a revoke can read the grant from a replica that has not caught up, and
+  cache that answer. Give the adapter `db.$primary` unless that is acceptable.
 
 A drizzle transaction handle exposes the same `select`/`insert`/`update`/
 `delete` builders as the db it came from; a Prisma interactive-transaction `tx`
@@ -1302,8 +1438,10 @@ unchanged.
 - **`json: 'native'` against the SQLite schema.** Nothing checks the
   combination. Set `json: 'string'`.
 - **Forgetting `dialect: 'mysql'`.** Every method that inserts fails at runtime
-  on a builder method MySQL does not have, and so does `revokeRoleMany`. The other
-  deletes and `updateAssignmentScope` keep working, so the symptom is lopsided
+  on a builder method MySQL does not have, and so do `revokeRoleMany` and
+  `updateAssignmentScope`. `deleteRole` fails after it removed the role and its
+  grants, and leaves the `inherits` edges until it runs again with the dialect
+  set. `deletePolicy` and `revokeRole` keep working, so the symptom is lopsided
   rather than total.
 - **Reading `assignRoleMany`'s `null` as "nothing written".** It means "the
   driver cannot say which rows were new" — MySQL, always.
