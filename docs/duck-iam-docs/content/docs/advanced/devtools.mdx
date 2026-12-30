@@ -322,8 +322,11 @@ permission with conditions expands to show them.
 The panel that writes to the store. Enter a subject id and load to fetch
 `engine.admin.getAttributes(subjectId)`. From there you can edit the attribute JSON and save
 it through `setAttributes`, or assign and revoke a role with an optional scope through
-`assignRole` / `revokeRole`. Saving merges: a key you take out of the JSON stays stored, so set it
-to `null` to blank it. Afterwards the panel shows what is stored. Typing another subject id clears
+`assignRole` / `revokeRole`. A save sends only the keys whose value differs from what was
+loaded, a list compared by its items, so a key another writer changed since the load, such as a
+ban, keeps its stored value. A save with no change writes nothing. Saving merges: a key you take
+out of the JSON stays stored, so set it to `null` to blank it. Up to 6.0.0 a save wrote back every
+key the box held. Afterwards the panel shows what is stored. Typing another subject id clears
 what was loaded. Revoking with the scope left empty takes the role away in every scope. Every
 adapter error surfaces as an inline alert; successes show a status line such as
 `assigned editor @ org-acme`.
