@@ -42,9 +42,9 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 |---|---|---|
 | `adapters/__tests__/adapter-contract-parity.test.ts` | 65 | assignRole options are refused, not discarded |
 | `adapters/__tests__/attributes-caller-isolation.test.ts` | 20 | the file adapter’s copy survives a reopen |
-| `adapters/__tests__/e2e-adapter-drizzle-pg.e2e.test.ts` | 160 | E2E harness reachability (drizzle/pg) |
-| `adapters/__tests__/e2e-adapter-prisma-pg.e2e.test.ts` | 128 | E2E harness reachability (prisma/pg) |
-| `adapters/__tests__/e2e-adapter-redis.e2e.test.ts` | 311 | E2E harness reachability (redis) |
+| `adapters/__tests__/e2e-adapter-drizzle-pg.e2e.test.ts` | 161 | E2E harness reachability (drizzle/pg) |
+| `adapters/__tests__/e2e-adapter-prisma-pg.e2e.test.ts` | 129 | E2E harness reachability (prisma/pg) |
+| `adapters/__tests__/e2e-adapter-redis.e2e.test.ts` | 312 | E2E harness reachability (redis) |
 | `adapters/__tests__/optional-method-matrix.test.ts` | 8 | the optional-method support matrix is what the adapters actually implement |
 | `adapters/__tests__/policy-save-order.test.ts` | 32 | the file adapter lists policies in the order they were saved |
 | `adapters/__tests__/role-id-reuse-resurrection.test.ts` | 12 |  |
@@ -102,7 +102,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `adapters/redis/__tests__/redis-legacy-migration-optin.test.ts` | 10 | redis legacy assignment migration is opt-in |
 | `adapters/redis/__tests__/redis-mutation-survivors.test.ts` | 18 | M-1: the legacy-encoding heuristic |
 | `adapters/redis/__tests__/redis.test.ts` | 288 | IamRedisAdapter |
-| **Subtotal** | **3912** | |
+| **Subtotal** | **3915** | |
 
 ---
 
@@ -502,7 +502,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Area | Files | Tests |
 |---|---|---|
 | Core / compiled engine | 13 | 290 |
-| Adapters | 62 | 3912 |
+| Adapters | 62 | 3915 |
 | Clients | 12 | 186 |
 | Core | 211 | 6328 |
 | Devtools | 16 | 337 |
@@ -512,4 +512,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 12 | 220 |
 | Package surface | 14 | 235 |
 | Other | 1 | 4 |
-| **Total** | **394** | **14171** |
+| **Total** | **394** | **14174** |
