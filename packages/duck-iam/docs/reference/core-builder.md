@@ -128,8 +128,12 @@ parameter type turns that into a compile error at the call site. Export
 `[...IAM_CRUD_ACTIONS, 'publish']` and keep `grantCRUD` callable.
 
 `.scope(s)` and `.grantScoped(...)` are different tools. `.scope()` puts a scope
-condition on every generated rule; under `IConfig.scopeMode: 'hierarchical'` it
-also covers everything beneath it, so `'org-1'` fires for `'org-1.team-a'`.
+condition on every rule generated from the permissions the role grants itself;
+under `IConfig.scopeMode: 'hierarchical'` it also covers everything beneath it,
+so `'org-1'` fires for `'org-1.team-a'`. The permissions it inherits keep the
+scope of the role that grants them, so a scoped role held globally still grants
+those in every tenant and on an unscoped request. A scoped assignment confines
+both.
 `.grantScoped()` scopes a single permission, which is how you mix global and
 scoped grants in one role.
 
@@ -398,7 +402,12 @@ const changeWindow = iam.definePolicy('change-window')
     .priority(100)
     .forScope('org-a', 'org-b')
     .whenAny((w) => w.env('hour', 'lt', 9).env('hour', 'gte', 18)))
-  .rule('otherwise-defer', (r) => r.allow().on('update', 'delete').of('doc').priority(1))
+  .rule('in-hours', (r) => r
+    .allow()
+    .on('update', 'delete')
+    .of('doc')
+    .priority(1)
+    .when((w) => w.env('hour', 'gte', 9).env('hour', 'lt', 18)))
   .build()
 ```
 
@@ -422,9 +431,12 @@ const changeWindow = iam.definePolicy('change-window')
         ] }
       ] }
     },
-    { "id": "otherwise-defer", "effect": "allow", "priority": 1,
+    { "id": "in-hours", "effect": "allow", "priority": 1,
       "actions": ["update", "delete"], "resources": ["doc"],
-      "conditions": { "all": [] } }
+      "conditions": { "all": [
+        { "field": "environment.hour", "operator": "gte", "value": 9 },
+        { "field": "environment.hour", "operator": "lt",  "value": 18 }
+      ] } }
   ]
 }
 ```
@@ -433,6 +445,12 @@ const changeWindow = iam.definePolicy('change-window')
 `eq` (`rule.ts`). It is prepended to the `all` group, and the `whenAny`
 group rides underneath as a single nested item — which is what makes "outside
 the window" a disjunction rather than "neither bound holds".
+
+The allow carries the window too. A condition on a field the request does not
+carry is false, so the deny does not fire for a check with no `hour`, and an
+allow with no condition would let that check through. With the window on the
+allow, such a check matches neither rule and falls to `defaultEffect`, so it is
+denied.
 
 ---
 
@@ -467,6 +485,7 @@ not narrow it.
 | `defineRule('r').when((w) => w).build()` | same — an empty `all` group is not evidence anything was configured | add at least one condition, or say `.on()` / `.of()` / `.allow()` |
 | `.forScope()` | `IAM_BUILDER_RULE_SCOPE_EMPTY`, meta `{ ruleId: 'r' }` — a scope restriction that names nothing would leave the rule global, the opposite of the intent | `.forScope('*')` for a genuinely global rule |
 | `.forScope(...tenantIds)` where `tenantIds` is empty at runtime | same error | guard the list, or pass `'*'` |
+| `.forScope('org-1').forScope('org-2')` | `IAM_VALIDATION_FAILED`, `INVALID_RULE` at `forScope` — up to 6.0.0 the second call replaced the first list, so a deny no longer denied at `org-1`, and merging would widen an allow the same way | name every scope in one call |
 | `.forScope(row.slug)` where `slug` is `undefined` or `null` | `IAM_BUILDER_ARGUMENT_INVALID`, meta `{ method: 'RuleBuilder.forScope', reason: 'not-text', got: 'undefined' }`. `RoleBuilder.scope`, `RoleBuilder.grantScoped`, `When.scope` and `When.scopes` refuse it too: the role was held in every scope, and `scope eq null` holds for every unscoped request | check the row first |
 
 The `forScope` spread is the one that reaches production. The first cut of this
@@ -691,8 +710,16 @@ explainEvaluation(
   defaultEffect: AccessControl.Effect,
   subjectInfo: Explain.ISubjectInfo,
   combine: AccessControl.PolicyCombine = 'and',
+  allowFailOpen = false,
+  caches?: { regex?: Map<string, RegExp>; path?: Map<string, string[] | null> },
 ): Explain.IResult
 ```
+
+`allowFailOpen` is the opt-in to `defaultEffect: 'allow'`, the boolean `true`;
+without it such a call throws `IAM_ENGINE_FAIL_OPEN_NOT_CONFIRMED`, as the engine
+and `iamEvaluate` do. `caches` are the regex and path caches a trace compiles
+its patterns into; left out, the process-wide ones. `engine.explain()` passes
+the engine's own for both.
 
 You normally reach it through the engine, which resolves the subject, applies
 scoped-role enrichment, runs the `beforeEvaluate` hook, defaults the evaluation
@@ -732,8 +759,9 @@ verdict.
 | `policyId` / `policyName` / `algorithm` | Copied off the policy. |
 | `targetMatch` | Whether `policy.targets` matched. **When `false`, `rules` is empty** — the rules were never evaluated. |
 | `rules` | One `IRuleTrace` per rule, in source order. |
-| `result` | This policy's vote (`'allow'` \| `'deny'`), after its combining algorithm. |
-| `reason` | Why, in words: `Allowed by rule "x"`, `Denied by rule "x"`, `First match: rule "x" (deny)`, `Highest priority: rule "x" (p=50)`, `No matching rules. Defaulted to deny`, `Policy "p" targets do not match. Defaulted to deny`, `Policy evaluation error - denied (indeterminate)` when the policy carries a deny rule, or `Policy evaluation error - defaulted to deny (indeterminate)` when it does not. A policy the engine refuses as a whole says why after a colon: `unknown combining algorithm "x"`, `a rule priority is not a finite number` or `unknown effect on rule "r"`. |
+| `applicable?` | `false` when the policy has no say in the request, as on the decision: its targets missed, or no rule has both `actionMatch` and `resourceMatch`. The combine passes over it, and its `result` is no vote. |
+| `result` | This policy's vote (`'allow'` \| `'deny'`), after its combining algorithm. On a policy with `applicable: false` it mirrors `defaultEffect` and is no verdict. |
+| `reason` | Why, in words: `Allowed by rule "x"`, `Denied by rule "x"`, `First match: rule "x" (deny)`, `Highest priority: rule "x" (p=50)`, `No matching rules. Defaulted to deny` when rules are about the request but none matched, `Policy "p" targets do not match. Not applicable.`, `Policy "p" has no rule for this action/resource. Not applicable.`, `Policy evaluation error - denied (indeterminate)` when the policy carries a deny rule, or `Policy evaluation error - defaulted to deny (indeterminate)` when it does not. A policy the engine refuses as a whole says why after a colon: `unknown combining algorithm "x"`, `a rule priority is not a finite number` or `unknown effect on rule "r"`. |
 | `decidingRuleId?` | Absent when the policy fell through to `defaultEffect`. |
 | `decidingRule?` | The rule that decided, as a full `IRule`. |
 
@@ -784,9 +812,16 @@ interface ILeafTrace {
   readonly operator: AccessControl.Operator
   readonly expected: IamPrimitives.AttributeValue  // right-hand side, dollar paths resolved
   readonly actual: IamPrimitives.AttributeValue    // left-hand side, resolved from the request
+  readonly actualKind?: string                     // set when actual is null over a value no condition compares
   readonly result: boolean
 }
 ```
+
+`actual` is `null` both when the path holds nothing and when it holds a value no
+condition compares, such as a `Date`, a `bigint` or a record of records.
+`actualKind` tells them apart: `'Date'`, `'bigint'`, `'an object'`, `'a list'`,
+or the class of an object such as `'Decimal'`. Up to 6.0.0 such a value showed
+as a bare `null`, which reads as "the path does not resolve".
 
 `expected` and `actual` are display values, resolved separately from the
 verdict. `result` comes from `evalCondition` — the function the engine decides
@@ -806,15 +841,18 @@ Work top down. The verdict is in `decision`; the *why* is one specific leaf.
 1. **`decision.reason` and `decision.policy`** — which policy carried the day.
    If `reason` says "Defaulted to …", no rule fired in the policy that decided,
    and the answer is an absence, not a denial.
-2. **Skip every trace with `targetMatch: false`** — `.target()` took those out
-   before any rule ran.
+2. **Skip every trace with `applicable: false`** — `.target()` took it out
+   before any rule ran (`targetMatch: false`), or no rule in it is about the
+   action and resource. Its `result` mirrors `defaultEffect` and is no vote.
 3. **In the remaining traces, find rules with `matched: false`** that you
    expected to match, and read the three booleans left to right:
    `actionMatch` → `resourceMatch` → `conditionsMet`. The first `false` is the
    reason.
 4. **When `conditionsMet` is false, walk `conditions.children`** to the first
    leaf whose `result` is `false` (inside a `none` group, the first whose
-   `result` is `true`) and compare its `expected` against `actual`.
+   `result` is `true`) and compare its `expected` against `actual`. A `null`
+   `actual` with an `actualKind` is a value the request holds that no condition
+   compares, not a missing one.
 5. **If `conditionError` is set** on a rule whose `actionMatch` and
    `resourceMatch` are both true, the policy could not be evaluated and its
    result is the Indeterminate fallback, not a decision about your request. Fix
@@ -828,7 +866,7 @@ DENIED: "alice" attempting update on doc [scope: org-a]
   Roles: [editor, viewer]
   __rbac__ [allow-overrides]: No matching rules. Defaulted to deny (0/8 rules matched)
   drafts: not applicable to this request
-  change-window [deny-overrides]: Allowed by rule "otherwise-defer" (1/2 rules matched)
+  change-window [deny-overrides]: Allowed by rule "in-hours" (1/2 rules matched)
   Result: No matching rules. Defaulted to deny
 ```
 
@@ -871,7 +909,7 @@ drafts policy. Three details worth naming:
   `all` groups deep for a grant that was written with a single `.attr()` call.
 - `drafts` reports `targetMatch: false` and `rules: []` because its
   `.target({actions: ['read']})` excluded an `update` request.
-- `change-window` *allowed*, via its catch-all. Under `policyCombine: 'and'`
+- `change-window` *allowed*, via its `in-hours` rule. Under `policyCombine: 'and'`
   one applicable policy voting deny is enough, so an allow next to it changes
   nothing.
 
