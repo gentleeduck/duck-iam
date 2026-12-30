@@ -119,7 +119,7 @@ const engine = iamEngine({ adapter })
 | `maxRoles` | `number` | `10000` | Hard ceiling on roles read from the adapter. `admin.saveRole` and `admin.import` refuse a write past it. |
 | `allowFailOpen` | `boolean` | `false` | Required acknowledgement for `defaultEffect: 'allow'` |
 | `adapterTimeoutMs` | `number` | `5000` | Per-adapter-call timeout, at most `1_073_741_823`; `0` disables it and logs a warning |
-| `hookTimeoutMs` | `number` | `5000` | How long `beforeEvaluate`, `afterEvaluate`, `onDeny`, `onError` and `onMutation` are waited for, at most `2_147_483_647`; `0` waits forever and logs a warning |
+| `hookTimeoutMs` | `number` | `5000` | How long `beforeEvaluate`, `afterEvaluate`, `onDeny`, `onError` and `onMutation` are waited for, at most `2_147_483_647`; `0` waits forever and logs a warning. A `permissions()` batch waits on its `afterEvaluate`, `onDeny` and `onError` calls this long in all, not once per check |
 | `maxConcurrentSubjectLoads` | `number` | `512` | Cap on concurrent distinct-subject loads; `0` removes it and logs a warning |
 | `invalidator` | `IamEngineTypes.IInvalidator` | none | Cross-instance cache-invalidation broadcaster |
 | `scopeMode` | `'flat' \| 'hierarchical'` | `'flat'` | Whether a scoped grant matches only its exact scope or every descendant |
