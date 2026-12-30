@@ -186,7 +186,7 @@ A write that takes longer than `adapterTimeoutMs` invalidates as above when it t
 
 That last clear runs on a timer, and the engine also notes when it is due. Cloudflare Workers drop a timer with the request that set it, so there the next check, or any other read of the caches, past that moment clears them and publishes in its place. On Workers, pass the admin write to `ctx.waitUntil()` so the request lives until the write settles, and the clear once it settles runs too.
 
-You need manual invalidation only when authorization data changes outside `engine.admin`: another service writing the shared database directly, an IdP or SCIM webhook, or a test that wants a guaranteed fresh load.
+You need manual invalidation only when authorization data changes outside `engine.admin`: another service writing the shared database directly, an IdP or SCIM webhook, or a test that wants a guaranteed fresh load. On a column that does not compare ids exactly, as `citext`, a `NOCASE` column, a MySQL `_ci` table before the 6.0.1 migration, a `uuid` or an integer column, `invalidateSubject(id)` drops only the id as you typed it, while the store applied the write to every spelling of it. After such a write call `engine.cache.invalidateRoles()` with no id: it drops every cached subject, here and on the peers.
 
 ### An invalidation during a table build
 
