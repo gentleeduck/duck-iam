@@ -215,7 +215,7 @@ A bare literal never matches sub-resources - to cover a subtree you must write t
 `build()` throws the coded `IamError` `IAM_VALIDATION_FAILED` (`meta: { kind: 'policy' | 'role' | 'rule' | 'request', issues: string[] }`); every builder's `.build()` shares this one throw path (`throwIamValidationFailed` in `core/errors/errors.validation.ts`). Each entry in `meta.issues` is one failing issue formatted as `` `${code}${path ? ` at "${path}"` : ''}: ${message}` ``:
 
 ```text
-UNREACHABLE_TARGET at "targets": Target admits "delete" but no allow rule covers it, so this policy can never allow it. Add a rule that allows it, or narrow the target.
+UNREACHABLE_TARGET at "targets": Target admits "delete" but no allow rule covers it, so this policy can never allow it. Add an allow for it only if a role grants it: where no role grants a pair, the allow of this policy is the only vote, and it admits everyone its conditions hold for, a subject with no roles included. Otherwise narrow the target to drop it.
 
 ERR_REGEX_CATASTROPHIC at "rules[0].conditions.all[0].value": Condition "matches" pattern rejected: nested quantifier (e.g. `(a+)+`) - catastrophic backtracking risk
 ```
