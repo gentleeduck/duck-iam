@@ -256,6 +256,8 @@ looks at other roles, so it cannot detect duplicates, dangling inherits, or cycl
 | Input is a plain object | error | `INVALID_TYPE` (returns immediately) |
 | `id` is a non-empty string | error | `MISSING_FIELD` |
 | `id` carries no control characters | error | `INVALID_TYPE` |
+| `name` is text with a character other than white space | error | `MISSING_FIELD` |
+| No key a role does not have, on the role or on a permission | error | `UNKNOWN_FIELD` |
 | `scope`, if present, is a non-empty string | error | `INVALID_TYPE` |
 | `permissions` is an array | error | `MISSING_FIELD` |
 | Each `permissions[i]` is a non-null object | error | `INVALID_TYPE` |
@@ -282,17 +284,18 @@ A permission's `conditions` group is validated starting at depth
 level inside the generated rule's own `all`. Validating from 0 would accept a group one
 level past what `evalConditionGroup` will match.
 
-<Callout tone="warning" title="validateRole never reads role.name">
-`IRole` requires `name`, but the runtime does not enforce it. `validateRole` checks `id`,
-`scope`, `permissions` and `inherits` and never looks at `name`, so
-`{ id: 'role1', permissions: [] }` returns `valid: true` and stores through `saveRole`.
-TypeScript is the only thing requiring it, which means a role assembled from untyped JSON
-reaches a store without one.
+<Callout tone="warning" title="validateRole now reads role.name and refuses unknown keys">
+`validateRole` refuses a role whose `name` is missing or blank, with `MISSING_FIELD`, as the
+SQL stores do: `{ id: 'role1', permissions: [] }` no longer saves. A stored row without a
+`name` is still read, and a role built without `.name()` is named by its id. A config preloaded
+through the validator must give each role a name.
 
-Unknown keys are not checked on a role or a permission either. `checkKnownKeys` runs on the
-policy, its `targets`, each rule and each condition, but never on these. `{ id, name,
-permissions: [], scop: 'org' }` validates clean, and the engine ignores the misspelled key,
-so the grant stored is not the grant written. Screen both yourself in an admin form.
+Unknown keys are refused on a role and on a permission too, with `UNKNOWN_FIELD`, on a save
+and on a read. `{ id, name, permissions: [], scop: 'org' }` and a permission with an `effect`
+are refused. Up to 6.0.0 both validated clean, so a misspelt key or a `deny` permission
+granted. A store that holds such a row cannot be read after the upgrade, and every check is
+denied until it is fixed, so run `validateRole` over your stored roles first. A blank `name` is
+refused with `MISSING_FIELD`; a stored row without a `name` is still read.
 </Callout>
 
 ### `validateRoles`
@@ -571,10 +574,10 @@ validator that emits it, its severity, and the message template.
 | `INVALID_RULE` | `validatePolicy` | error | `Rule must be an object` |
 | `INVALID_TYPE` | `validatePolicy`, `validateRole`, `validateRoles` | error | `Policy must be a non-null object` / `Role must be a non-null object` / `Role at index <n> <why>` / `"description" must be a string if provided` / `"version" must be a number if provided` / `"targets" must be an object if provided` / `targets.<key> must be an array` / `targets.<key>[<i>] must be a string` / `targets.<key>[<i>] must not contain control characters` / `<Action\|Resource> must be a string` / `<Action\|Resource> must not contain control characters` / `Rule "priority" must be a finite number (NaN/Infinity break highest-priority ranking)` / `Rule "description" must be a string if provided` / `Rule "metadata" must be an object if provided` / `"inherits" must be an array of strings if provided` / `"inherits[<i>]" must be a string` / `Role "id" must not contain control characters` / `"scope" must be a non-empty string if provided (omit it for an unscoped role)` / `"permissions[<i>]" must be a non-null object` / `"permissions[<i>].<action\|resource>" must not contain control characters` / `"permissions[<i>].scope" must be a non-empty string if provided (omit it for a global permission)` / `"permissions[<i>].conditions" must be an object if provided` |
 | `LIMIT_EXCEEDED` | `validatePolicy`, `validateRole` (conditions only) | error | `Policy has <n> rules; limit is 1000` / `Rule has <n> actions; limit is 100` / `Rule has <n> resources; limit is 100` / `Rule actionxresource cartesian is <n>; limit is 1000` / `Condition field is <n> chars; limit is 256` / `Condition value is <n> chars; limit is 1024` / `Condition value[<i>] is <n> chars; limit is 1024` / `Condition nesting exceeds MAX_CONDITION_DEPTH (10)` |
-| `MISSING_FIELD` | `validatePolicy`, `validateRole` | error | `Policy must have a non-empty string "id"` / `Policy must have a non-empty string "name"` / `Policy must have a "rules" array` / `Rule must have a non-empty string "id"` / `Rule must have a non-empty "actions" array` / `Rule must have a non-empty "resources" array` / ``Rule must have a "conditions" object (use `{ all: [] }` for an unconditional rule)`` / `Condition must have a non-empty string "field"` / `Role must have a non-empty string "id"` / `Role must have a "permissions" array` / `"permissions[<i>].<action\|resource>" must be a non-empty string` |
+| `MISSING_FIELD` | `validatePolicy`, `validateRole` | error | `Policy must have a non-empty string "id"` / `Policy must have a non-empty string "name"` / `Policy must have a "rules" array` / `Rule must have a non-empty string "id"` / `Rule must have a non-empty "actions" array` / `Rule must have a non-empty "resources" array` / ``Rule must have a "conditions" object (use `{ all: [] }` for an unconditional rule)`` / `Condition must have a non-empty string "field"` / `Role must have a non-empty string "id"` / `"name" must be text with a character other than white space, which the SQL stores refuse` / `Role must have a "permissions" array` / `"permissions[<i>].<action\|resource>" must be a non-empty string` |
 | `MISSING_VALUE` | `validatePolicy`, `validateRole` | error | `Operator "<op>" requires a "value"` |
 | `OPERAND_TYPE_MISMATCH` | `validatePolicy`, `validateRole` | error | `Operator "<op>" expects <what>; the value <problem>`. `<what>` is `a string, a boolean, null or a finite number`, `a list of strings, booleans, null or finite numbers`, `a finite number`, `a string`, or for `before` / `after` `a finite number or a date string`. `<problem>` names it, as `is NaN`, `holds Infinity at index 1` or `has a hole at index 0`, since JSON writes each as `null`. For `before` / `after` text it is `is a date and time with no offset, ...` or `is text that is not a date; write YYYY-MM-DD, ...`. A stored row with such text is still read, since 6.0.0 took it |
-| `UNKNOWN_FIELD` | `validatePolicy`, `validateRole` (conditions only) | error | `Unknown field "<key>"; the policy schema forbids additional properties here` |
+| `UNKNOWN_FIELD` | `validatePolicy`, `validateRole` (a role, a permission or a condition) | error | `Unknown field "<key>"; the policy schema forbids additional properties here` |
 | `UNREACHABLE_TARGET` | `validatePolicy`, `validateRoles` | error (warning in one case) | see below |
 | `UNRESOLVABLE_FIELD` | `validatePolicy`, `validateRole` | warning | `Condition field "<path>" does not resolve at evaluation time (expected a subject/resource/environment root or the shorthand action/scope, and no __proto__/constructor/prototype segment)`, with `; its operand holds null, so "<op>" is true for every request` (`false` for `neq` and `nin`) when the operand of `eq`, `in`, `neq` or `nin` is or holds `null`, or for a path with an empty segment `Condition field "<path>" has an empty segment, so it reads nothing and the condition is Indeterminate on every request: its policy votes deny if it carries any deny rule, and its default effect otherwise` |
 | `UNRESOLVABLE_VALUE` | `validatePolicy`, `validateRole` | warning | `Condition value "<value>" references an unresolvable path` |
