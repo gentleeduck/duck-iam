@@ -215,9 +215,12 @@ describe('a signed envelope is applied at most once', () => {
       aliased(0xff00, (i) => i === 63),
       aliased(0x100, () => true),
     ]
+    // Node 22, which CI runs, stops reading hex at the first character that is not a digit, so there no spelling
+    // decodes to the signature. The refusal is checked on every runtime.
+    const readsLowByte = Buffer.from('\u0161\u0161', 'hex').length === 1
     for (const spelled of spellings) {
-      // The premise: each spelling decodes to the bytes of the real signature.
-      expect(Buffer.from(spelled, 'hex').equals(Buffer.from(sig, 'hex'))).toBe(true)
+      // The premise: where `Buffer` reads the low byte, each spelling decodes to the bytes of the real signature.
+      expect(Buffer.from(spelled, 'hex').equals(Buffer.from(sig, 'hex'))).toBe(readsLowByte)
       const n = node(t)
       n.deliver(JSON.stringify({ ...envelope, sig: spelled }))
       expect(n.events).toEqual([])

@@ -55,6 +55,16 @@ describe('validateRuleShape - conditions', () => {
 // A pattern that does not compile was refused as catastrophic, and read from a stored row, when it held a misread
 // modifier group too.
 describe('a pattern that does not compile and holds a misread modifier group', () => {
+  /** Whether this runtime's `RegExp` reads a modifier group such as `(?i:x)`. Node 22, which CI runs, refuses one. */
+  const READS_MODIFIERS = ((): boolean => {
+    const group = '(?i:x)'
+    try {
+      return new RegExp(group).test('X')
+    } catch {
+      return false
+    }
+  })()
+
   it('is ERR_REGEX_INVALID, which a stored row is not read with', () => {
     const issues: IamValidate.IIssue[] = []
     validateRuleShape(
@@ -73,7 +83,8 @@ describe('a pattern that does not compile and holds a misread modifier group', (
     expect(issues.every(isReadableWhenStored)).toBe(false)
   })
 
-  it('that compiles is still the misread modifier refusal, read from a stored row', () => {
+  // Where RegExp reads no modifier group, this one does not compile either, and is the refusal above.
+  it.runIf(READS_MODIFIERS)('that compiles is still the misread modifier refusal, read from a stored row', () => {
     const issues: IamValidate.IIssue[] = []
     validateRuleShape(
       {

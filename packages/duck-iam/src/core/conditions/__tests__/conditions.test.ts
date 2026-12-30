@@ -789,10 +789,11 @@ describe('a refused pattern costs the guard once', () => {
   // The guard keeps its verdict on a pattern for the process, so a pattern an earlier test met is not judged again.
   beforeEach(() => iamClearRegexCache())
 
-  // From the 2026-12-22 audit: 79 characters that take the guard tens of milliseconds to refuse, and do not compile.
+  // Found on 2026-12-22: 79 characters that take the guard tens of milliseconds to refuse, and do not compile.
   const SLOW = '^(\\1){0,200}\\B(\\1)(?:\\1(\\1){00}\\1|)(?m:\\1\\1){*0,200a(?i:{00}(?a.?=a)\\1,(?a{0,):'
-  // The same, made to compile. The guard still takes tens of milliseconds to refuse it.
-  const SLOW_VALID = '^(\\1){0,200}\\B(\\1)(?:\\1(\\1){00}\\1|)(?m:\\1\\1)\\{*0,200a(?i:\\{00}(?:a.?=a)\\1,(?:a\\{0,)):'
+  // The same, made to compile. The guard still takes tens of milliseconds to refuse it. Its groups are plain ones, not
+  // `(?m:` and `(?i:`, because Node 22, which CI runs, reads no modifier group and would not compile it.
+  const SLOW_VALID = '^(\\1){0,200}\\B(\\1)(?:\\1(\\1){00}\\1|)(?:\\1\\1)\\{*0,200a(?:\\{00}(?:a.?=a)\\1,(?:a\\{0,)):'
 
   it.each([
     ['refused by the guard', '(a+)+'],

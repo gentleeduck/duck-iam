@@ -102,7 +102,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `adapters/redis/__tests__/redis-legacy-migration-optin.test.ts` | 10 | redis legacy assignment migration is opt-in |
 | `adapters/redis/__tests__/redis-mutation-survivors.test.ts` | 18 | M-1: the legacy-encoding heuristic |
 | `adapters/redis/__tests__/redis.test.ts` | 288 | IamRedisAdapter |
-| **Subtotal** | **3915** | |
+| **Subtotal** | **3916** | |
 
 ---
 
@@ -335,13 +335,13 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/validate/__tests__/validate-role-permissions.test.ts` | 13 | validateRole: permission entry shape |
 | `core/validate/__tests__/validate-role-scope.test.ts` | 9 | validateRole: role-level scope |
 | `core/validate/__tests__/validate-roles-untrusted-input.test.ts` | 29 | validateRoles on input it does not trust |
-| `core/validate/__tests__/validate-rows.test.ts` | 42 | parsePolicyRow() |
+| `core/validate/__tests__/validate-rows.test.ts` | 43 | parsePolicyRow() |
 | `core/validate/__tests__/validate-rule-conditions.test.ts` | 7 | validateRuleShape - conditions |
 | `core/validate/__tests__/validate-unknown-keys.test.ts` | 33 | unknown fields |
 | `core/validate/__tests__/validate-unreachable-target.test.ts` | 18 | validatePolicy() - unreachable targets |
 | `core/validate/__tests__/validate-value-length.test.ts` | 8 | validatePolicy condition value length cap |
 | `core/validate/__tests__/validate.test.ts` | 91 | validateRoles() |
-| **Subtotal** | **6328** | |
+| **Subtotal** | **6329** | |
 
 ---
 
@@ -507,7 +507,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Core / compiled engine | 13 | 290 |
 | Adapters | 62 | 3916 |
 | Clients | 12 | 187 |
-| Core | 211 | 6328 |
+| Core | 211 | 6329 |
 | Devtools | 16 | 337 |
 | Invalidators | 16 | 232 |
 | Observability | 3 | 24 |
@@ -515,4 +515,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 12 | 220 |
 | Package surface | 16 | 249 |
 | Other | 1 | 4 |
-| **Total** | **397** | **14197** |
+| **Total** | **397** | **14198** |

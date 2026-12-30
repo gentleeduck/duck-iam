@@ -234,7 +234,17 @@ describe('a stored row that holds only what this release newly refuses is still 
   // A group of one branch too, which 6.0.0 and the first fix of the misreading accepted.
   const oneBranch = String.raw`^(?i:admin)$`
 
-  it('validatePolicy and validateRole refuse it, naming the rewrite', () => {
+  /** Whether this runtime's `RegExp` reads a modifier group such as `(?i:x)`. Node 22, which CI runs, refuses one. */
+  const READS_MODIFIERS = ((): boolean => {
+    const group = '(?i:x)'
+    try {
+      return new RegExp(group).test('X')
+    } catch {
+      return false
+    }
+  })()
+
+  it.runIf(READS_MODIFIERS)('validatePolicy and validateRole refuse it, naming the rewrite', () => {
     for (const value of [misread, oneBranch]) {
       for (const result of [validatePolicy(holding(value)), validateRole(roleHolding(value))]) {
         expect(result.valid).toBe(false)
@@ -248,12 +258,22 @@ describe('a stored row that holds only what this release newly refuses is still 
     }
   })
 
-  it('parsePolicyRow and parseRoleRow read it', () => {
+  it.runIf(READS_MODIFIERS)('parsePolicyRow and parseRoleRow read it', () => {
     for (const value of [misread, oneBranch]) {
       const policy = holding(value)
       const role = roleHolding(value)
       expect(parsePolicyRow(policy)).toBe(policy)
       expect(parseRoleRow(role)).toBe(role)
+    }
+  })
+
+  it.skipIf(READS_MODIFIERS)('where RegExp reads no modifier group, it does not compile, so it is not read', () => {
+    for (const value of [misread, oneBranch]) {
+      for (const result of [validatePolicy(holding(value)), validateRole(roleHolding(value))]) {
+        expect(result.issues.map((issue) => issue.code)).toEqual(['ERR_REGEX_INVALID'])
+      }
+      expect(parsePolicyRow(holding(value))).toBeNull()
+      expect(parseRoleRow(roleHolding(value))).toBeNull()
     }
   })
 
