@@ -2,13 +2,14 @@ import baseConfig from '@gentleduck/vitest-config'
 import { defineConfig, mergeConfig } from 'vitest/config'
 
 /**
- * Set in the workers of a mutation run, each with the tests in a copy of this package. Three read files from outside
+ * Set in the workers of a mutation run, each with the tests in a copy of this package. Four read files from outside
  * it, the docs and the release workflow. The e2e files share one database, which the workers would drop under each
  * other, and a file that fails for that reason counts as a mutant caught.
  */
 const inMutationRun = process.env.STRYKER_MUTATOR_WORKER !== undefined
 const NOT_IN_A_MUTATION_RUN = [
   '**/doc-prose-accuracy.test.ts',
+  '**/docs-code-blocks.test.ts',
   '**/docs-import-parity.test.ts',
   '**/release-workflow.test.ts',
   '**/*.e2e.test.ts',
