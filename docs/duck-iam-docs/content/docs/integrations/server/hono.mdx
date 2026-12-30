@@ -455,8 +455,8 @@ Check the token before the app serves anything. Compared with `===`, an unset `A
 | --- | --- | --- | --- |
 | `GET /policies` | `admin.listPolicies()`, answered with `Cache-Control: no-store` | none (reads never audit) | — |
 | `GET /roles` | `admin.listRoles()`, answered with `Cache-Control: no-store` | none | — |
-| `PUT /policies` | `admin.savePolicy(await c.req.json())` | `replace` / `policy` | the `id` in the body |
-| `PUT /roles` | `admin.saveRole(await c.req.json())`; a role or permission with a key it does not read is refused with 400 and `UNKNOWN_FIELD` | `replace` / `role` | the `id` in the body |
+| `PUT /policies` | `admin.savePolicy(await c.req.json())`, the whole row, last writer wins: no `ETag` or `If-Match` | `replace` / `policy` | the `id` in the body |
+| `PUT /roles` | `admin.saveRole(await c.req.json())`, the whole row, last writer wins; a role or permission with a key it does not read is refused with 400 and `UNKNOWN_FIELD` | `replace` / `role` | the `id` in the body |
 | `POST /subjects/:id/roles` | `admin.assignRole(id, roleId, scope)` | `create` / `role-assignment` | `c.req.param('id')` |
 | `DELETE /subjects/:id/roles/:roleId` | `admin.revokeRole(id, roleId)`, in every scope | `delete` / `role-assignment` | `c.req.param('id')` |
 | `DELETE /subjects/:id/roles/:roleId/scopes/:scope` | `admin.revokeRole(id, roleId, scope)` | `delete` / `role-assignment` | `c.req.param('id')` |

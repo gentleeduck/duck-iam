@@ -494,8 +494,8 @@ The operations read the body Nest parsed: Nest's default body parser reads `appl
 | --- | --- | --- | --- |
 | `listPolicies` | `admin.listPolicies()`, with `Cache-Control: no-store` on Express | none (reads never audit) | — |
 | `listRoles` | `admin.listRoles()`, with `Cache-Control: no-store` on Express | none | — |
-| `savePolicy` | `admin.savePolicy(body)` | `replace` / `policy` | `body.id` |
-| `saveRole` | `admin.saveRole(body)`; a role or permission with a key it does not read throws a 400 with `UNKNOWN_FIELD` | `replace` / `role` | `body.id` |
+| `savePolicy` | `admin.savePolicy(body)`, the whole row, last writer wins: no `ETag` or `If-Match` | `replace` / `policy` | `body.id` |
+| `saveRole` | `admin.saveRole(body)`, the whole row, last writer wins; a role or permission with a key it does not read throws a 400 with `UNKNOWN_FIELD` | `replace` / `role` | `body.id` |
 | `assignRole` | `admin.assignRole(subjectId, body.roleId, body.scope)`; any other body key, such as `expiresAt`, throws a 400 with `INVALID_FIELD` | `create` / `role-assignment` | the `subjectId` argument |
 | `revokeRole` | `admin.revokeRole(subjectId, roleId)`, in every scope | `delete` / `role-assignment` | the `subjectId` argument |
 | `revokeScopedRole` | `admin.revokeRole(subjectId, roleId, scope)` | `delete` / `role-assignment` | the `subjectId` argument |

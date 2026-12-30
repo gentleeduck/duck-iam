@@ -602,8 +602,8 @@ export const DELETE = h.revokeScopedRole
 | --- | --- | --- | --- |
 | `listPolicies` | `admin.listPolicies()`, answered with `Cache-Control: no-store` | none (reads never audit) | — |
 | `listRoles` | `admin.listRoles()`, answered with `Cache-Control: no-store` | none | — |
-| `savePolicy` | `admin.savePolicy(await req.json())` | `replace` / `policy` | the `id` in the body |
-| `saveRole` | `admin.saveRole(await req.json())`; a role or permission with a key it does not read is refused with 400 and `UNKNOWN_FIELD` | `replace` / `role` | the `id` in the body |
+| `savePolicy` | `admin.savePolicy(await req.json())`, the whole row, last writer wins: no `ETag` or `If-Match` | `replace` / `policy` | the `id` in the body |
+| `saveRole` | `admin.saveRole(await req.json())`, the whole row, last writer wins; a role or permission with a key it does not read is refused with 400 and `UNKNOWN_FIELD` | `replace` / `role` | the `id` in the body |
 | `assignRole` | `admin.assignRole(params.id, body.roleId, body.scope)`; any other body key, such as `expiresAt`, is refused with 400 and `INVALID_FIELD` | `create` / `role-assignment` | `params.id` |
 | `revokeRole` | `admin.revokeRole(params.id, params.roleId)`, in every scope | `delete` / `role-assignment` | `params.id` |
 | `revokeScopedRole` | `admin.revokeRole(params.id, params.roleId, params.scope)` | `delete` / `role-assignment` | `params.id` |
