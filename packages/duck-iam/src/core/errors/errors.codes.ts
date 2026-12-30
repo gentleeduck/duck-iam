@@ -43,6 +43,14 @@ export const IAM_ERRORS = {
     fields: readonly ('startsAt' | 'expiresAt' | 'attributes')[]
     index?: number
   }>(409),
+  /**
+   * Inside a transaction of yours, another connection committed the grant the call asks for while the transaction ran,
+   * so the write failed on the grant's unique key. The call wrote nothing, and the transaction cannot go on: Postgres
+   * has ended it at the error, and MySQL reads only the transaction's snapshot, which lacks the other row. Run the
+   * transaction again. The Prisma adapter throws it on the `tx` client a transaction of yours hands it, with Prisma's
+   * `P2002` as `cause`.
+   */
+  IAM_ASSIGN_GRANT_RACED: detail<{ adapter: string }>(409),
   IAM_ATTRIBUTES_CORRUPT: fault<{ adapter: string; subjectId: string; reason: 'parse-failed' | 'not-object' }>(500),
   /**
    * The engine config cannot be used. `field` names the option, as `'hooks.onDeny'` for a hook, or `'config'` for a

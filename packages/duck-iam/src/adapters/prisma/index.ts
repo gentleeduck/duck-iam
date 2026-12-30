@@ -1,4 +1,4 @@
-import { throwIamError } from '../../core/errors'
+import { fail, throwIamError } from '../../core/errors'
 import type { AccessControl, IamAdapter, IamPrimitives, IamRequest } from '../../core/types'
 import { parsePolicyRow, parseRoleRow, validatePolicy, validateRole } from '../../core/validate'
 import { iamAssertNoAssignOptions } from '../../shared/assign-options'
@@ -677,13 +677,12 @@ export class IamPrismaAdapter<
       if (!isUniqueConstraintViolation(err)) throw err
       // A client without `$transaction` is the `tx` of a transaction of yours. A read there cannot tell whether the
       // racing grant is this one: MySQL answers from the transaction's snapshot, which lacks it, so the call threw a
-      // misleading `collides`, and Postgres refuses any statement after the failed create.
+      // misleading `collides`, and Postgres refuses any statement after the failed create. Coded, so an app can tell
+      // it from an outage and run the transaction again.
       if (typeof Reflect.get(this._prisma, '$transaction') !== 'function') {
-        throw new Error(
-          '[@gentleduck/iam:prisma] another connection committed this grant while your transaction ran, so the ' +
-            'create failed on the unique key: run the transaction again',
-          { cause: err },
-        )
+        const raced = fail('IAM_ASSIGN_GRANT_RACED', { adapter: 'prisma' })
+        raced.cause = err
+        throw raced
       }
       // A racing writer stored the grant first. Success when it is this grant; where the key folds it can be another
       // spelling of it, which no read counts as this one, so the grant asked for would not be stored.

@@ -1303,6 +1303,14 @@ promises. Twenty concurrent identical *scoped* grants used to produce nine
 rejections. Do not replace the read-then-write with a bare `create`: without the
 read, every repeat grant costs a round trip and a caught error.
 
+Inside a transaction of yours (a client with no `$transaction`, the `tx` that
+`engine.withTransaction` hands the adapter) the read after a `P2002` cannot
+tell: Postgres has ended the transaction at the error, and MySQL reads only its
+snapshot. There the call throws `IAM_ASSIGN_GRANT_RACED` (`meta: { adapter:
+'prisma' }`, status 409) with the `P2002` as `cause`, and the app runs the
+transaction again. 6.0.0 threw a raw driver error here on Postgres, and on MySQL
+a misleading `IAM_ENGINE_PARAM_INVALID` with `reason: 'collides'`.
+
 ### 8.3 An unreadable role row on Prisma
 
 `src/adapters/prisma/__tests__/prisma-unreadable-role.test.ts` pins this. The row

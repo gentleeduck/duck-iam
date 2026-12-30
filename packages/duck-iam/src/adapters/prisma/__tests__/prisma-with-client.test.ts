@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { hasIamErrorCode, type IamError, metaOf } from '../../../core/errors'
 import { type IamPrisma, IamPrismaAdapter } from '../index'
 
 // `withClient` must send reads and writes to the rebound client, never the base one.
@@ -121,8 +122,25 @@ describe('IamPrismaAdapter on a transaction client, when another connection stor
       expect(err).toBeInstanceOf(Error)
       expect({ cause: (err as Error).cause, message: (err as Error).message }).toEqual({
         cause: p2002,
-        message: expect.stringContaining('run the transaction again'),
+        message: expect.stringContaining('IAM_ASSIGN_GRANT_RACED'),
       })
+    },
+  )
+
+  it.each(['empty', 'aborted'] as const)(
+    'throws IAM_ASSIGN_GRANT_RACED, a conflict an app can retry on, not a plain Error or a collides (%s read)',
+    async (snapshotRead) => {
+      const { tx } = raced(snapshotRead)
+      const err = await new IamPrismaAdapter(makeClient().client)
+        .withClient(tx.client)
+        .assignRole('u1', 'editor')
+        .then(
+          () => undefined,
+          (e: unknown) => e,
+        )
+      expect(hasIamErrorCode(err, 'IAM_ASSIGN_GRANT_RACED')).toBe(true)
+      expect(metaOf(err as IamError<'IAM_ASSIGN_GRANT_RACED'>, 'IAM_ASSIGN_GRANT_RACED')).toEqual({ adapter: 'prisma' })
+      expect((err as { status?: number }).status).toBe(409)
     },
   )
 })
