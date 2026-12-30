@@ -197,7 +197,7 @@ The same narrowing applies inside `grantWhen` on a role, which takes the resourc
 
 ```ts
 access
-  .defineRole('member')
+  .defineRole('editor')
   .grantWhen('update', 'post', (w) => w.isOwner().resourceAttr('status', 'eq', 'draft'))
   .build()
 ```
