@@ -178,6 +178,9 @@ ids.
 
 ## Part 2: the questions people ask
 
+The docs site's [FAQ](https://gentleduck.org/duck-iam/faq) gives the same answers in
+a few lines each, with the questions that come up while wiring it in.
+
 ### How fast is it, really?
 
 See [`README.md`'s performance section](./README.md#performance) for the
