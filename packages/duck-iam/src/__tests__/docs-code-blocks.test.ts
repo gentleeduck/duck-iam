@@ -15,6 +15,18 @@ import {
 
 /** Blocks the harness must catch, checked in the same tsc run as the real pages. */
 const CANARY_PAGE = 'canary/page.mdx'
+// A page with its own `@/lib/canary-local`, which the canary page marks absent there.
+const OTHER_PAGE = 'canary/other.mdx'
+const OTHER = [
+  '```ts',
+  '// lib/canary-local.ts',
+  'export const local = 1',
+  '```',
+  '```ts',
+  "import { local } from '@/lib/canary-local'",
+  'if (local !== 1) throw new Error(`local is ${local}`)',
+  '```',
+].join('\n')
 const CANARY = [
   '```ts',
   "const wrong: number = 'one'",
@@ -68,9 +80,10 @@ const CANARY = [
   '```ts',
   ".when((w) => w.attr('tier', 'equals', 'pro'))",
   '```',
-  '```ts check=needs-module:canary-absent-package',
+  '```ts check=needs-module:canary-absent-package,@/lib/canary-local',
   "import { type Shape, thing } from 'canary-absent-package'",
-  'const count: number = thing.count',
+  "import { local } from '@/lib/canary-local'",
+  'const count: number = thing.count + local',
   'const shape: Shape<string> | undefined = thing.get<string>()',
   '```',
   '```ts',
@@ -104,14 +117,18 @@ beforeAll(async () => {
   // A variable of the caller's that no block may see, as a token in CI would be.
   process.env.DOCS_CANARY_SECRET = 'not for the blocks'
   try {
-    results = (await checkDocs({ extraPages: [{ page: CANARY_PAGE, text: CANARY }] })).results
+    const extraPages = [
+      { page: CANARY_PAGE, text: CANARY },
+      { page: OTHER_PAGE, text: OTHER },
+    ]
+    results = (await checkDocs({ extraPages })).results
   } finally {
     delete process.env.DOCS_CANARY_SECRET
   }
   seconds = (performance.now() - started) / 1000
 }, 240_000)
 
-const real = () => results.filter((r) => r.block.page !== CANARY_PAGE)
+const real = () => results.filter((r) => r.block.page !== CANARY_PAGE && r.block.page !== OTHER_PAGE)
 
 describe('docs code blocks', () => {
   it('every block compiles and runs, or its fence says why not', () => {
@@ -161,6 +178,12 @@ describe('docs code blocks', () => {
     // A titled block that shows part of a file keeps what the file had, its own `Document` ahead of the DOM's.
     expect(byLine(21)).toMatchObject({ compiled: 'clean' })
     expect(byLine(22)).toMatchObject({ compiled: 'clean', run: 'ok' })
+  })
+
+  it('reads a module one page marks absent from the page that has it', () => {
+    const other = results.filter((r) => r.block.page === OTHER_PAGE)
+    expect(failuresOf(other)).toEqual([])
+    expect(other.map((r) => r.run)).toEqual(['ok', 'ok'])
   })
 
   it('finishes in reasonable time', () => {

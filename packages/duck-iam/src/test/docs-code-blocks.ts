@@ -773,8 +773,10 @@ function moduleIssue(u: IUnit, seq: IUnit[], absent: Set<string>): string | unde
   }
   // An excerpt or a fragment is not held to compile, so a module typed for another block changes nothing for it.
   if (m?.reason === 'excerpt' || m?.reason === 'fragment') return undefined
+  // `@/lib/engine` can be absent on one page and a titled file on the next, so the absent set alone does not decide.
   for (const spec of imports)
-    if (absent.has(spec)) return `imports ${spec}, which the repo does not have; mark it check=needs-module:${spec}`
+    if (absent.has(spec) && !resolves(spec, u, seq))
+      return `imports ${spec}, which the repo does not have; mark it check=needs-module:${spec}`
   return undefined
 }
 
