@@ -17,9 +17,10 @@ Every method appends one leaf or group and returns `this`. Top-level conditions 
 .when((w) => w
   .attr('department', 'eq', 'engineering')
   .attr('level', 'gte', 5)
+  .exists('resource.attributes.classification')
   .resourceAttr('classification', 'neq', 'top-secret')
 )
-// All three must hold
+// All four must hold. Without the exists, a document whose classification was not loaded would pass the neq.
 ```
 
 ### Raw check
@@ -29,6 +30,7 @@ Every method appends one leaf or group and returns `this`. Top-level conditions 
 ```ts
 .when((w) => w
   .check('subject.attributes.age', 'gte', 18)
+  .check('resource.attributes.rating', 'exists')
   .check('resource.attributes.rating', 'neq', 'restricted')
   .check('resource.attributes.deletedAt', 'not_exists')
 )
