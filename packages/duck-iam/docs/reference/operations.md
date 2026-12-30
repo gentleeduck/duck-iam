@@ -239,7 +239,7 @@ re-published, or fleet traffic would grow with the square of the fleet
 | `onPublishError` | `(err, channel) => void` | — | Publish threw *or rejected*. |
 | `onSubscribeError` | `(err, channel) => void` | — | `subscribe()` threw or rejected. |
 | `onMessageDropped` | `(reason, channel, suppressed) => void` | — | An inbound message was refused. |
-| `acceptLegacyUnboundEnvelopes` | `boolean` | `false` | Accept pre-v2 envelopes during a rolling upgrade. Turn off after. |
+| `acceptLegacyUnboundEnvelopes` | `boolean` | `false` | Accept pre-v2 envelopes during a rolling upgrade, so new nodes hear old ones. Old nodes still cannot read v2 (§5). Turn off after. |
 
 `client` needs **two** connections, not one: Redis will not let a subscribed
 connection issue other commands. The `IPubSubLike` interface is deliberately
@@ -288,30 +288,45 @@ Redis pub/sub is fire-and-forget, and this module adds no store-and-forward. So:
 - **The local mutation never waits for the broadcast.** The engine does not wait
   for `invalidator.publish(...)`, and a throw or a rejection is logged
   (`publishQuietly`), not passed on: the writing node already applied the
-  invalidation locally.
+  invalidation locally. A transaction's `pending.flush()` is the exception: it
+  waits for its broadcasts, each up to `adapterTimeoutMs` (5 s by default), and
+  while the broker is down it rejects with an `AggregateError` after the commit,
+  keeping the failed entries buffered. Catch it and retry the flush, not the
+  write ([core-rbac §6](./core-rbac.md#flush-semantics)).
 
 **How long a missed invalidation can serve a stale decision: one `cacheTTL`.**
 That is the only backstop, and it covers all of it — the subject cache, the role
 cache, the policy cache and the compiled table
 (`e2e-invalidation-failure-modes.e2e.test.ts` measures each). `cacheTTL`
 defaults to 60 seconds. A time-boxed grant can expire earlier, because the engine
-caps the cached subject at the grant's own `expiresAt` — but nothing shortens the
-window for an ordinary revoke. Both directions are possible, because a grant publishes
+caps the cached subject at the grant's own `expiresAt`, with an adapter that
+implements `getSubjectGrantBoundary`, as Drizzle does. With any other, the HTTP
+adapter included, an ended grant keeps granting for up to one `cacheTTL`.
+Nothing shortens the window for an ordinary revoke. Both directions are possible, because a grant publishes
 an event just as a revoke does: the deaf replica serves a stale
 **allow** for a revoked role, and a stale **deny** for a freshly granted one,
 each until its TTL retires the entry. Stale allow is the one worth alerting on.
-Nothing throws and no request errors.
+No check throws and no request errors; only a transaction's `pending.flush()`
+rejects, as above.
 
 **The invalidator never resubscribes.** Once `subscribe()` resolves, the
 `subscribed` latch stays set and no SUBSCRIBE is re-issued. A `CLIENT KILL`, a
 failover, or a Redis restart therefore leaves the node deaf *unless the client
-library resubscribes on reconnect* — ioredis and node-redis v4 do; a hand-rolled
-client may not. Both halves are pinned:
-`e2e-invalidation-failure-modes.e2e.test.ts` proves duck-iam re-issues
-nothing, and that a self-resubscribing client converges again. Nothing
-in duck-iam notices either way, and **`engine.healthCheck()` reports `ok: true`
-while permanently deaf**. Do not treat healthCheck as invalidation
-liveness; monitor `PUBSUB NUMSUB <channel>` instead.
+library resubscribes on reconnect* — node-redis v4 does; a hand-rolled client
+may not. ioredis does too, but drops a refused resubscribe without a word (a
+NOAUTH, or an ACL that changed while the connection was down): on Bun the
+refusal is lost, on Node it is an unhandled rejection, and either way ioredis
+forgets the channel, so restoring the ACL does not bring it back. The
+invalidator page's ioredis wrapper therefore takes `sub` made with
+`autoResubscribe: false`, subscribes again itself on `ready`, answers
+`isSubscribed` false while Redis refuses, and retries every 5 seconds. Both
+halves are pinned: `e2e-invalidation-failure-modes.e2e.test.ts` proves duck-iam
+re-issues nothing, and that a self-resubscribing client converges again.
+**`engine.healthCheck()` keeps `ok: true` while deaf**; its
+`invalidator: { subscribed: false }` field shows a lost connection only when
+the client implements `isSubscribed`, as that wrapper does. Do not treat `ok`
+as invalidation liveness; monitor `PUBSUB NUMSUB <channel>` as well, which also
+sees a client that reconnects without resubscribing.
 
 A *rejected* first subscribe is different from a killed connection, because
 `subscribed` is only latched after the promise resolves
@@ -380,6 +395,14 @@ rolling upgrade, where a v1 node's invalidations would otherwise be dropped —
 and a dropped invalidation is a cache honouring a revoked grant until its TTL,
 which is the one direction worth buying a window for. Turn it off when the fleet
 is upgraded.
+
+The flag lets new nodes hear old ones, not the other way round. With a `secret`,
+5.10 and later publish only v2, and a node on 5.0 to 5.9 reads only v1, so an
+old node drops every envelope a new node sends, reporting `unsigned message with
+secret configured`. It misses each revoke made on a new node, up to its
+`cacheTTL` each, for as long as it runs. A stop at 5.10 on the way does not
+help. Give the old nodes a short `cacheTTL` for the rollout, or replace them all
+at once.
 
 ### The signing pre-image
 
@@ -555,12 +578,16 @@ Three properties of the hook are deliberate:
   row, which interpolates the client's own error message — so if you label a
   counter with `reason`, normalise that row to a constant first or it is
   unbounded cardinality.
-- **It fires on the same coalescing schedule as the warning it replaces** — at
-  most once per 60 s per invalidator and kind. Inbound traffic is attacker-driven,
-  and a hook invoked per message would be an amplifier pointed at the operator's
-  own alerting. `suppressed` carries the count coalesced since the last report,
-  so a hook wired to a counter sees the true rate rather than one event per
-  window. Wire it as `counter.inc(1 + suppressed)`.
+- **It fires on the same coalescing schedule as the warning it replaces** — one
+  60 s window per invalidator, kind and reason: the first drop of a reason at
+  once, and the drops of that reason in the rest of the window in one call when
+  it closes, from an unref'd timer. Past 32 reasons of one kind the rest share
+  one window. Inbound traffic is attacker-driven, and a hook invoked per message
+  would be an amplifier pointed at the operator's own alerting. Each call stands
+  for one drop plus `suppressed`, so a hook wired to a counter sees the true
+  rate. Wire it as `counter.inc(1 + suppressed)`. Up to 6.0.0 one window counted
+  every reason and reported the one that opened the next window, so junk on the
+  channel hid why real revokes were dropped.
 - **A throwing hook is swallowed**, like the other two. A pub/sub callback that
   throws takes the client's listener down with it.
 
@@ -574,8 +601,8 @@ arrive at `onMessageDropped` too, with a `publish failed (...)` reason, because
 window for both meant one junk message a minute claimed it and coalesced away the
 publish-failure warning for a broker outage happening at the same time — the
 report an operator needs most, suppressed by traffic anyone with PUBLISH rights
-can generate. Each kind now has its own window
-(`redis-invalidator-drop-reporting.test.ts`).
+can generate. Each kind now has its own windows, and each reason within it one
+of its own (`redis-invalidator-drop-reporting.test.ts`).
 
 **Each invalidator keeps its own windows.** Two invalidators on one channel in
 one process, such as one per engine, each report their own drops on the same
@@ -589,7 +616,7 @@ the first of the two to drop a message used up the window, and the other's
 | Reason class | Action |
 | --- | --- |
 | The two `without secret configured` / `unsigned message` reasons | Your fleet is split mid-rollout. Finish the rollout **now** — every node is serving up to one `cacheTTL` of stale allow. |
-| `v:1 envelope is not channel-bound` | Old nodes remain. Either finish the upgrade or set `acceptLegacyUnboundEnvelopes: true` on the new nodes for the duration, and remove it after. |
+| `v:1 envelope is not channel-bound` | Old nodes remain. Either finish the upgrade or set `acceptLegacyUnboundEnvelopes: true` on the new nodes for the duration, and remove it after. The flag does not help the old nodes hear the new ones (§5): give them a short `cacheTTL`, or replace them all at once. |
 | `replay window exceeded` | Check clock skew across replicas before suspecting the network. |
 | `replayed envelope` in volume | Somebody is repeating captured envelopes on your channel. Tighten the Redis ACL; the drops themselves are harmless. From a node on 6.0.0 or older it can also be a second real publish of one event in the same millisecond, which was not harmless: upgrade that node. |
 | `signature mismatch` in volume | Either a secret rotation half-applied, or somebody is publishing to your channel. |
@@ -764,9 +791,13 @@ export const engine = new IamEngine({ adapter, mode: 'production' })
 // Startup, once this replica's own connections exist. Two clients: Redis will
 // not accept other commands on a subscribed connection. `ioredisPubSub` is the
 // wrapper the invalidator page shows: it counts each channel's handlers on
-// `sub` and removes only the handler it is given.
+// `sub` from when it sends SUBSCRIBE, removes only the handler it is given, and
+// subscribes again itself after a reconnect, so make `sub` with
+// `new Redis({ autoResubscribe: false })`. Its optional third argument runs once
+// a SUBSCRIBE is answered again: drop what this node cached while it heard
+// nothing, without publishing an `all` event to every other node.
 export function wireInvalidation(pub: Redis, sub: Redis) {
-  const client: IamRedisInvalidator.IPubSubLike = ioredisPubSub(pub, sub)
+  const client: IamRedisInvalidator.IPubSubLike = ioredisPubSub(pub, sub, () => engine.cache.invalidate({ broadcast: false }))
 
   engine.setInvalidator(
     createIamRedisInvalidator({
@@ -790,7 +821,13 @@ Redis keeps one set of channels per connection, so a wrapper that sent
 UNSUBSCRIBE when one engine was disposed deafened every other invalidator on
 the same `sub`, and one that kept a listener per attempt made every envelope
 arrive twice after a retried subscribe, the copy reported as a replay. Up to
-6.0.1 the docs' own ioredis wrapper did both. `status()` answers
+6.0.0 the docs' own ioredis wrapper did both. It also counted a handler only once
+the answer came, so an engine disposed meanwhile could send UNSUBSCRIBE after
+another engine's SUBSCRIBE, and that engine heard nothing while it said it was
+subscribed. The wrapper now counts a handler from when it sends SUBSCRIBE and
+undoes the count if Redis refuses, and the invalidator sends the next SUBSCRIBE
+only after a late release is answered, and none for an engine that left
+meanwhile. `status()` answers
 `subscribed: false` while the client's optional `isSubscribed(channel)` answers
 `false` or throws, and always on Cloudflare Workers, where the invalidator does
 not subscribe at all, since no subscription outlives its request there.
@@ -991,15 +1028,16 @@ sweep in the wrong place.
 | Dropped invalidations by reason | `onMessageDropped` | `0` |
 | Publish / subscribe failures | the two hooks | `0` |
 | Subscriber count per channel | `PUBSUB NUMSUB <channel>` | Equals replica count |
-| Adapter health | `engine.healthCheck()` | `ok: true`, and no `invalidator` field. `ok` goes `false` when the adapter does not answer or the compiled table cannot be built, and then every check is denied. `invalidator: { subscribed: false }` means this node has never subscribed |
+| Adapter health | `engine.healthCheck()` | `ok: true`, and no `invalidator` field. `ok` goes `false` when the adapter does not answer or the compiled table cannot be built, and then every check is denied. `invalidator: { subscribed: false }` means this node has never subscribed, or that its client's `isSubscribed` reports the connection down |
 | Clock skew across replicas | NTP | Well under the 30 s replay window |
 
 ### Alert
 
 - Any `onSubscribeError`. Page.
-- `PUBSUB NUMSUB` below replica count for more than one `cacheTTL`. This is the
-  only external signal of a connection that dropped later: `healthCheck()` shows a
-  node that never subscribed, not one that lost its subscription.
+- `PUBSUB NUMSUB` below replica count for more than one `cacheTTL`.
+  `healthCheck()` shows a connection that dropped later only when the client
+  implements `isSubscribed`, as the invalidator page's wrapper does. `NUMSUB` is
+  the only signal of a client that reconnects without resubscribing.
 - `onMessageDropped` with a secret-mismatch reason. The fleet is split and every
   node is serving stale allow.
 - `failOpen` rate above zero, or any sustained rise.
@@ -1010,7 +1048,8 @@ sweep in the wrong place.
 ### Failure modes worth rehearsing
 
 1. **Kill the pub/sub connections** (`CLIENT KILL TYPE pubsub`) and confirm your
-   client library re-issues SUBSCRIBE. duck-iam will not. Verify with
+   client library, or the ioredis wrapper, re-issues SUBSCRIBE. duck-iam will
+   not. Verify with
    `PUBSUB NUMSUB` and by revoking a grant and watching a second replica.
 2. **Roll the secret to half the fleet** in staging and watch
    `onMessageDropped`. Both reasons should appear, one per direction. Confirm
@@ -1019,7 +1058,10 @@ sweep in the wrong place.
    `replay window exceeded` and not something that looks like a network fault.
 4. **Stop Redis entirely.** Reads keep working; writes keep working locally;
    `onPublishError` fires; the fleet diverges for up to one `cacheTTL` per
-   missed event. Confirm nothing throws into a request path.
+   missed event. Confirm nothing throws into a request path. A
+   `withTransaction` handler's `pending.flush()` does reject, with an
+   `AggregateError` after `adapterTimeoutMs`, once the commit is done: confirm
+   your handler catches it and retries the flush, not the write.
 5. **Time the TTL backstop at your configured `cacheTTL`.** Cut delivery, revoke
    a grant, and measure when the second replica denies. It should land within a
    small multiple of the TTL and cover the subject cache, the role cache and the
