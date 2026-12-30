@@ -300,9 +300,9 @@ cache, the policy cache and the compiled table
 (`e2e-invalidation-failure-modes.e2e.test.ts` measures each). `cacheTTL`
 defaults to 60 seconds. A time-boxed grant can expire earlier, because the engine
 caps the cached subject at the grant's own `expiresAt`, with an adapter that
-implements `getSubjectGrantBoundary`, as Drizzle does. With any other, the HTTP
-adapter included, an ended grant keeps granting for up to one `cacheTTL`.
-Nothing shortens the window for an ordinary revoke. Both directions are possible, because a grant publishes
+implements `getSubjectGrantBoundary`, as Drizzle and the HTTP adapter do (HTTP
+since 6.1.0, unless `storesGrantWindows: false`). With any other an ended grant
+keeps granting for up to one `cacheTTL`. Nothing shortens the window for an ordinary revoke. Both directions are possible, because a grant publishes
 an event just as a revoke does: the deaf replica serves a stale
 **allow** for a revoked role, and a stale **deny** for a freshly granted one,
 each until its TTL retires the entry. Stale allow is the one worth alerting on.

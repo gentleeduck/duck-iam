@@ -186,10 +186,17 @@ subject's *grants*, so a policy that denies for `banned` stops applying the
 moment that grant cannot be read. Answering with the grants that did parse turns
 a deny into an allow. The file and http adapters can meet a partial row, and both
 refuse it; redis decodes every member, and the SQL adapters type the column.
-One exception: Drizzle drops a grant's own corrupt `attributes` value, reported
-through `onPolicyError`, and keeps the grant, so one bad value does not fail the
-subject's whole role list. A deny that reads that grant's attributes then sees
-none, and one that needs a value stops firing.
+A grant's own `attributes` bag fails closed the same way. Drizzle reports one
+that does not parse, gives a key twice or holds no object through
+`onPolicyError`, and `getSubjectScopedRoles` then throws `IAM_ATTRIBUTES_CORRUPT`
+(`reason: 'parse-failed'` or `'not-object'`) for the whole subject. The HTTP
+adapter throws `IAM_ATTRIBUTES_CORRUPT` (`reason: 'not-object'`, with the
+grant's `index`) for a bag on `/scoped-roles` that is not a flat record. Either
+way the engine denies that subject until the row is repaired. A grant whose
+window has ended is not read, so its bag refuses nothing. Up to 6.0.0 Drizzle
+dropped the bag and kept the grant, and HTTP dropped every grant's bag, so a
+deny that reads a grant's attributes, such as `subject.grants.0.attributes.suspended`,
+missed while the role still granted.
 
 **Policies come back in one shape on every backend.** `savePolicy` runs the row
 through `iamNormalizePolicy` (`src/shared/rows.ts`), which defaults

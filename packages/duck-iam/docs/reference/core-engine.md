@@ -1181,7 +1181,14 @@ read.
 
 An adapter may implement the optional `getSubjectGrantBoundary(subjectId, opts)`
 returning the next instant this subject's grants change, or `null`. The
-drizzle adapter computes it as `min(startsAt, expiresAt)` over the future.
+drizzle adapter computes it as `min(startsAt, expiresAt)` over the future. The
+HTTP adapter has it too, since 6.1.0: it reads `GET /subjects/{id}/scoped-roles`
+a second time and answers the earliest bound strictly ahead of a clock read
+before that request, every grant's bound counted, one that is not live included.
+That is one more request per subject the engine loads. Under
+`storesGrantWindows: false` it sends nothing and answers `null`, and the scoped
+read then refuses a grant with a window (`'entry-window-undeclared'`), so a
+server that keeps windows cannot leave the cache without a cap.
 
 Without it, a 30-second break-glass grant under the default 60-second TTL kept
 granting for 90 seconds — the store had dropped it, the cache had not. The
