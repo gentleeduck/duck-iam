@@ -90,7 +90,7 @@ access
 
 A value that cannot be right for the field, such as a number for `status`, does not compile. A wrong *string* does, on any field, because it may be a `$`-reference.
 
-Both policies end with an allow rule. A policy that covers a request and decides nothing votes `deny`, so without that rule they would refuse everybody the deny does not name. A catch-all allow is itself a grant where no role grants anything; see [combining algorithms](/duck-iam/core/policies/combining-algorithms).
+Both policies end with an allow rule. A policy that covers a request and decides nothing votes `deny`, so without that rule they would refuse everybody the deny does not name. A catch-all allow is itself a grant: on a pair no role grants, it is the only vote and lets everyone in, a subject with no role included. Keep a role that grants every pair, as an `admin` with `grantAll('*')`, or name the pairs your roles grant in place of `'*'`; see [when no rule matched](/duck-iam/core/policies/combining-algorithms#when-no-rule-matched).
 
 ## How dot-path.ts derives the paths
 
