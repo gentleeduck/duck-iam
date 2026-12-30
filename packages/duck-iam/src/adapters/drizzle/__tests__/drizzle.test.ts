@@ -2160,24 +2160,33 @@ describe('a grant batch on a transaction of its own locks each role it reads', (
     expect(locks).toEqual([])
   })
 
-  // MySQL names no rows it inserted, so a role found gone once the batch committed dropped the grants of that role and
-  // kept the rest of the batch, with no event, where the other dialects keep none.
-  it('on MySQL, keeps none of the batch when a role is found gone after the commit', async () => {
+  // MySQL names no rows it inserted, so it cannot tell its grants from another writer's: a batch refused once it has
+  // committed drops the grants of the role gone, whoever wrote them, and keeps the rest. Taking the rows it took for its
+  // own took another writer's grant, which may be a ban, where the insert had skipped it.
+  it("on MySQL, keeps another writer's grant when a role is found gone after the commit", async () => {
     const mock = makeMysqlMock()
     const adapter = new IamDrizzleAdapter<A, R, Ro, S, IamDrizzle.AnyDrizzleDb, 'mysql'>(mock.config)
     for (const id of ['editor', 'viewer'] as Ro[]) await adapter.saveRole({ id, name: id, permissions: [] })
-    await adapter.assignRole('u3', 'editor' as Ro)
     withLockingTransactions(mock.config, mock.tables, () =>
       mock.tables.roles.splice(
         mock.tables.roles.findIndex((r) => r.id === 'viewer'),
         1,
       ),
     )
+    // Another writer stores u1's editor grant between the batch's reads and its insert, which then skips it.
+    const insert = mock.config.db.insert as unknown as ReturnType<typeof vi.fn>
+    const real = insert.getMockImplementation() as (ref: unknown) => unknown
+    insert.mockImplementation((ref: unknown) => {
+      if (ref === mock.config.tables.assignments && mock.tables.assignments.length === 0) {
+        mock.tables.assignments.push({ createdBy: 'other', roleId: 'editor', scope: null, subjectId: 'u1' })
+      }
+      return real(ref)
+    })
 
     const err = await adapter.assignRoleMany(BATCH).catch((e: unknown) => e)
-    expect([hasIamErrorCode(err, 'IAM_ROLE_NOT_FOUND'), mock.tables.assignments.map((r) => r.subjectId)]).toEqual([
+    expect([hasIamErrorCode(err, 'IAM_ROLE_NOT_FOUND'), mock.tables.assignments]).toEqual([
       true,
-      ['u3'],
+      [{ createdBy: 'other', roleId: 'editor', scope: null, subjectId: 'u1' }],
     ])
   })
 })

@@ -1870,7 +1870,8 @@ export class IamDrizzleAdapter<
    * `FOR SHARE` on Postgres and `FOR UPDATE` on MySQL, so a role deleted meanwhile waits for the commit and takes the
    * batch's grants with it; on MySQL two batches over one role wait for each other. The roles are read again once that
    * transaction commits, and a role then gone takes the batch's grants away in statements after the commit, not
-   * atomically.
+   * atomically. On MySQL, which names no rows it inserted, only the grants of the role gone go: the batch's grants of
+   * roles still stored stay, as they cannot be told from another writer's. The lock makes that rare.
    * WARN: on a transaction of yours, `withClient(tx)`, the roles are read before your commit, so a role another
    * connection deletes meanwhile leaves the grants without one, unless the table has a foreign key on the role, as the
    * shipped schemas' `fk_iam_assignments_role` is.
@@ -2028,26 +2029,15 @@ export class IamDrizzleAdapter<
     const perInsert = this._grantsPerInsert()
     // INFO: MySQL has no `RETURNING`; `null` tells the engine to leave `changed` unset.
     if (this._dialect === 'mysql') {
-      // With no `RETURNING`, what this call stores is each grant not held before it, or held and ended, so cleared
-      // above: a refusal takes them as it does on the other dialects. Where another writer stored the same grant at the
-      // same moment, so that the insert skipped it, the refusal takes that one too, which only takes access away.
-      const stored: ReturnedTriple[] = rows
-        .filter((_r, index) => {
-          const before = existing[index]
-          return before === undefined || this._hasEnded(before, now)
-        })
-        .map((r) => ({ roleId: r.roleId, scope: r.scope ?? null, subjectId: r.subjectId }))
-      try {
-        for (const part of chunksOf(values, perInsert)) {
-          await this._refusingUnknownRole(() => Promise.resolve(this._insertOrSkip(this._t.assignments, part)))
-        }
-        await this._refuseIfRoleGone(roleIds, stored)
-        await this._refuseRacedGrants(rows, existing, null, now)
-      } catch (err) {
-        await this._deleteWritten(stored).catch(() => undefined)
-        throw err
+      // NOTE: with no `RETURNING`, the rows this call stored cannot be told from another writer's identical ones, which
+      // the insert skips, so none is named: a refusal drops only the grants of a role gone, whoever wrote them. Inside
+      // the batch's own transaction a refusal rolls the rest back.
+      for (const part of chunksOf(values, perInsert)) {
+        await this._refusingUnknownRole(() => Promise.resolve(this._insertOrSkip(this._t.assignments, part)))
       }
-      return { stored, written: null }
+      await this._refuseIfRoleGone(roleIds)
+      await this._refuseRacedGrants(rows, existing, null, now)
+      return { stored: [], written: null }
     }
     // Only the ids: a time column the driver hands over as text this schema cannot read would fail the call after
     // the write landed.
