@@ -293,7 +293,7 @@ With step 5's policy saved, a write is refused unless the check carries `hour`. 
 ### Express
 
 ```ts title="src/server.ts" check=fragment
-import express, { type RequestHandler } from 'express'
+import express from 'express'
 import { iamGuard } from '@gentleduck/iam/server/express'
 import { engine } from './lib/engine'
 
@@ -302,7 +302,7 @@ const app = express()
 // Your own auth: sets req.user from a verified session or JWT.
 app.use(authenticate)
 
-const guard = (action: 'read' | 'delete') => iamGuard(engine, action, 'post') as unknown as RequestHandler
+const guard = (action: 'read' | 'delete') => iamGuard(engine, action, 'post')
 
 app.get('/posts', guard('read'), (_req, res) => { res.json({ posts: [] }) })
 app.delete('/posts/:id', guard('delete'), (_req, res) => { res.json({ deleted: true }) })
@@ -310,7 +310,7 @@ app.delete('/posts/:id', guard('delete'), (_req, res) => { res.json({ deleted: t
 app.listen(3000)
 ```
 
-`iamGuard` reads the user from `req.user.id` and the resource ID from `req.params.id`. It replies 401 when there is no user and 403 when the engine denies. The cast is only for TypeScript: the package does not depend on Express, so it brings its own request type.
+`iamGuard` reads the user from `req.user.id` and the resource ID from `req.params.id`. It replies 401 when there is no user and 403 when the engine denies.
 
 `iamAccessMiddleware(engine)` guards everything behind it in one line instead. It takes the action from the HTTP method and the resource type from the first path segment, so `/posts/1` is checked as `posts`. Name your resources like your URLs, or map them with its `getResource` option.
 

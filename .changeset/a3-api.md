@@ -95,3 +95,15 @@ RFC 3339 text or `null`, never as an epoch number, which is refused. A server th
 out the grants that are not live, as before, and an app whose server keeps no windows may give the adapter
 `storesGrantWindows: false` to save the second request. `GET /subjects/{id}/roles` must always leave them out, since an
 id carries no window.
+
+**The Express gates and admin router mount with no cast, and Vue's `Can` and `Cannot` render with no cast.** The
+gates took the package's own request type, which Express's `Request` does not meet, so TypeScript refused
+`app.get('/x', iamGuard(...))` until it was cast `as unknown as RequestHandler`, and the admin router needed two casts.
+`iamAccessMiddleware` and `iamGuard` now take `ExpressRequestLike`, which Express's own request meets on Express 4 and
+5, and the route handler after a guard keeps the parameter and body types Express reads from its route. The admin
+router's factory returns the router it is handed, so `createAdmin(express.Router)` mounts as it is. The extractors and
+hooks still read the request as `Req`, so code that compiled still does; one whose parameter names Express's `Request`
+now reads it as that, and its siblings read `Req` and `Request` both. The guard's options have a name of their own,
+`IamExpress.IGuardOptions`. `createIamVueAccess` typed `Can` and `Cannot` as `unknown`, so `h(Can, ...)` needed `Can as
+Component`; they are now Vue components whose props are the permission, so `h()` and a template take them as they are
+and check `action`, `resource` and `scope`. Nothing to change in an app, though it may drop those casts.

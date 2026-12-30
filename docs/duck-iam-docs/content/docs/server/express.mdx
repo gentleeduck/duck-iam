@@ -61,26 +61,9 @@ app.delete('/posts/:id', iamGuard(engine, 'delete', 'post', {
 ```
 </Steps>
 
-<Callout tone="info" title="In TypeScript, cast where you mount">
-The package does not depend on Express, so its request and response types are its own, and Express's `Request` is not assignable to them. The examples that show only a mount leave the cast out. The whole ones show it, and so does the nested route under `iamGuard`, whose handler reads the route's parameters: there the cast names them, so `req.params.orgId` is text. It changes nothing at runtime.
+<Callout tone="info" title="Typed for Express">
+The gates take Express's own request, and the admin router hands back the router you give it, so both mount with no cast, on Express 4 or 5. An extractor or a hook reads the request as the package's `Req` type, where a field your app adds, such as `req.session`, is `unknown`. Give its parameter Express's type, as `(req: Request) => ...`, and it reads the request as that, while the options you leave unannotated read it as `Req & Request`.
 </Callout>
-
-```ts check=fragment
-import express, { type RequestHandler, type Router } from 'express'
-import { type ExpressRouterLike, iamAdminRouter, iamGuard } from '@gentleduck/iam/server/express'
-
-app.delete('/posts/:id', iamGuard(engine, 'delete', 'post') as unknown as RequestHandler, deletePostHandler)
-
-// The admin router takes it twice: for the router it fills, and for the one it returns.
-const createAdmin = iamAdminRouter(engine, {
-  authorize: async (req) =>
-    req.user && !req.user.actingAs && (await engine.can(req.user.id, 'manage', { type: 'access-admin', attributes: {} }))
-      ? { id: req.user.id }
-      : false,
-})
-// The router reads the body express.json() parsed.
-app.use('/access-admin', express.json(), createAdmin(() => express.Router() as unknown as ExpressRouterLike) as unknown as Router)
-```
 
 ## Guard a route
 
@@ -154,7 +137,7 @@ app.delete(
       const post = found?.orgId === scope ? found : null
       return { ownerId: post?.ownerId ?? null, status: post?.status ?? null }
     },
-  }) as unknown as RequestHandler<{ orgId: string; postId: string }>,
+  }),
   async (req, res) => {
     // With no rule on its attributes, the guard allows a post it did not find, so this lookup keeps another org's out.
     const post = await posts.find({ orgId: req.params.orgId, id: req.params.postId })
@@ -220,11 +203,14 @@ export function iamAccessMiddleware<
   TResource extends string = string,
   TRole extends string = string,
   TScope extends string = string,
+  TReq extends object = Req,
 >(
   engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
-  opts?: IamExpress.IOptions<TScope, TAction, TResource>,
-): (req: Req, res: Res, next: Next) => void
+  opts?: IamExpress.IOptions<TScope, TAction, TResource, TReq>,
+): (req: ExpressRequestLike, res: Res, next: Next) => void
 ```
+
+The middleware takes Express's own request, `ExpressRequestLike`, and hands each option below the request as `Req & TReq`. `TReq` is `Req` unless an option's parameter names another type, such as Express's `Request`.
 
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -257,20 +243,24 @@ export function iamGuard<
   TResource extends string = string,
   TRole extends string = string,
   TScope extends string = string,
+  TReq extends object = Req,
 >(
   engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
   action: TAction,
   resourceType: TResource,
-  opts?: Pick<IamExpress.IOptions<TScope>, 'getUserId' | 'getEnvironment' | 'onDenied' | 'onError'> & {
-    scope?: TScope
-    getScope?: (req: Req) => TScope | undefined
-    getResourceId?: (req: Req) => string | undefined
-    getResourceAttributes?: (
-      req: Req,
-      ctx: IamResourceAttributesContext<TAction, TResource, TScope>,
-    ) => Readonly<IamPrimitives.Attributes> | Promise<Readonly<IamPrimitives.Attributes>>
-  },
-): (req: Req, res: Res, next: Next) => void
+  opts?: IamExpress.IGuardOptions<TScope, TAction, TResource, TReq>,
+): (req: ExpressRequestLike, res: Res, next: Next) => void
+
+interface IGuardOptions<TScope, TAction, TResource, TReq>
+  extends Pick<IOptions<TScope, TAction, TResource, TReq>, 'getUserId' | 'getEnvironment' | 'onDenied' | 'onError'> {
+  scope?: TScope
+  getScope?: (req: Req & TReq) => TScope | undefined
+  getResourceId?: (req: Req & TReq) => string | undefined
+  getResourceAttributes?: (
+    req: Req & TReq,
+    ctx: IamResourceAttributesContext<TAction, TResource, TScope>,
+  ) => Readonly<IamPrimitives.Attributes> | Promise<Readonly<IamPrimitives.Attributes>>
+}
 ```
 
 `getUserId`, `getEnvironment`, `onDenied` and `onError` are the middleware's own. There is no `getAction` and no `getResource`, because the action and the resource type are the arguments. The rest of the request is named by four options of the guard itself:
@@ -317,7 +307,6 @@ The default `getEnvironment` is `iamExtractEnvironment` applied directly to the 
 Opt in explicitly, after configuring Express's own `trust proxy` so `req.ip` is a value you believe:
 
 ```ts
-import type { RequestHandler } from 'express'
 import { iamAccessMiddleware } from '@gentleduck/iam/server/express'
 import { iamExtractEnvironment } from '@gentleduck/iam/server/generic'
 
@@ -326,14 +315,14 @@ app.set('trust proxy', 1)
 
 app.use(iamAccessMiddleware(engine, {
   getEnvironment: (req) => iamExtractEnvironment(req, { trustProxy: true }),
-}) as unknown as RequestHandler)
+}))
 ```
 
 Under `trustProxy` the Express request is read from `req.ip` alone, through the same normaliser as every adapter's, which writes the address in one spelling (`::ffff:1.2.3.4` becomes `1.2.3.4`, a port comes off). When `req.ip` is undefined, as on a Unix socket or once the client has gone, `ip` stays undefined. Up to 6.0.0 it then fell back to the leftmost `x-forwarded-for` hop, which the client writes. The full decision path is on the [generic helpers page](/duck-iam/server/generic#forwarded-ip-normalisation).
 
 ## Admin router
 
-`iamAdminRouter` returns a factory that takes the Express `Router` constructor, so nothing imports Express at runtime.
+`iamAdminRouter` returns a factory that takes the Express `Router` constructor, so nothing imports Express at runtime. The factory fills the router `Router` makes and returns it, so Express mounts it as it is.
 
 ```ts check=excerpt
 export function iamAdminRouter<
@@ -341,16 +330,17 @@ export function iamAdminRouter<
   TResource extends string = string,
   TRole extends string = string,
   TScope extends string = string,
+  TReq extends object = Req,
 >(
   engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
-  opts: IamExpress.IAdminRouterOptions,
-): (Router: () => ExpressRouterLike) => ExpressRouterLike
+  opts: IamExpress.IAdminRouterOptions<TReq>,
+): <TRouter extends ExpressRouterLike>(Router: () => TRouter) => TRouter
 ```
 
 ```ts check=fragment
-import express, { type Router } from 'express'
+import express from 'express'
 import rateLimit from 'express-rate-limit'
-import { type ExpressRouterLike, iamAdminRouter } from '@gentleduck/iam/server/express'
+import { iamAdminRouter } from '@gentleduck/iam/server/express'
 
 const adminLimiter = rateLimit({ windowMs: 60_000, max: 30 })
 
@@ -370,7 +360,7 @@ app.use(
         : false,
     onAdminMutation: (event) => auditLog.write(event),
     redactPath: (p) => p.replace(/(\/subjects\/)[^/]+/, '$1:id'),
-  })(() => express.Router() as unknown as ExpressRouterLike) as unknown as Router,
+  })(express.Router),
 )
 ```
 
@@ -464,7 +454,7 @@ A blank subject id is refused here with 401, not by the engine, which would take
 Send real requests through the app, with the engine on a [memory adapter](/duck-iam/adapters/memory) and `cacheTTL: 0`. A guard reads the id only from a route Express runs it on, so a hand-made `req` passed to the guard is refused; go through the router. With `supertest`:
 
 ```ts check=needs-module:supertest
-import express, { type RequestHandler } from 'express'
+import express from 'express'
 import request from 'supertest'
 import { it } from 'vitest'
 import { IamEngine } from '@gentleduck/iam'
@@ -485,7 +475,7 @@ function makeApp(userId?: string) {
     req.user = userId ? { id: userId } : undefined
     next()
   })
-  app.delete('/posts/:id', iamGuard(engine, 'delete', 'post') as unknown as RequestHandler, (_req, res) => res.status(204).end())
+  app.delete('/posts/:id', iamGuard(engine, 'delete', 'post'), (_req, res) => res.status(204).end())
   return app
 }
 
@@ -505,9 +495,12 @@ Test the denies your policies hold, such as a ban, as well as the allows.
 | `iamAccessMiddleware(engine, opts?)` | function | Blanket middleware with inferred action and resource |
 | `iamGuard(engine, action, resourceType, opts?)` | function | Per-route middleware with a fixed action and resource |
 | `iamAdminRouter(engine, opts)` | function | `(Router) => router` factory for the seven admin endpoints |
-| `IamExpress.IOptions<TScope, TAction, TResource>` | interface | Options for the middleware; the guard takes four of them |
-| `IamExpress.IAdminAuthorize` | type | `(req) => IamAdminAuthzAnswer \| Promise<IamAdminAuthzAnswer>`: an actor, a boolean, or nothing |
-| `IamExpress.IAdminRouterOptions` | interface | `authorize` plus `onUnauthorized`, `onError`, `onAdminMutation`, `getMutationActor`, and `IamAdminAudit.IOptions` |
+| `IamExpress.IOptions<TScope, TAction, TResource, TReq>` | interface | Options for the middleware; the guard takes four of them |
+| `IamExpress.IGuardOptions<TScope, TAction, TResource, TReq>` | interface | Options for the guard: those four, `scope`, `getScope`, `getResourceId` and `getResourceAttributes` |
+| `IamExpress.IAdminAuthorize<TReq>` | type | `(req) => IamAdminAuthzAnswer \| Promise<IamAdminAuthzAnswer>`: an actor, a boolean, or nothing |
+| `IamExpress.IAdminRouterOptions<TReq>` | interface | `authorize` plus `onUnauthorized`, `onError`, `onAdminMutation`, `getMutationActor`, and `IamAdminAudit.IOptions` |
+| `Req` | interface | The request as an option reads it, with what `TReq` adds when an option's parameter names another type |
+| `ExpressRequestLike` | interface | The request a gate and the admin router take; Express's own `Request`, 4 or 5, is one |
 
 ```ts
 import type { IamExpress } from '@gentleduck/iam/server/express'

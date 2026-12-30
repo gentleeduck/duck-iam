@@ -429,8 +429,8 @@ Use it for environment promotion, GitOps-style policy review, disaster recovery,
 The shipped admin routers refuse to be constructed without an `authorize` callback:
 
 ```ts check=fragment
-import express, { type Router } from 'express'
-import { type ExpressRouterLike, iamAdminRouter } from '@gentleduck/iam/server/express'
+import express from 'express'
+import { iamAdminRouter } from '@gentleduck/iam/server/express'
 
 app.use(
   '/api/access-admin',
@@ -444,13 +444,11 @@ app.use(
       req.user && !req.user.actingAs && (await engine.can(req.user.id, 'manage', { type: 'access-admin', attributes: {} }))
         ? { id: req.user.id }
         : false,
-  })(() => express.Router() as unknown as ExpressRouterLike) as unknown as Router,
+  })(express.Router),
 )
 ```
 
 `authorize` asks the engine rather than reading a role off the session, so a suspended admin cannot lift her own suspension, and it refuses a session in which support acts as someone else. Without `express.json()` every write answers 400.
-
-In TypeScript the two routers need a cast each: see [the Express page](/duck-iam/server/express).
 
 Omitting it throws at boot: the coded `IamError` `IAM_SERVER_ADMIN_AUTHORIZE_REQUIRED` (`meta: { framework: 'express', fn: 'iamAdminRouter' }` - `framework`/`fn` vary by binding).
 

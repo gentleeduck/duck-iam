@@ -294,7 +294,7 @@ app.use('/access-admin', iamAdminRouter(engine, {
 
 `iamGuard` is the same shape with `action` and `resourceType` fixed and the resource id read from `req.params?.id`, or the route's wildcard, of the route running the guard; mounted with `app.use` it has no such route and needs `getResourceId` (§2.7). Its options are four of the middleware's, `getUserId`, `getEnvironment`, `onDenied` and `onError`, plus `scope`, `getScope`, `getResourceId` and `getResourceAttributes` (§2.6 to §2.8).
 
-In TypeScript the gates need a cast where they are mounted: `iamGuard(engine, 'delete', 'post') as unknown as RequestHandler`. The package does not depend on Express, so `Req`, `Res` and `ExpressRouterLike` are its own small types, and Express's `Request` is not assignable to `Req`. The examples here leave the cast out; it changes nothing at runtime.
+The gates mount on Express 4 or 5 with no cast. The package does not depend on Express, so its types are its own: a gate takes `ExpressRequestLike`, which Express's `Request` meets, and the admin router's factory returns the router it is handed. An extractor or hook reads the request as `Req & TReq`. `TReq` is `Req` unless one names another type as its parameter's, such as Express's `Request`, so the others still read `Req`'s fields. `ExpressRequestLike` names no `params`, `body` or `query`, since Express infers a route's parameter and body types from every handler on it, and the handler after a guard would lose its own.
 
 Three express-specific decisions:
 

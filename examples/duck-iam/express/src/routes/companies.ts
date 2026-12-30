@@ -8,7 +8,7 @@ import { iamGuard } from '@gentleduck/iam/server/express'
 import { eq } from 'drizzle-orm'
 import { type Request, type Response, Router } from 'express'
 import { db } from '../db'
-import { asHandler, paramId } from '../express-adapt'
+import { paramId } from '../express-adapt'
 import { sessionOf } from '../session'
 
 // IAM only checks the action/resource grant, not which row `:id` names — a company-acme viewer
@@ -27,7 +27,7 @@ export function companiesRouter(engine: AppEngine, auth: AppAuth) {
   const getUserId = (req: object) => sessionOf(req)?.id ?? null
   const getScope = (req: object) => sessionOf(req)?.companyId ?? undefined
 
-  router.get('/:id', asHandler(iamGuard(engine, 'read', 'companies', { getUserId, getScope })), async (req, res) => {
+  router.get('/:id', iamGuard(engine, 'read', 'companies', { getUserId, getScope }), async (req, res) => {
     if (!isOwnCompany(req, res)) return
     const [row] = await db
       .select()
@@ -38,35 +38,27 @@ export function companiesRouter(engine: AppEngine, auth: AppAuth) {
     res.json(row)
   })
 
-  router.patch(
-    '/:id',
-    asHandler(iamGuard(engine, 'update', 'companies', { getUserId, getScope })),
-    async (req, res) => {
-      if (!isOwnCompany(req, res)) return
-      const name = readTrimmedString(req.body, 'name')
-      if (!name) return res.status(400).json({ error: 'name required' })
-      await db
-        .update(companies)
-        .set({ name })
-        .where(eq(companies.id, paramId(req)))
-      res.json({ ok: true })
-    },
-  )
+  router.patch('/:id', iamGuard(engine, 'update', 'companies', { getUserId, getScope }), async (req, res) => {
+    if (!isOwnCompany(req, res)) return
+    const name = readTrimmedString(req.body, 'name')
+    if (!name) return res.status(400).json({ error: 'name required' })
+    await db
+      .update(companies)
+      .set({ name })
+      .where(eq(companies.id, paramId(req)))
+    res.json({ ok: true })
+  })
 
-  router.delete(
-    '/:id',
-    asHandler(iamGuard(engine, 'delete', 'companies', { getUserId, getScope })),
-    async (req, res) => {
-      if (!isOwnCompany(req, res)) return
-      // Postgres would refuse this with an unhandled FK-violation 500 anyway (see deletion-guards.ts);
-      // check first so the caller gets a clean, actionable response instead.
-      if (await companyHasUsers(db, paramId(req))) {
-        return res.status(409).json({ error: 'cannot delete a company that still has users' })
-      }
-      await db.delete(companies).where(eq(companies.id, paramId(req)))
-      res.json({ ok: true })
-    },
-  )
+  router.delete('/:id', iamGuard(engine, 'delete', 'companies', { getUserId, getScope }), async (req, res) => {
+    if (!isOwnCompany(req, res)) return
+    // Postgres would refuse this with an unhandled FK-violation 500 anyway (see deletion-guards.ts);
+    // check first so the caller gets a clean, actionable response instead.
+    if (await companyHasUsers(db, paramId(req))) {
+      return res.status(409).json({ error: 'cannot delete a company that still has users' })
+    }
+    await db.delete(companies).where(eq(companies.id, paramId(req)))
+    res.json({ ok: true })
+  })
 
   return router
 }

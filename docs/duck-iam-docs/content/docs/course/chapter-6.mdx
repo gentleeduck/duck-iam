@@ -99,7 +99,7 @@ Write `deny when environment.ip in BLOCKLIST` on a default wiring and it never f
     <PackageManagerTabs bun="bun add express" npm="npm i express" pnpm="pnpm add express" yarn="yarn add express" />
 
     ```ts title="src/server.ts" check=fragment
-    import express, { type RequestHandler, type Router } from 'express'
+    import express from 'express'
     import { engine, seeded } from './access'
 
     // What your auth layer puts on the request.
@@ -131,14 +131,12 @@ Write `deny when environment.ip in BLOCKLIST` on a default wiring and it never f
     const documentGuard = (action: 'read' | 'update' | 'delete') =>
       iamGuard(engine, action, 'document', {
         getScope: (req) => req.params?.team,
-      }) as unknown as RequestHandler
+      })
 
     app.get('/teams/:team/documents/:id', documentGuard('read'), getDocument)
     app.patch('/teams/:team/documents/:id', documentGuard('update'), updateDocument)
     app.delete('/teams/:team/documents/:id', documentGuard('delete'), deleteDocument)
     ```
-
-    The cast is only for TypeScript: the package does not depend on Express, so it brings its own request type.
 
     The team in the path is only a claim: Bob writes it himself, and he can name `acme.design` for a document of another team. The document must belong to the team it is checked in, and chapter 5's `tenantIsolation` holds it there. It denies when the document's own `teamId`, which chapter 4's `beforeEvaluate` hook loads, is not the scope.
 
@@ -170,7 +168,7 @@ Write `deny when environment.ip in BLOCKLIST` on a default wiring and it never f
       },
       getScope: (req) => req.params?.team,
       onDenied: (_req, res) => res.status(403).json({ error: 'Forbidden' }),
-    }) as unknown as RequestHandler)
+    }))
     ```
 
     `req.path` is the path as the client wrote it, while Express hands the route `:id` decoded. Read raw, `/documents/doc%2D3` would be checked as the document `doc%2D3`, which no deny or revoke names, and served as `doc-3`. So the reader decodes the path once and refuses one a router could read another way, as the default reader does. Express serves `/teams/acme.eng/DOCUMENTS/doc-3` from the documents routes. A `getResource` that compared the segment as written would check that request as the team, and no document policy would run: Bob would read Alice's draft. A segment the app has no route for, such as `members`, is checked as `unknown`, which the engine always refuses, so a route you add later is closed until you name it here.
@@ -367,7 +365,7 @@ If the subject or the policies fail to load, the whole map comes back all-`false
 `engine.admin` writes policies, roles and assignments straight to the adapter. Exposing it over HTTP is exactly as dangerous as it sounds, so the router refuses to be constructed without an `authorize` callback.
 
 ```ts title="src/server.ts" check=fragment
-import { type ExpressRouterLike, iamAdminRouter } from '@gentleduck/iam/server/express'
+import { iamAdminRouter } from '@gentleduck/iam/server/express'
 
 const createAdmin = iamAdminRouter(engine, {
   // The engine decides who is an admin, so a suspension or a ban applies here too. An acting session never gets in.
@@ -378,10 +376,10 @@ const createAdmin = iamAdminRouter(engine, {
   onAdminMutation: (event) => auditLog.write(event),
   redactPath: (path) => path.replace(/(\/subjects\/)[^/]+/, '$1:id'),
 })
-app.use('/api/iam-admin', createAdmin(() => express.Router() as unknown as ExpressRouterLike) as unknown as Router)
+app.use('/api/iam-admin', createAdmin(express.Router))
 ```
 
-`iamAdminRouter(engine, opts)` returns a function that takes Express's `Router`, so the package never imports Express itself. In plain JavaScript you can leave the casts out. The routes it mounts:
+`iamAdminRouter(engine, opts)` returns a function that takes Express's `Router`, so the package never imports Express itself. It fills the router `Router` makes and hands it back for Express to mount. The routes it mounts:
 
 | Method and path | Calls | Body |
 | --- | --- | --- |

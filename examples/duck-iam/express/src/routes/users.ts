@@ -8,7 +8,7 @@ import { iamGuard } from '@gentleduck/iam/server/express'
 import { and, eq } from 'drizzle-orm'
 import { Router } from 'express'
 import { db } from '../db'
-import { asHandler, paramId } from '../express-adapt'
+import { paramId } from '../express-adapt'
 import { sessionOf } from '../session'
 
 export function usersRouter(engine: AppEngine, auth: AppAuth) {
@@ -17,14 +17,14 @@ export function usersRouter(engine: AppEngine, auth: AppAuth) {
   const getUserId = (req: object) => sessionOf(req)?.id ?? null
   const getScope = (req: object) => sessionOf(req)?.companyId ?? undefined
 
-  router.get('/', asHandler(iamGuard(engine, 'read', 'users', { getUserId, getScope })), async (req, res) => {
+  router.get('/', iamGuard(engine, 'read', 'users', { getUserId, getScope }), async (req, res) => {
     const companyId = sessionOf(req)?.companyId
     const rows = companyId ? await db.select().from(users).where(eq(users.companyId, companyId)) : []
     res.json(rows)
   })
 
   // Same tenant-filter reasoning as companies.ts: the row's companyId must match too.
-  router.get('/:id', asHandler(iamGuard(engine, 'read', 'users', { getUserId, getScope })), async (req, res) => {
+  router.get('/:id', iamGuard(engine, 'read', 'users', { getUserId, getScope }), async (req, res) => {
     const companyId = sessionOf(req)?.companyId
     if (!companyId) return res.status(404).json({ error: 'not found' })
     const [row] = await db
@@ -39,13 +39,11 @@ export function usersRouter(engine: AppEngine, auth: AppAuth) {
   // `deny-self-account-delete` blocks this when the target row is the caller's own.
   router.delete(
     '/:id',
-    asHandler(
-      iamGuard(engine, 'delete', 'users', {
-        getUserId,
-        getScope,
-        getResourceAttributes: (req) => ({ id: req.params?.id ?? '' }),
-      }),
-    ),
+    iamGuard(engine, 'delete', 'users', {
+      getUserId,
+      getScope,
+      getResourceAttributes: (req) => ({ id: req.params?.id ?? '' }),
+    }),
     async (req, res) => {
       const companyId = sessionOf(req)?.companyId
       if (!companyId) return res.status(404).json({ error: 'not found' })
@@ -59,29 +57,25 @@ export function usersRouter(engine: AppEngine, auth: AppAuth) {
     },
   )
 
-  router.post(
-    '/:id/role',
-    asHandler(iamGuard(engine, 'manageRoles', 'users', { getUserId, getScope })),
-    async (req, res) => {
-      const roleId = readString(req.body, 'roleId')
-      const session = sessionOf(req)
-      const scope = session?.companyId
-      if (!isAppRole(roleId)) return res.status(400).json({ error: `roleId must be one of ${access.roles.join(', ')}` })
-      if (!session || !scope) return res.status(400).json({ error: 'caller has no company scope' })
-      const [target] = await db
-        .select({ id: users.id })
-        .from(users)
-        .where(and(eq(users.id, paramId(req)), eq(users.companyId, scope)))
-        .limit(1)
-      if (!target) return res.status(404).json({ error: 'not found' })
-      // The guard above only asked whether the caller manages roles at all. The role-ceiling
-      // policy, which setRole asks, refuses a role or a user ranked at or above the caller.
-      if (!(await setRole(engine, session.id, paramId(req), roleId, scope))) {
-        return res.status(403).json({ error: 'you can only grant or take away roles ranked below your own' })
-      }
-      res.json({ ok: true, userId: paramId(req), roleId, scope })
-    },
-  )
+  router.post('/:id/role', iamGuard(engine, 'manageRoles', 'users', { getUserId, getScope }), async (req, res) => {
+    const roleId = readString(req.body, 'roleId')
+    const session = sessionOf(req)
+    const scope = session?.companyId
+    if (!isAppRole(roleId)) return res.status(400).json({ error: `roleId must be one of ${access.roles.join(', ')}` })
+    if (!session || !scope) return res.status(400).json({ error: 'caller has no company scope' })
+    const [target] = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(and(eq(users.id, paramId(req)), eq(users.companyId, scope)))
+      .limit(1)
+    if (!target) return res.status(404).json({ error: 'not found' })
+    // The guard above only asked whether the caller manages roles at all. The role-ceiling
+    // policy, which setRole asks, refuses a role or a user ranked at or above the caller.
+    if (!(await setRole(engine, session.id, paramId(req), roleId, scope))) {
+      return res.status(403).json({ error: 'you can only grant or take away roles ranked below your own' })
+    }
+    res.json({ ok: true, userId: paramId(req), roleId, scope })
+  })
 
   return router
 }

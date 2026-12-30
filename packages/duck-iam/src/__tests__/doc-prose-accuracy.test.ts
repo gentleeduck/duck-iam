@@ -1587,13 +1587,28 @@ describe("the skill's weekend policy denies only the weekend", () => {
   })
 })
 
-// The Express nested route passed the guard to Express uncast, so it did not type-check: Express's Request is not the
-// package's, and the handler's req.params had no orgId or postId.
-describe("the Express nested route types its handler's parameters", () => {
-  it('casts the guard with the route parameters, and the callout says so', () => {
+// The gates took the package's own request type, which Express's Request did not meet, so the pages cast each mount.
+// They mount as they are now, and the handler after a guard keeps the parameters Express reads from its route: see
+// src/server/express/__tests__/express-mount-types.test.ts.
+describe('the Express pages mount the gates with no cast', () => {
+  it('passes the nested route its guard as it is, and no page tells the reader to cast', () => {
     const page = read('docs/duck-iam-docs/content/docs/server/express.mdx')
     const code = codeBlocks(page).find((c) => c.includes("'/orgs/:orgId/posts/:postId'")) ?? ''
-    expect(code).toContain('}) as unknown as RequestHandler<{ orgId: string; postId: string }>,')
-    expect(page).not.toContain('The examples on this page leave the cast out. It changes nothing at runtime.')
+    expect(code).toContain('getScope: (req) => req.params?.orgId,')
+    expect(code).toContain('const post = await posts.find({ orgId: req.params.orgId, id: req.params.postId })')
+    const pages = [
+      'docs/duck-iam-docs/content/docs/server/express.mdx',
+      'docs/duck-iam-docs/content/docs/course/chapter-6.mdx',
+      'docs/duck-iam-docs/content/docs/core/cross-policy.mdx',
+      'docs/duck-iam-docs/content/docs/guides/index.mdx',
+      'docs/duck-iam-docs/content/docs/guides/production.mdx',
+      'docs/duck-iam-docs/content/docs/advanced/engine/admin.mdx',
+      'docs/duck-iam-docs/content/docs/client/vue.mdx',
+      'packages/duck-iam/README.md',
+      'packages/duck-iam/docs/reference/server.md',
+      'skills/duck-iam/SKILL.md',
+    ]
+    const cast = /as unknown as (RequestHandler|Router|ExpressRouterLike)\b|\bas Component\b|need(s)? a cast|cast where/
+    expect(pages.filter((f) => cast.test(read(f)))).toEqual([])
   })
 })

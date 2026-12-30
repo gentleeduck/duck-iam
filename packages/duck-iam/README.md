@@ -42,14 +42,21 @@ import { createIam } from '@gentleduck/iam/core'
 import { IamMemoryAdapter } from '@gentleduck/iam/adapters/memory'
 
 const access = createIam({
-  actions: ['create', 'read', 'update', 'delete'] as const,
-  resources: ['post', 'comment', 'user'] as const,
+  actions: ['create', 'read', 'update', 'delete', 'manage'] as const,
+  resources: ['post', 'comment', 'user', 'access-admin'] as const,
   roles: ['viewer', 'editor', 'admin'] as const,
 })
 
 const viewer = access.defineRole('viewer').grant('read', 'post').grant('read', 'comment').build()
 const editor = access.defineRole('editor').inherits('viewer').grant('update', 'post').build()
-const admin = access.defineRole('admin').inherits('editor').grantCRUD('post').grantCRUD('comment').build()
+// `manage` on `access-admin` is what the admin router below asks for.
+const admin = access
+  .defineRole('admin')
+  .inherits('editor')
+  .grantCRUD('post')
+  .grantCRUD('comment')
+  .grant('manage', 'access-admin')
+  .build()
 
 const policy = access
   .definePolicy('blog')
@@ -171,11 +178,15 @@ The engine is about 31 KB gzipped, and each adapter or server integration adds
 
 ### Server middleware
 
-```typescript check=fragment
-// Express - the casts are for TypeScript: the package does not depend on Express's types
-import express, { type RequestHandler, type Router } from 'express'
-import { type ExpressRouterLike, iamGuard, iamAdminRouter } from '@gentleduck/iam/server/express'
-app.delete('/posts/:id', iamGuard(engine, 'delete', 'post') as unknown as RequestHandler, handler)
+```typescript
+// Express, with the quick start's engine
+import express from 'express'
+import { iamAdminRouter, iamGuard } from '@gentleduck/iam/server/express'
+
+const app = express()
+app.delete('/posts/:id', iamGuard(engine, 'delete', 'post'), (req, res) => {
+  res.json({ deleted: req.params.id })
+})
 // The admin router reads and writes the whole store: platform admins only. Ask the engine, with no scope, so a ban
 // on the admin applies, and refuse a session acting as someone else.
 const adminRouter = iamAdminRouter(engine, {
@@ -184,8 +195,10 @@ const adminRouter = iamAdminRouter(engine, {
       ? { id: req.user.id }
       : false,
 })
-app.use('/admin', express.json(), adminRouter(() => express.Router() as unknown as ExpressRouterLike) as unknown as Router)
+app.use('/admin', express.json(), adminRouter(express.Router))
+```
 
+```typescript check=fragment
 // Hono
 import { iamGuard, iamBindAdminRouter } from '@gentleduck/iam/server/hono'
 app.delete('/posts/:id', iamGuard(engine, 'delete', 'post'), handler)

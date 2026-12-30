@@ -8,7 +8,7 @@ import { iamGuard } from '@gentleduck/iam/server/express'
 import { and, eq } from 'drizzle-orm'
 import { Router } from 'express'
 import { db } from '../db'
-import { asHandler, paramId } from '../express-adapt'
+import { paramId } from '../express-adapt'
 import { sessionOf } from '../session'
 
 export function ordersRouter(engine: AppEngine, auth: AppAuth) {
@@ -17,13 +17,13 @@ export function ordersRouter(engine: AppEngine, auth: AppAuth) {
   const getUserId = (req: object) => sessionOf(req)?.id ?? null
   const getScope = (req: object) => sessionOf(req)?.companyId ?? undefined
 
-  router.get('/', asHandler(iamGuard(engine, 'read', 'orders', { getUserId, getScope })), async (req, res) => {
+  router.get('/', iamGuard(engine, 'read', 'orders', { getUserId, getScope }), async (req, res) => {
     const companyId = sessionOf(req)?.companyId
     const rows = companyId ? await db.select().from(orders).where(eq(orders.companyId, companyId)) : []
     res.json(rows)
   })
 
-  router.post('/', asHandler(iamGuard(engine, 'create', 'orders', { getUserId, getScope })), async (req, res) => {
+  router.post('/', iamGuard(engine, 'create', 'orders', { getUserId, getScope }), async (req, res) => {
     const session = sessionOf(req)
     const productId = readString(req.body, 'productId')
     const quantity = readInt(req.body, 'quantity', 1)
@@ -43,7 +43,7 @@ export function ordersRouter(engine: AppEngine, auth: AppAuth) {
     res.status(201).json({ id, companyId: session.companyId, ownerId: session.id, productId, quantity })
   })
 
-  router.patch('/:id', asHandler(iamGuard(engine, 'update', 'orders', { getUserId, getScope })), async (req, res) => {
+  router.patch('/:id', iamGuard(engine, 'update', 'orders', { getUserId, getScope }), async (req, res) => {
     const companyId = sessionOf(req)?.companyId
     if (!companyId) return res.status(404).json({ error: 'not found' })
     const status = readString(req.body, 'status')
@@ -59,7 +59,7 @@ export function ordersRouter(engine: AppEngine, auth: AppAuth) {
     res.json({ ok: true })
   })
 
-  router.delete('/:id', asHandler(iamGuard(engine, 'delete', 'orders', { getUserId, getScope })), async (req, res) => {
+  router.delete('/:id', iamGuard(engine, 'delete', 'orders', { getUserId, getScope }), async (req, res) => {
     const companyId = sessionOf(req)?.companyId
     if (!companyId) return res.status(404).json({ error: 'not found' })
     const deleted = await db

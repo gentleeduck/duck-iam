@@ -273,10 +273,8 @@ Without Redis, keep `cacheTTL` short instead. In a Next app, keep one engine per
 #### Express
 
 ```ts check=fragment
-import express, { type RequestHandler, type Router } from 'express'
-import { type ExpressRouterLike, iamAccessMiddleware, iamAdminRouter, iamGuard } from '@gentleduck/iam/server/express'
-
-// The package's request types are its own, so cast where you mount. It changes nothing at runtime.
+import express from 'express'
+import { iamAccessMiddleware, iamAdminRouter, iamGuard } from '@gentleduck/iam/server/express'
 
 // Either one middleware for a whole mount. It reads the resource from the path below the mount point:
 // `/api/posts/1` is the type `posts` with the id `1`, so a role or policy written on `post` never applies here.
@@ -285,10 +283,10 @@ import { type ExpressRouterLike, iamAccessMiddleware, iamAdminRouter, iamGuard }
 app.use('/api', iamAccessMiddleware(engine, {
   getUserId: req => req.user?.id ?? null,
   getScope: req => sessionOrg(req), // the org your session signed the person into, never one the request names
-}) as unknown as RequestHandler)
+}))
 
 // Or a guard per route, which names the type itself. On a route under both, each must allow.
-app.delete('/posts/:id', iamGuard(engine, 'delete', 'post') as unknown as RequestHandler, handler)
+app.delete('/posts/:id', iamGuard(engine, 'delete', 'post'), handler)
 
 // Admin API. It reads and writes the whole store: any subject, role and scope, every tenant's roles and
 // policies, and a DELETE that revokes a role in every scope. So admit platform admins only. `authorize` asks
@@ -304,7 +302,7 @@ const createAdmin = iamAdminRouter(engine, {
 })
 // Mount it outside the middleware's path, or the middleware checks these requests as the type `access-admin`
 // first. The router reads the body express.json() parsed: without a body parser every write answers 400.
-app.use('/access-admin', express.json(), createAdmin(() => express.Router() as unknown as ExpressRouterLike) as unknown as Router)
+app.use('/access-admin', express.json(), createAdmin(express.Router))
 ```
 
 **Where the scope comes from.** The scope names the org whose grants apply, so take it from the session. A scope the request names, in the path, a header, the query or the body, is only a claim: the client picks it, and picks an org where it holds a role. And the row must belong to the scope it is checked in. The middleware and the guards name a row by its id and never load it, so they cannot see which org it is in. When a route acts on a row, load the row inside the scope, compare its own org with the scope exactly, as text, and answer 404 when the row is missing or its org differs.

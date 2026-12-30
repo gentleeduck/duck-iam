@@ -144,7 +144,6 @@ const contentSafety = definePolicy('content-safety')
 The server integrations send no `hour`, so every check they make is outside the hours until you add it. Add it in `getEnvironment`, on the business's clock, since the engine knows no time zone:
 
 ```ts
-import type { RequestHandler } from 'express'
 import { iamAccessMiddleware } from '@gentleduck/iam/server/express'
 import { iamExtractEnvironment } from '@gentleduck/iam/server/generic'
 
@@ -153,7 +152,7 @@ const businessHour = (timeZone: string, at = new Date()): number =>
 
 app.use('/api', iamAccessMiddleware(engine, {
   getEnvironment: (req) => ({ ...iamExtractEnvironment(req), hour: businessHour('Europe/Berlin') }),
-}) as unknown as RequestHandler)
+}))
 ```
 
 A check your own code makes with `engine.can()` passes the `environment` itself. The [`beforeEvaluate` hook](/duck-iam/advanced/engine/hooks#beforeevaluate) adds `hour` to every check, whoever makes it.

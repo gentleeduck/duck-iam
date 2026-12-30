@@ -421,6 +421,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `server/__tests__/guard-wildcard-id.test.ts` | 159 | the Express guard reads the id a wildcard route matched |
 | `server/__tests__/proceed-runs-outside-the-guard.test.ts` | 6 | an error from downstream is the framework’s, not the guard’s |
 | `server/__tests__/unknown-option-keys.test.ts` | 84 | every server integration refuses an option key it does not read |
+| `server/express/__tests__/express-mount-types.test.ts` | 7 | the Express gates mount on Express with no cast |
 | `server/express/__tests__/express-path-bypass.test.ts` | 39 | iamAccessMiddleware refuses a path it cannot map, even for a wildcard admin |
 | `server/express/__tests__/express.test.ts` | 293 | iamAccessMiddleware (express) |
 | `server/generic/__tests__/admin-audit-target-id.test.ts` | 9 | admin audit targetId is read, not asserted |
@@ -442,7 +443,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `server/next/__tests__/next-middleware-environment.test.ts` | 8 | createIamNextMiddleware environment |
 | `server/next/__tests__/next-middleware-rule-matching.test.ts` | 63 | next middleware: a string rule pattern matches as a prefix |
 | `server/next/__tests__/next.test.ts` | 63 | withIamAccess |
-| **Subtotal** | **2403** | |
+| **Subtotal** | **2410** | |
 
 ---
 
@@ -510,8 +511,8 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Devtools | 16 | 337 |
 | Invalidators | 16 | 232 |
 | Observability | 3 | 24 |
-| Server | 34 | 2403 |
+| Server | 35 | 2410 |
 | Shared | 12 | 220 |
 | Package surface | 16 | 249 |
 | Other | 1 | 4 |
-| **Total** | **396** | **14189** |
+| **Total** | **397** | **14196** |

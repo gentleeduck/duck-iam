@@ -8,7 +8,7 @@ import { iamGuard } from '@gentleduck/iam/server/express'
 import { and, eq } from 'drizzle-orm'
 import { Router } from 'express'
 import { db } from '../db'
-import { asHandler, paramId } from '../express-adapt'
+import { paramId } from '../express-adapt'
 import { sessionOf } from '../session'
 
 export function productsRouter(engine: AppEngine, auth: AppAuth) {
@@ -17,13 +17,13 @@ export function productsRouter(engine: AppEngine, auth: AppAuth) {
   const getUserId = (req: object) => sessionOf(req)?.id ?? null
   const getScope = (req: object) => sessionOf(req)?.companyId ?? undefined
 
-  router.get('/', asHandler(iamGuard(engine, 'read', 'products', { getUserId, getScope })), async (req, res) => {
+  router.get('/', iamGuard(engine, 'read', 'products', { getUserId, getScope }), async (req, res) => {
     const companyId = sessionOf(req)?.companyId
     const rows = companyId ? await db.select().from(products).where(eq(products.companyId, companyId)) : []
     res.json(rows)
   })
 
-  router.post('/', asHandler(iamGuard(engine, 'create', 'products', { getUserId, getScope })), async (req, res) => {
+  router.post('/', iamGuard(engine, 'create', 'products', { getUserId, getScope }), async (req, res) => {
     const session = sessionOf(req)
     const name = readTrimmedString(req.body, 'name')
     const priceCents = readInt(req.body, 'priceCents', 0)
@@ -37,7 +37,7 @@ export function productsRouter(engine: AppEngine, auth: AppAuth) {
   })
 
   // Same tenant-filter reasoning as companies.ts.
-  router.patch('/:id', asHandler(iamGuard(engine, 'update', 'products', { getUserId, getScope })), async (req, res) => {
+  router.patch('/:id', iamGuard(engine, 'update', 'products', { getUserId, getScope }), async (req, res) => {
     const companyId = sessionOf(req)?.companyId
     if (!companyId) return res.status(404).json({ error: 'not found' })
     const patch: { name?: string; priceCents?: number } = {}
@@ -58,20 +58,16 @@ export function productsRouter(engine: AppEngine, auth: AppAuth) {
     res.json({ ok: true })
   })
 
-  router.delete(
-    '/:id',
-    asHandler(iamGuard(engine, 'delete', 'products', { getUserId, getScope })),
-    async (req, res) => {
-      const companyId = sessionOf(req)?.companyId
-      if (!companyId) return res.status(404).json({ error: 'not found' })
-      const deleted = await db
-        .delete(products)
-        .where(and(eq(products.id, paramId(req)), eq(products.companyId, companyId)))
-        .returning({ id: products.id })
-      if (deleted.length === 0) return res.status(404).json({ error: 'not found' })
-      res.json({ ok: true })
-    },
-  )
+  router.delete('/:id', iamGuard(engine, 'delete', 'products', { getUserId, getScope }), async (req, res) => {
+    const companyId = sessionOf(req)?.companyId
+    if (!companyId) return res.status(404).json({ error: 'not found' })
+    const deleted = await db
+      .delete(products)
+      .where(and(eq(products.id, paramId(req)), eq(products.companyId, companyId)))
+      .returning({ id: products.id })
+    if (deleted.length === 0) return res.status(404).json({ error: 'not found' })
+    res.json({ ok: true })
+  })
 
   return router
 }

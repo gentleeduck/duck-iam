@@ -44,7 +44,7 @@ Each pod holds its own LRU caches, so a write through pod A's admin API is invis
 
 ## Wiring it all together
 
-One deployment that uses one of each integration: a Drizzle store, the Express guard and admin router, the Redis invalidator and the metrics aggregator. Every symbol below is a real export; each one's page has its full option table, and [the Express page](/duck-iam/server/express#set-up) says why both mounts need a cast in TypeScript.
+One deployment that uses one of each integration: a Drizzle store, the Express guard and admin router, the Redis invalidator and the metrics aggregator. Every symbol below is a real export, and each one's page has its full option table.
 
 ```ts check=fragment
 import { and, eq, isNull, or } from 'drizzle-orm'
@@ -85,7 +85,7 @@ const engine = new IamEngine({
 
 await engine.preload() // warm the policy and role caches before first request
 
-// 4. request edge (in TypeScript both mounts need a cast, see the Express page)
+// 4. request edge
 // The engine says who is an admin, asked with no scope, so a suspension or a ban applies and an org admin is refused.
 // An impersonated session belongs to the target, so refuse it: support acting as an admin is not an admin.
 const adminIdOf = async (req) =>

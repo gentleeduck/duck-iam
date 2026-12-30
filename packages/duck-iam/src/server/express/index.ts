@@ -49,7 +49,10 @@ import {
   refuseAttributesBesideResource,
 } from '../generic/known-options'
 
-/** Minimal Express request shape. */
+/**
+ * The request as an extractor or a hook reads it. A field your app adds, such as `req.session`, reads as `unknown`;
+ * name Express's own `Request` as the parameter's type to read it as that too.
+ */
 export interface Req {
   method?: string
   path?: string
@@ -61,6 +64,25 @@ export interface Req {
   user?: { id: string; [k: string]: unknown }
   [k: string]: unknown
 }
+/**
+ * The request a gate and the admin router take from Express. Express's own `Request`, 4 or 5, is one, so they mount
+ * with no cast. The gate reads it as {@link Req}, and hands it to the extractors and hooks as that or as the type they
+ * name.
+ * NOTE: no `params`, `body` or `query`: Express infers a route's params and body types from every handler mounted on
+ * it, so a gate that named its own would retype the route handler after it. The index signature is `any`, since an
+ * interface such as Express's `Request` meets no other, which lets a test hand a gate a request with fields of its own.
+ */
+export interface ExpressRequestLike {
+  method?: string
+  path?: string
+  url?: string
+  baseUrl?: unknown
+  ip?: string
+  headers?: Readonly<Record<string, string | string[] | undefined>>
+  route?: unknown
+  user?: unknown
+  [k: string]: any
+}
 /** Minimal Express response shape. */
 export interface Res {
   status(code: number): Res
@@ -68,8 +90,8 @@ export interface Res {
 }
 /** Express next function. */
 export type Next = (err?: unknown) => void
-/** Express middleware function. */
-export type Middleware = (req: Req, res: Res, next: Next) => void
+/** Express middleware function: a gate, which Express mounts as a `RequestHandler`. */
+export type Middleware = (req: ExpressRequestLike, res: Res, next: Next) => void
 
 /**
  * Says `Cache-Control: no-store` on a response that can set a header.
@@ -81,12 +103,12 @@ function noStore(res: Res): void {
   if (typeof setHeader === 'function') setHeader.call(res, 'Cache-Control', 'no-store')
 }
 
-/** Minimal Express Router interface for admin routes. */
+/** Minimal Express Router interface for admin routes. `express.Router()` is one. */
 export interface ExpressRouterLike {
-  get(path: string, handler: (req: Req, res: Res) => void | Promise<void>): void
-  put(path: string, handler: (req: Req, res: Res) => void | Promise<void>): void
-  post(path: string, handler: (req: Req, res: Res) => void | Promise<void>): void
-  delete(path: string, handler: (req: Req, res: Res) => void | Promise<void>): void
+  get(path: string, handler: (req: ExpressRequestLike, res: Res) => void | Promise<void>): void
+  put(path: string, handler: (req: ExpressRequestLike, res: Res) => void | Promise<void>): void
+  post(path: string, handler: (req: ExpressRequestLike, res: Res) => void | Promise<void>): void
+  delete(path: string, handler: (req: ExpressRequestLike, res: Res) => void | Promise<void>): void
 }
 
 /** Express server integration types. Type-only namespace - zero bundle cost. */
@@ -97,14 +119,18 @@ export namespace IamExpress {
    * returns gets the default answer, and an answer it sends later still is dropped.
    * NOTE: `void`, not `void | Promise<void>`, which takes an `async` hook as well but refuses one that returns what its
    * logger returned.
+   *
+   * @template TReq - The request as the hook reads it; see {@link IOptions}.
    */
-  export type OnRequestHandler = (req: Req, res: Res) => void
+  export type OnRequestHandler<TReq extends object = Req> = (req: Req & TReq, res: Res) => void
   /**
    * A hook that answers a request derailed by a thrown error. It may be async: one that throws or rejects is answered
    * with the default 500, and its error is logged. One that answers nothing gets the 500 a second after it returns.
    * SECURITY: `next` is not passed: calling it would resume the request with no decision made (fail open).
+   *
+   * @template TReq - The request as the hook reads it; see {@link IOptions}.
    */
-  export type OnErrorHandler = (err: Error, req: Req, res: Res) => void
+  export type OnErrorHandler<TReq extends object = Req> = (err: Error, req: Req & TReq, res: Res) => void
 
   /**
    * Options for {@link iamAccessMiddleware} and {@link iamGuard}; every extractor has a default.
@@ -113,14 +139,19 @@ export namespace IamExpress {
    * @template TScope    - Constrains valid scope strings.
    * @template TAction   - Constrains what `getAction` may return.
    * @template TResource - Constrains what `getResource` may name.
+   * @template TReq      - What the extractors and hooks read on the request beyond {@link Req}: a callback whose
+   *   parameter names another type, such as Express's `Request`, reads it as both. The gate hands them the request
+   *   Express hands it, and does not check it against this type, as Express does not check a handler's own.
+   *   NOTE: `Req & TReq`, not `TReq`, so a callback typed for any object leaves the others reading `Req`.
    */
   export interface IOptions<
     TScope extends string = string,
     TAction extends string = string,
     TResource extends string = string,
+    TReq extends object = Req,
   > {
     /** Extracts the current user ID from the request. */
-    getUserId?: (req: Req) => string | null
+    getUserId?: (req: Req & TReq) => string | null
     /**
      * Derives the target resource from the request, in place of the one read from the path.
      * SECURITY: one of the app's own is checked as it answers: an upper-case type is not refused, and an upper-case
@@ -128,7 +159,7 @@ export namespace IamExpress {
      * `/users/EXPORT` from `/users/export`. To add the row's attributes, pass `getResourceAttributes` instead, which
      * keeps both checks.
      */
-    getResource?: (req: Req) => IamRequest.IResource<TResource>
+    getResource?: (req: Req & TReq) => IamRequest.IResource<TResource>
     /**
      * The row's own attributes, for a rule reading `resource.attributes.*`: loaded by the type and the id the default
      * `getResource` read from the path, which keeps its case checks. It may be async. An id checked in lower case as
@@ -138,13 +169,13 @@ export namespace IamExpress {
      * writes. A loader that throws or rejects refuses the request through `onError`.
      */
     getResourceAttributes?: (
-      req: Req,
+      req: Req & TReq,
       ctx: IamResourceAttributesContext<TAction, TResource, TScope>,
     ) => Readonly<IamPrimitives.Attributes> | Promise<Readonly<IamPrimitives.Attributes>>
     /** Derives the action being performed from the request. */
-    getAction?: (req: Req) => TAction
+    getAction?: (req: Req & TReq) => TAction
     /** Extracts environment context (IP, user-agent, etc.) from the request. */
-    getEnvironment?: (req: Req) => IamRequest.IEnvironment
+    getEnvironment?: (req: Req & TReq) => IamRequest.IEnvironment
     /**
      * The scope this check runs under. Without one, a scoped grant does not apply and a rule reading `scope` sees none.
      * SECURITY: a scope the request names, in a header, the path, the query or the body, is only a claim, and the
@@ -152,11 +183,62 @@ export namespace IamExpress {
      * compare its own scope with it exactly, or deny in a policy when its own scope differs from `$scope`
      * (`SECURITY.md`, Scope sourcing).
      */
-    getScope?: (req: Req) => TScope | undefined
+    getScope?: (req: Req & TReq) => TScope | undefined
     /** Handles a denied request (defaults to 403 JSON). One that throws or rejects hands its error to `onError`. */
-    onDenied?: OnRequestHandler
+    onDenied?: OnRequestHandler<TReq>
     /** Handles thrown errors during evaluation, and an `onDenied` that fails (defaults to 500 JSON). */
-    onError?: OnErrorHandler
+    onError?: OnErrorHandler<TReq>
+  }
+
+  /**
+   * Options for {@link iamGuard}: those of {@link IOptions} it reads, a static `scope`, and the instance's id and
+   * attributes, which `iamAccessMiddleware` takes from `getResource` instead.
+   *
+   * @template TScope    - Constrains valid scope strings.
+   * @template TAction   - The guard's action, as `getResourceAttributes` gets it.
+   * @template TResource - The guard's resource type, as `getResourceAttributes` gets it.
+   * @template TReq      - The request as the extractors and hooks read it; see {@link IOptions}.
+   */
+  export interface IGuardOptions<
+    TScope extends string = string,
+    TAction extends string = string,
+    TResource extends string = string,
+    TReq extends object = Req,
+  > extends Pick<IOptions<TScope, TAction, TResource, TReq>, 'getUserId' | 'getEnvironment' | 'onDenied' | 'onError'> {
+    scope?: TScope
+    /**
+     * The scope this check runs under, when the route names it (`/orgs/:orgId/...`). Consulted only when the static
+     * `scope` is absent; without either, a scoped grant does not apply and a rule reading `scope` sees none.
+     * SECURITY: a scope the request names is only a claim, and the guard never loads the record. Look the record up
+     * inside this scope and compare its own scope with it exactly, or deny in a policy when its own scope differs from
+     * `$scope` (`SECURITY.md`, Scope sourcing).
+     */
+    getScope?: (req: Req & TReq) => TScope | undefined
+    /**
+     * The instance this check is about. The default reads the `:id` path param, which names the wrong row on a route
+     * whose own id sits under another name (`/orgs/:id/posts/:postId`). On a route with no `:id` it reads the part of
+     * the path that spans segments (`/files/*rest`). A list of routes with a wildcard, or an optional wildcard that
+     * matched nothing (`/files{/*rest}` on `/files`), is refused. An id with an upper-case letter is checked as sent
+     * and in lower case, and both must allow, since Express routes in any case and a file system may fold it: a rule
+     * on such an id must name it in lower case, or the app passes this option. An id a file system may fold further,
+     * as `ſecret.txt` into `secret.txt`, is refused. A route that names `:id` beside a part that spans
+     * segments (`/:id/*rest`), or a part of its own beside a parent's `:id` merged by `mergeParams`, is refused.
+     * SECURITY: a guard mounted with `app.use`, as in front of `express.static`, runs on no route of its own, and the
+     * default refuses it, as it does a guard called from a function of the app's own: it needs this option, naming the
+     * file the handler sends, as
+     * `app.use('/files', iamGuard(engine, 'read', 'file', { getResourceId: (req) => fileOf(req.path) }), express.static(dir))`
+     * where `fileOf` decodes the path, adds `index.html` to one that ends in `/`, as `express.static` does, and folds it
+     * to lower case on a file system that folds case.
+     */
+    getResourceId?: (req: Req & TReq) => string | undefined
+    /**
+     * The resource's own attributes for this check; receives the request and the resolved tuple.
+     * Declared here, not on {@link IOptions}, because `iamAccessMiddleware` takes them from `getResource`.
+     */
+    getResourceAttributes?: (
+      req: Req & TReq,
+      ctx: IamResourceAttributesContext<TAction, TResource, TScope>,
+    ) => Readonly<IamPrimitives.Attributes> | Promise<Readonly<IamPrimitives.Attributes>>
   }
 
   /**
@@ -164,17 +246,25 @@ export namespace IamExpress {
    * proceed; anything else refuses it with 401, a decision, a `Response` or an `Error` included, and a throw is a 500.
    * Prefer returning the actor over `true`, so the audit event and the write itself record who acted. A bare
    * string is refused unless `allowStringActor` is `true`. See `iamIsNameableActor` and `getMutationActor`.
+   *
+   * @template TReq - The request as `authorize` reads it; see {@link IOptions}.
    */
-  export type IAdminAuthorize = (req: Req) => IamAdminAuthzAnswer | Promise<IamAdminAuthzAnswer>
+  export type IAdminAuthorize<TReq extends object = Req> = (
+    req: Req & TReq,
+  ) => IamAdminAuthzAnswer | Promise<IamAdminAuthzAnswer>
 
-  /** Describes options for {@link iamAdminRouter}. `authorize` is required. */
-  export interface IAdminRouterOptions extends IamAdminAudit.IOptions {
+  /**
+   * Describes options for {@link iamAdminRouter}. `authorize` is required.
+   *
+   * @template TReq - The request as `authorize` and the hooks read it; see {@link IOptions}.
+   */
+  export interface IAdminRouterOptions<TReq extends object = Req> extends IamAdminAudit.IOptions {
     /** Required. Runs before every admin handler (read or write). */
-    authorize: IAdminAuthorize
+    authorize: IAdminAuthorize<TReq>
     /** Overrides the 401 unauthorized response. One that throws or rejects hands its error to `onError`. */
-    onUnauthorized?: OnRequestHandler
+    onUnauthorized?: OnRequestHandler<TReq>
     /** Overrides the 500 internal error response; it also answers an `onUnauthorized` that fails. */
-    onError?: OnErrorHandler
+    onError?: OnErrorHandler<TReq>
     /** Audit hook fired after every mutation, on success or failure; see {@link IamAdminAudit}. */
     onAdminMutation?: IamAdminAudit.Hook
     /**
@@ -552,7 +642,12 @@ function answeredBeforeFailing(res: Res, hook: string, err: Error): void {
  * Answers `err` through `onError`. One that answers nothing gets the default 500 once its time is up; one that fails
  * gets it at once, and its error is logged.
  */
-async function answerError(err: Error, req: Req, res: Res, onError: IamExpress.OnErrorHandler): Promise<void> {
+async function answerError<TReq extends object>(
+  err: Error,
+  req: Req & TReq,
+  res: Res,
+  onError: IamExpress.OnErrorHandler<TReq>,
+): Promise<void> {
   noteDeferredAnswers(res)
   // SECURITY: once the headers went out, as a request timeout or a handler streaming a body sends them, nothing `onError`
   // does may throw where nothing catches it, which stops the process: a refused call is dropped, and on a body still
@@ -575,7 +670,7 @@ async function answerError(err: Error, req: Req, res: Res, onError: IamExpress.O
  * The default `onError` of the gates and the admin router. A hook's error that reaches it is logged first, as Hono and
  * Next log a hook that throws: otherwise a broken hook is a 500 nobody can explain. The gate's own errors are not.
  */
-function defaultOnError(_err: Error, _req: Req, res: Res): void {
+function defaultOnError(_err: Error, _req: unknown, res: Res): void {
   // Once the request was answered, as a timeout answers it, there is nothing left to send.
   if (headersSent(res)) return
   internalError(res)
@@ -586,13 +681,13 @@ function defaultOnError(_err: Error, _req: Req, res: Res): void {
  * Hono and Next do. One that throws or rejects hands its error to `onError`, where the gate's own errors go, unless its
  * answer had started to go out: then there is no other answer to send, and the error is logged.
  */
-async function answerThrough(
+async function answerThrough<TReq extends object>(
   name: string,
   hook: () => unknown,
   fallback: (res: Res) => void,
-  req: Req,
+  req: Req & TReq,
   res: Res,
-  onError: IamExpress.OnErrorHandler,
+  onError: IamExpress.OnErrorHandler<TReq>,
 ): Promise<void> {
   // Before the hook runs: a file it starts to send, or a view it starts to render, before it returns gets the extra
   // time as well. Only refused requests get here, so an allowed check pays nothing for it.
@@ -612,12 +707,12 @@ async function answerThrough(
  * SECURITY: a request answered already gets neither the 401 nor `onDenied`, whose work is that answer; see
  * {@link answeredAlready}. `onError` still runs, since it reports the error as well.
  */
-async function respondToRefusal(
+async function respondToRefusal<TReq extends object>(
   result: Exclude<IamAccessCheckResult, { phase: 'ok' }>,
-  req: Req,
+  req: Req & TReq,
   res: Res,
-  onDenied: IamExpress.OnRequestHandler,
-  onError: IamExpress.OnErrorHandler,
+  onDenied: IamExpress.OnRequestHandler<TReq>,
+  onError: IamExpress.OnErrorHandler<TReq>,
 ): Promise<void> {
   if (result.phase === 'error') return answerError(result.error, req, res, onError)
   if (answeredAlready(res, GATE_ANSWERED)) return
@@ -785,15 +880,16 @@ async function canWithLoadedRow<
   TResource extends string,
   TRole extends string,
   TScope extends string,
+  TReq extends Req,
 >(
   engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
   userId: string,
-  req: Req,
+  req: TReq,
   extractors: {
-    readonly getAction: (req: Req) => TAction
-    readonly getEnvironment: (req: Req) => IamRequest.IEnvironment
-    readonly getScope: ((req: Req) => TScope | undefined) | undefined
-    readonly load: NonNullable<IamExpress.IOptions<TScope, TAction, TResource>['getResourceAttributes']>
+    readonly getAction: (req: TReq) => TAction
+    readonly getEnvironment: (req: TReq) => IamRequest.IEnvironment
+    readonly getScope: ((req: TReq) => TScope | undefined) | undefined
+    readonly load: NonNullable<IamExpress.IOptions<TScope, TAction, TResource, TReq>['getResourceAttributes']>
   },
 ): Promise<boolean> {
   const routed = iamResourceAtCallerType<TResource>(routedResource(req))
@@ -828,9 +924,11 @@ async function canWithLoadedRow<
  * @template TResource - Constrains valid resource strings.
  * @template TRole - Constrains valid role strings.
  * @template TScope - Constrains valid scope strings.
+ * @template TReq - What the extractors and hooks read on the request beyond {@link Req}, such as Express's `Request`
+ *   when one names it as its parameter's type.
  * @param engine - Provides the access engine to consult.
  * @param opts - Configures extractors and error hooks.
- * @returns An Express middleware function.
+ * @returns An Express middleware function, which Express mounts with no cast.
  * @example
  * ```ts
  * app.use(iamAccessMiddleware(engine, {
@@ -843,11 +941,13 @@ export function iamAccessMiddleware<
   TResource extends string = string,
   TRole extends string = string,
   TScope extends string = string,
+  TReq extends object = Req,
 >(
   engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
-  opts: IamExpress.IOptions<NoInfer<TScope>, NoInfer<TAction>, NoInfer<TResource>> = {},
+  opts: IamExpress.IOptions<NoInfer<TScope>, NoInfer<TAction>, NoInfer<TResource>, TReq> = {},
 ): Middleware {
   iamAssertKnownOptions(opts, ACCESS_OPTIONS, { fn: 'iamAccessMiddleware', framework: 'express' })
+  // Every extractor, the defaults included, reads the request Express hands the middleware as `Req & TReq`.
   const {
     getUserId = (req) => req.user?.id ?? null,
     getResource = (req) => iamResourceAtCallerType<TResource>(routedResource(req)),
@@ -857,7 +957,7 @@ export function iamAccessMiddleware<
     getScope,
     onDenied = (_, res) => forbidden(res),
     onError = defaultOnError,
-  } = opts
+  }: IamExpress.IOptions<TScope, TAction, TResource, TReq> = opts
   // Only the resource this module reads from the path is checked in either case; one the app's `getResource` answers
   // is checked as it answers.
   const foldsCase = opts.getResource === undefined
@@ -867,7 +967,9 @@ export function iamAccessMiddleware<
       ? undefined
       : { getAction, getEnvironment, getScope, load: getResourceAttributes }
 
-  return async (req, res, next) => {
+  return async (incoming, res, next) => {
+    // NOTE: taken on trust, as Express takes a handler's own `Request<P>`; see `ExpressRequestLike`.
+    const req = incoming as Req & TReq
     // INFO: `getUserId` runs inside the shared check because it may do I/O, and Express 4 answers nothing for a
     // rejected middleware promise, leaving the client to time out.
     const result = await iamRunAccessCheck(req, getUserId, (userId) => {
@@ -917,11 +1019,13 @@ export function iamAccessMiddleware<
  * @template TResource - Constrains valid resource strings.
  * @template TRole - Constrains valid role strings.
  * @template TScope - Constrains valid scope strings.
+ * @template TReq - What the extractors and hooks read on the request beyond {@link Req}, such as Express's `Request`
+ *   when one names it as its parameter's type.
  * @param engine - Provides the access engine to consult.
  * @param action - Specifies the action being performed.
  * @param resourceType - Specifies the resource type required for the check.
  * @param opts - Configures optional extractors and `scope` override.
- * @returns An Express middleware function.
+ * @returns An Express middleware function, which Express mounts with no cast.
  * @example
  * ```ts
  * app.delete('/posts/:id', iamGuard(engine, 'delete', 'post'), handler)
@@ -933,48 +1037,15 @@ export function iamGuard<
   TResource extends string = string,
   TRole extends string = string,
   TScope extends string = string,
+  TReq extends object = Req,
 >(
   engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
   action: TAction,
   resourceType: TResource,
-  opts: Pick<IamExpress.IOptions<TScope>, 'getUserId' | 'getEnvironment' | 'onDenied' | 'onError'> & {
-    scope?: TScope
-    /**
-     * The scope this check runs under, when the route names it (`/orgs/:orgId/...`). Consulted only when the static
-     * `scope` is absent; without either, a scoped grant does not apply and a rule reading `scope` sees none.
-     * SECURITY: a scope the request names is only a claim, and the guard never loads the record. Look the record up
-     * inside this scope and compare its own scope with it exactly, or deny in a policy when its own scope differs from
-     * `$scope` (`SECURITY.md`, Scope sourcing).
-     */
-    getScope?: (req: Req) => TScope | undefined
-    /**
-     * The instance this check is about. The default reads the `:id` path param, which names the wrong row on a route
-     * whose own id sits under another name (`/orgs/:id/posts/:postId`). On a route with no `:id` it reads the part of
-     * the path that spans segments (`/files/*rest`). A list of routes with a wildcard, or an optional wildcard that
-     * matched nothing (`/files{/*rest}` on `/files`), is refused. An id with an upper-case letter is checked as sent
-     * and in lower case, and both must allow, since Express routes in any case and a file system may fold it: a rule
-     * on such an id must name it in lower case, or the app passes this option. An id a file system may fold further,
-     * as `ſecret.txt` into `secret.txt`, is refused. A route that names `:id` beside a part that spans
-     * segments (`/:id/*rest`), or a part of its own beside a parent's `:id` merged by `mergeParams`, is refused.
-     * SECURITY: a guard mounted with `app.use`, as in front of `express.static`, runs on no route of its own, and the
-     * default refuses it, as it does a guard called from a function of the app's own: it needs this option, naming the
-     * file the handler sends, as
-     * `app.use('/files', iamGuard(engine, 'read', 'file', { getResourceId: (req) => fileOf(req.path) }), express.static(dir))`
-     * where `fileOf` decodes the path, adds `index.html` to one that ends in `/`, as `express.static` does, and folds it
-     * to lower case on a file system that folds case.
-     */
-    getResourceId?: (req: Req) => string | undefined
-    /**
-     * The resource's own attributes for this check; receives the request and the resolved tuple.
-     * Declared here, not on {@link IamExpress.IOptions}, because `iamAccessMiddleware` takes them from `getResource`.
-     */
-    getResourceAttributes?: (
-      req: Req,
-      ctx: IamResourceAttributesContext<TAction, TResource, TScope>,
-    ) => Readonly<IamPrimitives.Attributes> | Promise<Readonly<IamPrimitives.Attributes>>
-  } = {},
+  opts: IamExpress.IGuardOptions<TScope, TAction, TResource, TReq> = {},
 ): Middleware {
   iamAssertKnownOptions(opts, GUARD_OPTIONS, { fn: 'iamGuard', framework: 'express' })
+  // Every extractor, the defaults included, reads the request as `Req & TReq`, as in `iamAccessMiddleware`.
   const {
     getUserId = (req) => req.user?.id ?? null,
     getEnvironment = iamExtractEnvironment,
@@ -988,9 +1059,11 @@ export function iamGuard<
     getResourceId,
     getScope,
     scope: staticScope,
-  } = opts
+  }: IamExpress.IGuardOptions<TScope, TAction, TResource, TReq> = opts
 
-  const guard: Middleware = async (req, res, next) => {
+  const guard: Middleware = async (incoming, res, next) => {
+    // NOTE: taken on trust, as in `iamAccessMiddleware`.
+    const req = incoming as Req & TReq
     const result = await iamRunAccessCheck(req, getUserId, async (userId) => {
       // SECURITY: each extractor's answer is awaited when it is a promise, as in `iamAccessMiddleware`, and at once, so a
       // rejection reaches `onError` and none is left unhandled.
@@ -1035,9 +1108,12 @@ export function iamGuard<
  * @template TResource - Constrains valid resource strings.
  * @template TRole - Constrains valid role strings.
  * @template TScope - Constrains valid scope strings.
+ * @template TReq - What `authorize` and the hooks read on the request beyond {@link Req}, such as Express's `Request`
+ *   when one names it as its parameter's type.
  * @param engine - Provides the access engine whose `admin` operations are exposed.
  * @param opts - Must include `authorize`; mounting unauthenticated is rejected.
- * @returns A factory `(Router) => router` that wires admin endpoints.
+ * @returns A factory `(Router) => router` that wires admin endpoints on the router `Router` makes, and returns that
+ *   router, which Express mounts with no cast.
  * @throws Error when `opts.authorize` is not a function.
  * @example
  * ```ts
@@ -1060,10 +1136,11 @@ export function iamAdminRouter<
   TResource extends string = string,
   TRole extends string = string,
   TScope extends string = string,
+  TReq extends object = Req,
 >(
   engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
-  opts: IamExpress.IAdminRouterOptions,
-): (Router: () => ExpressRouterLike) => ExpressRouterLike {
+  opts: IamExpress.IAdminRouterOptions<TReq>,
+): <TRouter extends ExpressRouterLike>(Router: () => TRouter) => TRouter {
   if (!opts || typeof opts.authorize !== 'function') {
     throwIamError('IAM_SERVER_ADMIN_AUTHORIZE_REQUIRED', { framework: 'express', fn: 'iamAdminRouter' })
   }
@@ -1091,7 +1168,7 @@ export function iamAdminRouter<
    * CSRF + authorize phase shared by {@link gate} and {@link mutate}: answers the response itself and returns
    * `undefined` for any non-'ok' phase, else the authorized result.
    */
-  const authorizeOrRespond = async (req: Req, res: Res): Promise<IamIAdminAuthzOk | undefined> => {
+  const authorizeOrRespond = async (req: Req & TReq, res: Res): Promise<IamIAdminAuthzOk | undefined> => {
     const authz = await iamRunAdminAuthz(req, effectiveCsrfCheck, authorize, authzOptions)
     if (authz.phase === 'error') {
       await answerError(authz.error, req, res, onError)
@@ -1113,7 +1190,9 @@ export function iamAdminRouter<
   }
 
   /** Read gate: the same CSRF and `authorize` phase as {@link mutate}, with no audit event. */
-  const gate = (handler: (req: Req, res: Res) => Promise<void>) => async (req: Req, res: Res) => {
+  const gate = (handler: (req: Req, res: Res) => Promise<void>) => async (incoming: ExpressRequestLike, res: Res) => {
+    // NOTE: taken on trust, as in `iamAccessMiddleware`.
+    const req = incoming as Req & TReq
     const authz = await authorizeOrRespond(req, res)
     if (!authz) return
     try {
@@ -1131,7 +1210,9 @@ export function iamAdminRouter<
       getTargetId: ((req: Req) => string | undefined) | undefined,
       handler: (req: Req, who: { actor?: string }) => Promise<unknown>,
     ) =>
-    async (req: Req, res: Res) => {
+    async (incoming: ExpressRequestLike, res: Res) => {
+      // NOTE: taken on trust, as in `iamAccessMiddleware`.
+      const req = incoming as Req & TReq
       const authz = await authorizeOrRespond(req, res)
       if (!authz) return
       // NOTE: the handler gives the answer, and it is sent once the write is audited, so a request answered while the
@@ -1179,7 +1260,7 @@ export function iamAdminRouter<
       res.json(answer)
     }
 
-  return (Router: () => ExpressRouterLike) => {
+  return <TRouter extends ExpressRouterLike>(Router: () => TRouter): TRouter => {
     const router = Router()
 
     router.get(
@@ -1304,7 +1385,7 @@ const ACCESS_OPTIONS: IamKnownOptions<IamExpress.IOptions> = {
   onDenied: true,
   onError: true,
 }
-const GUARD_OPTIONS: IamKnownOptions<NonNullable<Parameters<typeof iamGuard>[3]>> = {
+const GUARD_OPTIONS: IamKnownOptions<IamExpress.IGuardOptions> = {
   getEnvironment: true,
   getResourceAttributes: true,
   getResourceId: true,

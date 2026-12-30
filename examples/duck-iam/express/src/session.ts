@@ -20,8 +20,7 @@ export interface SessionInfo {
   companyId: string | null
 }
 
-// Runtime-narrowed rather than cast: duck-iam's `iamGuard` sees the request only through its own
-// minimal `Req` shape, not this app's augmented Express `Request`.
+// Runtime-narrowed rather than cast, so a guard's extractor can read it from the request as the guard types it.
 export function sessionOf(req: object): SessionInfo | undefined {
   if (!('session' in req)) return undefined
   const session = req.session
