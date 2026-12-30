@@ -1109,11 +1109,18 @@ What changed from every phase above:
   before any compiled lookup runs, so scope needed no dedicated compiled
   representation at all.
 - **Residual policies replace "fall through to the interpreter."** A
-  policy with `targets`, a non-literal action/resource pattern, or a role
-  permission with `scope`/`conditions` is excluded from the flat model and
-  evaluated per-request via `evaluatePolicyFast` (the same function this
-  doc called "the interpreter," now reused as the residual-policy
-  evaluator, not as a fallback). `lookup()` combines the flat vote with one
+  policy with a non-literal action or resource pattern, in a rule or in its
+  `targets`, is excluded from the flat model and evaluated per-request via
+  `evaluatePolicyFast` (the same function this doc called "the
+  interpreter," now reused as the residual-policy evaluator, not as a
+  fallback). So is one the flat model cannot read safely: an unknown
+  algorithm, targets it cannot read, a rule effect that is neither allow nor
+  deny, a non-finite priority under a ranked algorithm, or a `matches`
+  pattern, whose budget is charged in policy order. A policy with literal
+  `targets` compiles in (see the next bullet). A role permission with
+  `scope` or `conditions` is no residual policy either: it is filed per
+  cell in `rbacDynamic`, and a wildcarded one by its patterns in
+  `rbacWildcard`, both read inside the one RBAC vote. `lookup()` combines the flat vote with one
   vote per residual policy and always returns a definitive `boolean`.
 - **Role-only-targeted policies compile in too — the bullet above
   undersold it.** `isResidualPolicy()` originally forced *any*
@@ -1156,8 +1163,11 @@ What changed from every phase above:
   just leaves those cells untouched.
 - Nothing was deleted from the public API at the time. What was retired is
   `engine.ts` ever calling the interpreter's fast path in production mode.
-  6.0.0 then removed that function. `evaluatePolicyFast`, `evaluate` and
-  `evaluatePolicy` are still exported.
+  6.0.0 then removed that function. The raw `evaluatePolicyFast`, `evaluate`
+  and `evaluatePolicy` are not exported: `evaluate/index.ts` keeps them out,
+  since they carry no `allowFailOpen` opt-in. The package exports
+  `iamEvaluate`, `iamEvaluatePolicy`, `iamEvaluatePolicyFast` and
+  `iamIndexPolicy` in their place.
 
 Two pre-existing correctness bugs, unrelated to any phase above, surfaced
 and were fixed during this work: `isWildcard()` only recognized bare `'*'`,
@@ -1224,11 +1234,14 @@ and "a rule matched, condition said no":
   role grants that exact cell instead of map membership. (Today that is
   `table.allowRow[idx] !== -1`, or grants at the cell in `rbacDynamic`.)
 
-No special-casing was added to make RBAC's residual abstain differently
-from an ABAC policy's: `rolesToPolicy()`'s synthesized `__rbac__` policy is
-evaluated by the exact same `evaluatePolicy()` as any other policy in
-development mode, with no special cases, so `rbacVote()` must replicate
-that uniformly for the compiled/interpreted parity guarantee to hold.
+`rolesToPolicy()`'s synthesized `__rbac__` policy is evaluated by the same
+`evaluatePolicy()` as any other policy in development mode, with one
+special case: it is the one policy where a rule that throws abstains, when
+it holds no deny rule (`rulesAbstainOnThrow`), since its rules are
+independent per-role grants and skipping one can only lose access. Any
+other policy that throws votes deny when it has a deny rule, else its
+`defaultEffect`. `rbacVote()` replicates that for the compiled/interpreted
+parity guarantee to hold.
 
 ### Wildcard rules are now bucketed, not scanned flat
 
@@ -1257,13 +1270,14 @@ and `byResourceWildcardAction.get(resType)` (each O(1)) instead of scanning
 every wildcard rule in the policy, then runs the existing
 `candidateShapeMatches` check only over that narrowed set (plus
 `wildcardBoth`) - the per-entry match logic is unchanged, only the
-candidate set size is. A rule whose own action or resource list mixes a
-literal value with a wildcard one (e.g. `actions: ['read', 'admin:*']`)
-still gets bucketed under its literal alternative(s); `candidateShapeMatches`
-still checks the whole list, so the literal alternative keeps matching
-directly and the wildcard alternative still matches by prefix - the bucket
-only narrows which entries get visited, never which patterns they're allowed
-to match.
+candidate set size is. A rule whose action list mixes a literal value with
+a wildcard one (e.g. `actions: ['read', 'admin:*']`) counts as a wildcard
+action, so it is filed under each of its resources in
+`byResourceWildcardAction`, and the mirror case under each of its actions;
+`candidateShapeMatches` still checks the whole list, so the literal
+alternative keeps matching directly and the wildcard alternative still
+matches by prefix - the bucket only narrows which entries get visited, never
+which patterns they're allowed to match.
 
 `oracle.test.ts`'s differential fuzzer never
 generated a wildcard action or resource before this change (its `ACTIONS`/
@@ -1301,10 +1315,13 @@ two runs for stability:
 | DYNAMIC-covered (`read`/`post`, condition-gated) | 1.83-1.93M ops/s | 0.90-0.93M ops/s | **~2.0-2.1x** |
 
 Production got faster on both shapes, not slower — the ratio dropped
-because development did too. `evaluate()` (the interpreter function
-`mode: 'development'` calls) uses the same `indexPolicy` the wildcard-
-bucket rewrite changed, so that optimization sped up both paths, not just
-the compiled one's residual-policy evaluation. Net: the compiled table is
+because development did too. This record first put that down to the
+wildcard-bucket rewrite, which is wrong: `indexPolicy` is called only from
+`evaluatePolicyFast`, the compiled path's residual-policy evaluator, and
+`evaluate()` (the interpreter function `mode: 'development'` calls) walks
+every rule without it. So that rewrite sped up the compiled path's
+residual policies alone, and the development path's gain came from other
+changes. Net: the compiled table is
 still a real, unconditional win on every shape measured, just by a smaller
 multiplier than the number above because the baseline it's compared
 against moved too.
