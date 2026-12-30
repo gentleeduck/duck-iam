@@ -585,7 +585,8 @@ export namespace IamEngineTypes {
     /** IamAdapter error message when `adapter === 'fail'`. */
     readonly lastError?: string
     /**
-     * Present when the invalidator is not receiving, so peer revocations stay cached for up to `cacheTTL`.
+     * Present when the invalidator is not receiving, so peer revocations stay cached for up to `cacheTTL`. Also
+     * present once an engine that had an invalidator is disposed, since it then receives nothing.
      * NOTE: `ok` stays `true`, since failing every replica at once would be an outage. Misses a dropped subscription.
      */
     readonly invalidator?: {
