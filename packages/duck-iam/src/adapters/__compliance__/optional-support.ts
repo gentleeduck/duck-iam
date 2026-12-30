@@ -25,8 +25,8 @@ export type OptionalSupport = Readonly<Record<OptionalMethod, boolean>>
  * Gates adapter-level clauses only: `runEngineCapabilityCompliance` pins the engine-fallback methods on all six.
  */
 export const OPTIONAL_SUPPORT = {
-  // Only drizzle stores a validity window, so only it answers a grant boundary. It and prisma have batch grants, and
-  // only it batch revokes.
+  // Only drizzle stores a validity window, so it and http, which reads the one its server sends, answer a grant
+  // boundary. Drizzle and prisma have batch grants, and only drizzle batch revokes.
   IamDrizzleAdapter: {
     assertWritableId: true,
     assertWritableRow: true,
@@ -60,7 +60,7 @@ export const OPTIONAL_SUPPORT = {
     assertWritableRow: false,
     assertWritableGrant: true,
     assignRoleMany: false,
-    getSubjectGrantBoundary: false,
+    getSubjectGrantBoundary: true,
     getSubjectScopedRoles: true,
     idsKeptAsOne: false,
     revokeRoleMany: false,

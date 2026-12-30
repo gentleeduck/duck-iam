@@ -30,7 +30,7 @@ This table is `src/adapters/__compliance__/optional-support.ts`, which is declar
 |---|---|---|---|---|---|---|
 | `getSubjectScopedRoles` | yes | yes | yes | yes | yes | yes |
 | `updateAssignmentScope` | yes | yes | yes | yes | yes | yes |
-| `getSubjectGrantBoundary` | no | no | no | yes | no | no |
+| `getSubjectGrantBoundary` | no | no | no | yes | no | yes |
 | `assignRoleMany` | no | no | yes | yes | no | no |
 | `revokeRoleMany` | no | no | no | yes | no | no |
 | `withClient` | no | no | yes | yes | no | no |
@@ -39,7 +39,7 @@ This table is `src/adapters/__compliance__/optional-support.ts`, which is declar
 | `assertWritableGrant` | no | no | no | no | no | yes |
 | `idsKeptAsOne` | no | no | yes | yes | no | no |
 
-Two exist on Drizzle alone: `getSubjectGrantBoundary`, because only its schema carries `starts_at` / `expires_at`, and `revokeRoleMany`, since only it revokes a batch as one statement.
+One exists on Drizzle alone: `revokeRoleMany`, since only it revokes a batch as one statement. `getSubjectGrantBoundary` exists on Drizzle, whose schema carries `starts_at` / `expires_at`, and on HTTP, which reads the window your server sends, at the cost of one more request per subject load.
 
 Notes on the sharp bits:
 

@@ -259,10 +259,16 @@ export const IAM_ERRORS = {
    * The HTTP adapter's server answered a subject's scoped grants in a form it cannot read. `index` names the grant.
    * `'entry-window-invalid'`: its `startsAt` or `expiresAt`, named by `field`, is neither `null` nor RFC 3339 text
    * with a zone, such as `2027-01-05T00:00:00.000Z`; `got` is the value's type, never its text.
+   * `'entry-window-undeclared'`: it has such a bound while the adapter was told `storesGrantWindows: false`.
    */
   IAM_HTTP_SUBJECT_SCOPED_ROLES_INVALID: detail<{
     subjectId: string
-    reason: 'not-array' | 'entry-not-object' | 'entry-fields-invalid' | 'entry-window-invalid'
+    reason:
+      | 'not-array'
+      | 'entry-not-object'
+      | 'entry-fields-invalid'
+      | 'entry-window-invalid'
+      | 'entry-window-undeclared'
     index?: number
     got?: string
     role?: string

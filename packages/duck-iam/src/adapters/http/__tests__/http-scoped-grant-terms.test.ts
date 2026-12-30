@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { IamEngine } from '../../../core/engine'
 import { hasIamErrorCode } from '../../../core/errors'
 import type { AccessControl } from '../../../core/types'
@@ -54,24 +54,48 @@ function jsonResponse(body: unknown): Response {
   } as unknown as Response
 }
 
-/** An adapter whose server answers `alice`'s scoped grants with `scoped`, and holds the role and the policy above. */
-function adapterAnswering(scoped: unknown): IamHttpAdapter<A, R, Ro, S> {
+/**
+ * A server that answers `alice`'s scoped grants with `scoped`, and holds the role and the policy above, with the
+ * adapter over it and how many times it was asked for the scoped grants. `beforeScoped` runs before each such answer.
+ */
+function serverAnswering(
+  scoped: unknown,
+  config: { storesGrantWindows?: boolean } = {},
+  beforeScoped: () => void = () => {},
+) {
+  let scopedReads = 0
   const fetch = vi.fn(async (url: string) => {
     const path = new URL(url).pathname
     if (path === '/policies') return jsonResponse([SUSPENDED])
     if (path === '/roles') return jsonResponse(ROLES)
     if (path === '/subjects/alice/roles') return jsonResponse([])
-    if (path === '/subjects/alice/scoped-roles') return jsonResponse(scoped)
+    if (path === '/subjects/alice/scoped-roles') {
+      scopedReads++
+      beforeScoped()
+      return jsonResponse(scoped)
+    }
     if (path === '/subjects/alice/attributes') return jsonResponse({})
     return jsonResponse(null)
   }) as unknown as typeof globalThis.fetch
-  return new IamHttpAdapter<A, R, Ro, S>({ baseUrl: 'https://iam.example.com', fetch, retries: 0 })
+  const adapter = new IamHttpAdapter<A, R, Ro, S>({ baseUrl: 'https://iam.example.com', fetch, retries: 0, ...config })
+  return { adapter, scopedReads: () => scopedReads }
+}
+
+/** An adapter whose server answers `alice`'s scoped grants with `scoped`, and holds the role and the policy above. */
+function adapterAnswering(scoped: unknown): IamHttpAdapter<A, R, Ro, S> {
+  return serverAnswering(scoped).adapter
+}
+
+type Mode = 'production' | 'development'
+
+/** An engine of `mode` over `adapter`, which keeps a subject for an hour unless a grant boundary comes first. */
+function engineOver(adapter: IamHttpAdapter<A, R, Ro, S>, mode: Mode) {
+  return new IamEngine<A, R, Ro, S, Mode>({ adapter, cacheTTL: 3600, mode })
 }
 
 /** Whether `alice` may read the post at `org-1`, under an engine of `mode` over the server answering `scoped`. */
-function canRead(scoped: unknown, mode: 'production' | 'development'): Promise<boolean> {
-  const engine = new IamEngine<A, R, Ro, S>({ adapter: adapterAnswering(scoped), mode })
-  return engine.can('alice', 'read', POST, undefined, 'org-1')
+function canRead(scoped: unknown, mode: Mode): Promise<boolean> {
+  return engineOver(adapterAnswering(scoped), mode).can('alice', 'read', POST, undefined, 'org-1')
 }
 
 async function errorOf(p: Promise<unknown>): Promise<unknown> {
@@ -266,5 +290,123 @@ describe('the HTTP adapter reads a scoped grant with its attributes and its wind
         { attributes: { tier: 'gold' }, role: 'member', scope: 'org-2' },
       ])
     })
+  })
+})
+
+describe('the HTTP adapter answers the grant boundary of the windows it reads', () => {
+  const T0 = Date.UTC(2030, 0, 1)
+  const at = (ms: number) => new Date(T0 + ms).toISOString()
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+  const fakeClock = () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(T0)
+  }
+
+  describe.each(['production', 'development'] as const)('an engine in %s mode', (mode) => {
+    it('stops granting through a cached grant at its expiresAt', async () => {
+      fakeClock()
+      const { adapter, scopedReads } = serverAnswering([{ expiresAt: at(60_000), role: 'member', scope: 'org-1' }])
+      const engine = engineOver(adapter, mode)
+      expect(await engine.can('alice', 'read', POST, undefined, 'org-1')).toBe(true)
+      const reads = scopedReads()
+      vi.setSystemTime(T0 + 59_999)
+      expect(await engine.can('alice', 'read', POST, undefined, 'org-1')).toBe(true)
+      // Answered from the cache: without this the next check proves nothing about the cache.
+      expect(scopedReads()).toBe(reads)
+      vi.setSystemTime(T0 + 60_000)
+      expect(await engine.can('alice', 'read', POST, undefined, 'org-1')).toBe(false)
+    })
+
+    it('starts granting through a grant cached before its startsAt', async () => {
+      fakeClock()
+      const { adapter, scopedReads } = serverAnswering([{ role: 'member', scope: 'org-1', startsAt: at(60_000) }])
+      const engine = engineOver(adapter, mode)
+      expect(await engine.can('alice', 'read', POST, undefined, 'org-1')).toBe(false)
+      const reads = scopedReads()
+      vi.setSystemTime(T0 + 59_999)
+      expect(await engine.can('alice', 'read', POST, undefined, 'org-1')).toBe(false)
+      expect(scopedReads()).toBe(reads)
+      vi.setSystemTime(T0 + 60_000)
+      expect(await engine.can('alice', 'read', POST, undefined, 'org-1')).toBe(true)
+    })
+  })
+
+  it('answers the earliest bound ahead of the clock, of any grant', async () => {
+    fakeClock()
+    const { adapter } = serverAnswering([
+      { expiresAt: at(120_000), role: 'member', scope: 'org-1' },
+      { expiresAt: at(300_000), role: 'member', scope: 'org-2', startsAt: at(60_000) },
+      { expiresAt: at(-1), role: 'member', scope: 'org-3' },
+      { role: 'member', scope: 'org-4' },
+    ])
+    expect(await adapter.getSubjectGrantBoundary('alice')).toBe(T0 + 60_000)
+  })
+
+  it('answers null when no bound is ahead of the clock', async () => {
+    fakeClock()
+    const { adapter } = serverAnswering([
+      { expiresAt: at(0), role: 'member', scope: 'org-1' },
+      { role: 'member', scope: 'org-2', startsAt: at(-60_000) },
+      { expiresAt: null, role: 'member', scope: 'org-3', startsAt: null },
+    ])
+    expect(await adapter.getSubjectGrantBoundary('alice')).toBeNull()
+    expect(await serverAnswering([]).adapter.getSubjectGrantBoundary('alice')).toBeNull()
+  })
+
+  it('judges the bounds at a clock read before the request', async () => {
+    fakeClock()
+    // The grant ends while the request is out; the engine must hear of it, so it caches nothing past it.
+    const { adapter } = serverAnswering([{ expiresAt: at(1000), role: 'member', scope: 'org-1' }], {}, () =>
+      vi.setSystemTime(T0 + 2000),
+    )
+    expect(await adapter.getSubjectGrantBoundary('alice')).toBe(T0 + 1000)
+  })
+
+  it.each([
+    [
+      'a bound it cannot read',
+      [{ expiresAt: 4_102_444_800_000, role: 'member', scope: 'org-1' }],
+      'entry-window-invalid',
+    ],
+    ['an answer that is no list', { grants: [] }, 'not-array'],
+    ['a grant with no scope', [{ expiresAt: FUTURE, role: 'member' }], 'entry-fields-invalid'],
+  ])('throws for %s, as the scoped read does', async (_label, scoped, reason) => {
+    const err = await errorOf(adapterAnswering(scoped).getSubjectGrantBoundary('alice'))
+    expect(hasIamErrorCode(err, 'IAM_HTTP_SUBJECT_SCOPED_ROLES_INVALID')).toBe(true)
+    if (hasIamErrorCode(err, 'IAM_HTTP_SUBJECT_SCOPED_ROLES_INVALID')) expect(err.meta.reason).toBe(reason)
+  })
+
+  it('asks nothing for an empty subject id', async () => {
+    const { adapter, scopedReads } = serverAnswering([{ expiresAt: FUTURE, role: 'member', scope: 'org-1' }])
+    expect(await adapter.getSubjectGrantBoundary('')).toBeNull()
+    expect(scopedReads()).toBe(0)
+  })
+
+  describe('a server declared to keep no windows', () => {
+    it('is asked for no boundary', async () => {
+      const { adapter, scopedReads } = serverAnswering([{ role: 'member', scope: 'org-1' }], {
+        storesGrantWindows: false,
+      })
+      expect(await adapter.getSubjectGrantBoundary('alice')).toBeNull()
+      expect(scopedReads()).toBe(0)
+      expect(await adapter.getSubjectScopedRoles('alice')).toEqual([{ role: 'member', scope: 'org-1' }])
+    })
+
+    it.each(['startsAt', 'expiresAt'] as const)(
+      'has a grant with a %s refused, which no boundary names',
+      async (field) => {
+        const scoped = [
+          { expiresAt: null, role: 'member', scope: 'org-1', startsAt: null },
+          { [field]: FUTURE, role: 'member', scope: 'org-2' },
+        ]
+        const { adapter } = serverAnswering(scoped, { storesGrantWindows: false })
+        const err = await errorOf(adapter.getSubjectScopedRoles('alice'))
+        expect(hasIamErrorCode(err, 'IAM_HTTP_SUBJECT_SCOPED_ROLES_INVALID')).toBe(true)
+        if (!hasIamErrorCode(err, 'IAM_HTTP_SUBJECT_SCOPED_ROLES_INVALID')) return
+        expect(err.meta).toMatchObject({ field, index: 1, reason: 'entry-window-undeclared', subjectId: 'alice' })
+      },
+    )
   })
 })

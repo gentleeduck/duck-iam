@@ -361,15 +361,16 @@ describe('read options are accepted by every adapter', () => {
   })
 })
 
-// `getSubjectGrantBoundary` and `assignRole`'s window options are one feature, present or absent together.
-// NOTE: the boundary tells the engine when a cached subject goes stale; an adapter storing no window has none.
-describe('the grant boundary is implemented exactly where the bounds are stored', () => {
+// `getSubjectGrantBoundary` and a window on a grant read are one feature, present or absent together. Drizzle stores
+// the window; http writes none, and reads the one its server sends.
+// NOTE: the boundary tells the engine when a cached subject goes stale; an adapter reading no window has none.
+describe('the grant boundary is implemented exactly where the bounds are read', () => {
   const ADAPTERS = [
     ['memory', IamMemoryAdapter, false],
     ['file', IamFileAdapter, false],
     ['redis', IamRedisAdapter, false],
     ['prisma', IamPrismaAdapter, false],
-    ['http', IamHttpAdapter, false],
+    ['http', IamHttpAdapter, true],
     ['drizzle', IamDrizzleAdapter, true],
   ] as const
 
@@ -380,7 +381,7 @@ describe('the grant boundary is implemented exactly where the bounds are stored'
     expect(has).toBe(stores)
   })
 
-  it('the five that refuse the options are exactly the five without the method', () => {
+  it('the options guard refuses under every name, and only the two that read a window have the method', () => {
     // Reads both facts off one list instead of trusting the table above to track the guard.
     for (const [name, ctor, stores] of ADAPTERS) {
       const refuses = (() => {

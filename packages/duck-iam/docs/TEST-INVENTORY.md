@@ -78,7 +78,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `adapters/http/__tests__/http-io-failure.test.ts` | 126 | IamHttpAdapter I/O failure handling |
 | `adapters/http/__tests__/http-malformed-row.test.ts` | 5 | IamHttpAdapter refuses malformed policy rows and drops malformed role rows |
 | `adapters/http/__tests__/http-path-segments.test.ts` | 55 | http adapter builds path segments safely |
-| `adapters/http/__tests__/http-scoped-grant-terms.test.ts` | 42 | the HTTP adapter reads a scoped grant with its attributes and its window |
+| `adapters/http/__tests__/http-scoped-grant-terms.test.ts` | 56 | the HTTP adapter reads a scoped grant with its attributes and its window |
 | `adapters/http/__tests__/http-subject-partial-row.test.ts` | 8 | a partial subject grant list does not silently retire the denies it carries |
 | `adapters/http/__tests__/http-subject-shape.test.ts` | 18 | IamHttpAdapter subject-data shape validation |
 | `adapters/http/__tests__/http-timeout-timer.test.ts` | 11 | IamHttpAdapter per-request timeout timer |
@@ -102,7 +102,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `adapters/redis/__tests__/redis-legacy-migration-optin.test.ts` | 10 | redis legacy assignment migration is opt-in |
 | `adapters/redis/__tests__/redis-mutation-survivors.test.ts` | 18 | M-1: the legacy-encoding heuristic |
 | `adapters/redis/__tests__/redis.test.ts` | 288 | IamRedisAdapter |
-| **Subtotal** | **3898** | |
+| **Subtotal** | **3912** | |
 
 ---
 
@@ -502,7 +502,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Area | Files | Tests |
 |---|---|---|
 | Core / compiled engine | 13 | 290 |
-| Adapters | 62 | 3898 |
+| Adapters | 62 | 3912 |
 | Clients | 12 | 186 |
 | Core | 211 | 6328 |
 | Devtools | 16 | 337 |
@@ -512,4 +512,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 12 | 220 |
 | Package surface | 14 | 235 |
 | Other | 1 | 4 |
-| **Total** | **394** | **14157** |
+| **Total** | **394** | **14171** |

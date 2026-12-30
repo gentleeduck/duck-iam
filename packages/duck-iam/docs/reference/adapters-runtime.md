@@ -90,7 +90,7 @@ matrix. It is *declared*, not derived from the instances:
 | --- | :-: | :-: | :-: | :-: | :-: | :-: |
 | `getSubjectScopedRoles` | yes | yes | yes | yes | yes | yes |
 | `updateAssignmentScope` | yes | yes | yes | yes | yes | yes |
-| `getSubjectGrantBoundary` | — | — | — | — | yes | — |
+| `getSubjectGrantBoundary` | — | — | yes | — | yes | — |
 | `assignRoleMany` | — | — | — | — | yes | yes |
 | `revokeRoleMany` | — | — | — | — | yes | — |
 | `withClient` | — | — | — | — | yes | yes |
@@ -99,8 +99,10 @@ matrix. It is *declared*, not derived from the instances:
 | `assertWritableGrant` | — | — | yes | — | — | — |
 | `idsKeptAsOne` | — | — | — | — | yes | yes |
 
-Two exist on drizzle alone: `getSubjectGrantBoundary`, because only its schema
-carries `starts_at` / `expires_at`, and `revokeRoleMany`.
+One exists on drizzle alone: `revokeRoleMany`. `getSubjectGrantBoundary` exists
+on drizzle, whose schema carries `starts_at` / `expires_at`, and on http, which
+reads the window its server sends, at the cost of one more request per subject
+load (§5.1).
 
 `updateAssignmentScope`, `assignRoleMany` and `revokeRoleMany` are optimisations
 the engine falls back for — assign-then-revoke, and a per-row loop, which
@@ -698,6 +700,7 @@ its reads and a revoke never reached the checks.
 | `deleteRole` | `DELETE /roles/{id}` | any 2xx — **and the server must drop the role's grants, and its id from every other role's `inherits`** |
 | `getSubjectRoles` | `GET /subjects/{id}/roles` | JSON array of **unscoped** role id strings — every element, or the read throws |
 | `getSubjectScopedRoles` | `GET /subjects/{id}/scoped-roles` | JSON array of `{ role, scope, attributes?, startsAt?, expiresAt? }`, `role` and `scope` non-empty strings — every element, or the read throws. `attributes` is a flat bag or `null`; `startsAt` and `expiresAt` are RFC 3339 text with a zone (`2027-01-05T00:00:00.000Z`) or `null`. Other fields are ignored |
+| `getSubjectGrantBoundary` | `GET /subjects/{id}/scoped-roles` again | read as for `getSubjectScopedRoles`; answers the earliest `startsAt` / `expiresAt` ahead of a clock read before the request, or `null`. Not sent under `storesGrantWindows: false`. Since 6.0.1 |
 | `assignRole` | `POST /subjects/{id}/roles`, body `{"roleId":"...","scope":"..."}` | 2xx — **and a 4xx when the role is not stored** |
 | `revokeRole` | `DELETE /subjects/{id}/roles/{roleId}` plus `?scope=<encoded>` when scoped | 2xx. No `scope` param means remove the role in every scope. |
 | `updateAssignmentScope` | `PATCH /subjects/{id}/roles/{roleId}`, body `{"fromScope":"..."\|null,"toScope":"..."\|null}` | `{"moved":true}`, or `{"moved":false}` with nothing written when no such grant is held. The server moves exactly that grant in one transaction, keeping its window and attributes. Any answer with no boolean `moved` throws `IAM_ENGINE_SCOPE_MOVE_FAILED`, `reason: 'unread'`; a 404 or 405 from a server without the route throws `IAM_HTTP_RESPONSE_ERROR`. Since 6.0.1; up to 6.0.0 the engine sent a `DELETE` and then a `POST`, which lifted a ban between them. |
@@ -733,9 +736,13 @@ February 30, or an hour 24. A bag `iamNarrowAttributes` refuses throws
 dropped, so a deny that reads a grant's `suspended` never fired and a grant
 whose window had ended kept granting, unless the server left it out itself.
 `GET /subjects/{id}/roles` answers ids, which carry no window, so the server
-must still leave out a global grant that is not live. With no
-`getSubjectGrantBoundary`, a grant that ends or starts after a read keeps its
-state in the engine's cache for up to `cacheTTL`.
+must still leave out a global grant that is not live. `getSubjectGrantBoundary`
+reads `/scoped-roles` once more, with a clock read before the request, and
+answers the earliest bound ahead of it, so the engine ends a cached subject when
+a grant ends or starts. That is one more request per subject the engine loads.
+Under `storesGrantWindows: false` it sends nothing and answers `null`, and a
+grant answered with a window throws with `reason: 'entry-window-undeclared'`,
+since no boundary would end the cache entry for it.
 
 `src/adapters/http/__tests__/http-compliance.test.ts` contains
 `makeReferenceServer()`, a complete implementation of the above that the full

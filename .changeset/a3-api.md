@@ -86,7 +86,12 @@ grant's `attributes` to the engine, as the other adapters that store them do, an
 `startsAt` / `expiresAt` window does not hold now. A bag that does not read throws `IAM_ATTRIBUTES_CORRUPT`, with the
 new optional `meta.index` naming the grant. A bound that is not RFC 3339 text with a zone, such as
 `2027-01-05T00:00:00.000Z`, throws `IAM_HTTP_SUBJECT_SCOPED_ROLES_INVALID` with the new reason `'entry-window-invalid'`
-and `meta.field`. Either way the engine denies the subject. Other fields of a row are still ignored. A server should
-send each scoped grant's attributes and window with it, a bound as RFC 3339 text or `null`, never as an epoch number,
-which is refused. A server that sends no window must still leave out the grants that are not live, as before, and
-`GET /subjects/{id}/roles` must always leave them out, since an id carries no window.
+and `meta.field`. Either way the engine denies the subject. Other fields of a row are still ignored. The adapter now
+has `getSubjectGrantBoundary` too, so the engine ends a cached subject when a grant ends or starts, where it kept the
+grant's state for up to `cacheTTL`. It reads `/scoped-roles` a second time, one more request per subject the engine
+loads. With `storesGrantWindows: false` it sends nothing, and a scoped grant answered with a window throws with the new
+reason `'entry-window-undeclared'`. A server should send each scoped grant's attributes and window with it, a bound as
+RFC 3339 text or `null`, never as an epoch number, which is refused. A server that sends no window must still leave
+out the grants that are not live, as before, and an app whose server keeps no windows may give the adapter
+`storesGrantWindows: false` to save the second request. `GET /subjects/{id}/roles` must always leave them out, since an
+id carries no window.

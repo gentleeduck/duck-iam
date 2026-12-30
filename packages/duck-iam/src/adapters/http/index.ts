@@ -517,7 +517,8 @@ export namespace IamHttp {
     allowPrivateHosts?: boolean
     /**
      * `false` tells the engine that the server's store keeps no grant windows. It changes no scope move: since 6.0.1 the
-     * adapter moves a grant itself, in one `PATCH`, where the engine sent a `DELETE` and a `POST`.
+     * adapter moves a grant itself, in one `PATCH`, where the engine sent a `DELETE` and a `POST`. Under it
+     * `getSubjectGrantBoundary` sends no request, and a scoped grant the server answers with a window throws.
      */
     storesGrantWindows?: boolean
   }
@@ -1352,9 +1353,7 @@ export class IamHttpAdapter<
    * Lists a subject's scoped `(role, scope)` assignments via `GET /subjects/{id}/scoped-roles`, each with the
    * `attributes` the server sent for it. A grant whose `startsAt` / `expiresAt` window does not hold now is left out. A
    * malformed entry throws, a window that is not RFC 3339 text with a zone too, and a bag that does not read throws
-   * `IAM_ATTRIBUTES_CORRUPT`.
-   * WARN: the adapter has no `getSubjectGrantBoundary`, so a grant that ends or starts after the read keeps its state
-   * in the engine's cache for up to `cacheTTL`.
+   * `IAM_ATTRIBUTES_CORRUPT`. With `storesGrantWindows: false`, a grant that has a window throws.
    */
   async getSubjectScopedRoles(
     subjectId: string,
@@ -1366,7 +1365,33 @@ export class IamHttpAdapter<
       undefined,
       opts,
     )
-    return parseHttpSubjectScopedRoles<TRole, TScope>(raw, subjectId)
+    return parseHttpSubjectScopedRoles<TRole, TScope>(raw, subjectId, this.storesGrantWindows)
+  }
+  /**
+   * Epoch ms of the earliest `startsAt` / `expiresAt` among the subject's scoped grants that is ahead of a clock read
+   * before the request, or `null` when there is none. Reads `GET /subjects/{id}/scoped-roles` again, one more request
+   * per subject the engine loads, and throws for an answer the scoped read would throw for. With
+   * `storesGrantWindows: false` it answers `null` and sends nothing.
+   * SECURITY: the engine caps the subject's cache entry here. Without it, a grant read just before its `expiresAt` kept
+   * granting, and one read just before its `startsAt` kept out, for up to `cacheTTL`. `GET /subjects/{id}/roles`
+   * answers ids, which carry no window, so no global grant has a bound here.
+   */
+  async getSubjectGrantBoundary(subjectId: string, opts?: IamAdapter.IReadOptions): Promise<number | null> {
+    if (!this.storesGrantWindows || typeof subjectId !== 'string' || subjectId.length === 0) return null
+    // Before the request, as Drizzle reads it before its query: a bound that passes while the request is out is named.
+    const now = Date.now()
+    const raw: unknown = await this._request(
+      `/subjects/${segment(subjectId, 'subject id')}/scoped-roles`,
+      undefined,
+      opts,
+    )
+    let next: number | null = null
+    for (const row of readHttpScopedRows(raw, subjectId, true)) {
+      for (const bound of [row.startsAt, row.expiresAt]) {
+        if (bound !== null && bound > now && (next === null || bound < next)) next = bound
+      }
+    }
+    return next
   }
   /**
    * Grants a role to a subject, optionally within a scope.
@@ -1617,21 +1642,27 @@ function parseHttpSubjectRoles<TRole extends string>(value: unknown, subjectId: 
   return roles
 }
 
+/** One scoped grant a server answered, its role and scope checked and its bounds read as epoch ms. */
+interface IHttpScopedRow {
+  readonly role: string
+  readonly scope: string
+  readonly startsAt: number | null
+  readonly expiresAt: number | null
+  readonly attributes: unknown
+  readonly index: number
+}
+
 /**
- * The scoped grants a server answered, each `{ role, scope }` with its `attributes` when it sent a bag, and only those
- * whose window holds now. Any other field of a row is left out.
+ * Every grant of a `GET /subjects/{id}/scoped-roles` answer, or a throw for the first one that does not read: not an
+ * object, no non-empty `role` or `scope`, or a bound {@link grantBound} refuses. With `windows` false, a grant with a
+ * bound throws `'entry-window-undeclared'`. The bag is left as sent, for the reader to judge.
  */
-function parseHttpSubjectScopedRoles<TRole extends string, TScope extends string>(
-  value: unknown,
-  subjectId: string,
-): IamRequest.IScopedRole<TRole, TScope>[] {
+function readHttpScopedRows(value: unknown, subjectId: string, windows: boolean): IHttpScopedRow[] {
   if (!Array.isArray(value)) {
     const got = value === null ? 'null' : typeof value
     throwIamError('IAM_HTTP_SUBJECT_SCOPED_ROLES_INVALID', { subjectId, reason: 'not-array', got })
   }
-  // Once, after the answer came, so every grant is judged at one instant.
-  const now = Date.now()
-  const out: IamRequest.IScopedRole<TRole, TScope>[] = []
+  const rows: IHttpScopedRow[] = []
   for (let i = 0; i < value.length; i++) {
     const entry: unknown = value[i]
     if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
@@ -1654,19 +1685,38 @@ function parseHttpSubjectScopedRoles<TRole extends string, TScope extends string
         scope: describeEntry(scope),
       })
     }
-    // SECURITY: up to 6.0.0 the window was dropped, so a grant that had ended kept granting. Read as Drizzle reads one:
-    // live in `[startsAt, expiresAt)`, an absent bound open, and a bound it cannot read throws.
-    const startsAt = grantBound(Reflect.get(entry, 'startsAt'), 'startsAt', subjectId, i)
-    const expiresAt = grantBound(Reflect.get(entry, 'expiresAt'), 'expiresAt', subjectId, i)
-    if (startsAt !== null && now < startsAt) continue
-    if (expiresAt !== null && now >= expiresAt) continue
+    const startsAt = grantBound(Reflect.get(entry, 'startsAt'), 'startsAt', subjectId, i, windows)
+    const expiresAt = grantBound(Reflect.get(entry, 'expiresAt'), 'expiresAt', subjectId, i, windows)
+    rows.push({ attributes: Reflect.get(entry, 'attributes'), expiresAt, index: i, role, scope, startsAt })
+  }
+  return rows
+}
+
+/**
+ * The scoped grants a server answered, each `{ role, scope }` with its `attributes` when it sent a bag, and only those
+ * whose window holds now. Any other field of a row is left out.
+ */
+function parseHttpSubjectScopedRoles<TRole extends string, TScope extends string>(
+  value: unknown,
+  subjectId: string,
+  windows: boolean,
+): IamRequest.IScopedRole<TRole, TScope>[] {
+  const rows = readHttpScopedRows(value, subjectId, windows)
+  // Once, after the answer came, so every grant is judged at one instant.
+  const now = Date.now()
+  const out: IamRequest.IScopedRole<TRole, TScope>[] = []
+  for (const row of rows) {
+    // SECURITY: up to 6.0.0 the window was dropped, so a grant that had ended kept granting. Read as Drizzle reads
+    // one: live in `[startsAt, expiresAt)`, an absent bound open, and a bound it cannot read throws.
+    if (row.startsAt !== null && now < row.startsAt) continue
+    if (row.expiresAt !== null && now >= row.expiresAt) continue
     // SECURITY: up to 6.0.0 the bag was dropped and the grant kept, so the role still granted while a deny reading
     // `subject.grants.0.attributes.suspended` missed. A bag that does not read fails the read, so the check denies. The
     // bag of a grant left out is not read, as on Drizzle.
-    const attributes = grantAttributes(Reflect.get(entry, 'attributes'), subjectId, i)
+    const attributes = grantAttributes(row.attributes, subjectId, row.index)
     out.push({
-      role: iamAsRoleLiteral(role),
-      scope: iamAsScopeLiteral(scope),
+      role: iamAsRoleLiteral(row.role),
+      scope: iamAsScopeLiteral(row.scope),
       ...(attributes !== undefined && { attributes }),
     })
   }
@@ -1696,18 +1746,37 @@ const RFC3339_INSTANT = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\
 /**
  * Epoch ms of a grant bound as the server sent it, or `null` for none, absent or `null`. Anything but
  * {@link RFC3339_INSTANT} text naming an instant that exists throws `IAM_HTTP_SUBJECT_SCOPED_ROLES_INVALID` with
- * `reason: 'entry-window-invalid'`, naming the field and the value's type, never its text.
+ * `reason: 'entry-window-invalid'`, naming the field and the value's type, never its text. With `windows` false, any
+ * bound throws `'entry-window-undeclared'`.
  * SECURITY: a number is refused, since epoch seconds and epoch ms cannot be told apart: seconds read as ms put a ban's
  * end, or an allow's start, in 1970. Text with no zone is refused, since `Date` reads it at the process's own zone, and
  * so is a day or an hour that does not exist, such as February 30, which `Date.parse` reads as March 2.
+ * SECURITY: under `storesGrantWindows: false` no boundary is asked, so a bound the read honoured would not end the
+ * engine's cache entry, and the grant kept its state for up to `cacheTTL`.
  */
-function grantBound(value: unknown, field: 'startsAt' | 'expiresAt', subjectId: string, index: number): number | null {
+function grantBound(
+  value: unknown,
+  field: 'startsAt' | 'expiresAt',
+  subjectId: string,
+  index: number,
+  windows: boolean,
+): number | null {
   if (value === undefined || value === null) return null
+  const got = describeEntry(value)
+  if (!windows) {
+    throwIamError('IAM_HTTP_SUBJECT_SCOPED_ROLES_INVALID', {
+      field,
+      got,
+      index,
+      reason: 'entry-window-undeclared',
+      subjectId,
+    })
+  }
   const at = typeof value === 'string' ? instantOf(value) : undefined
   if (at !== undefined) return at
   return throwIamError('IAM_HTTP_SUBJECT_SCOPED_ROLES_INVALID', {
     field,
-    got: describeEntry(value),
+    got,
     index,
     reason: 'entry-window-invalid',
     subjectId,
