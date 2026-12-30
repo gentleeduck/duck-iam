@@ -150,6 +150,7 @@ Returns six members; there are no others.
 import { Suspense } from 'react'
 import { getIamPermissions } from '@gentleduck/iam/server/next'
 import { AccessProvider } from '@/lib/access'
+import { auth } from '@/lib/auth'
 import { engine } from '@/lib/engine'
 
 // Reads the session and builds the map on each request, so under Cache Components it sits inside <Suspense>.
@@ -504,6 +505,7 @@ Render through the factory your app exports, with a map written in the test. `re
 ```tsx
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createIamPermissionChecker } from '@gentleduck/iam/client/react'
+import { expect, it } from 'vitest'
 import { AccessProvider, Can } from '@/lib/access'
 
 it('renders what the map grants and hides the rest', () => {

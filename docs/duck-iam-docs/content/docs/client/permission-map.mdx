@@ -222,6 +222,7 @@ Nodes D and G are indistinguishable to the caller. `cannot()` cannot tell "denie
 The shape of the check must match the shape of the key:
 
 ```ts
+const client = new IamAccessClient()
 client.can('create', 'post') // matches 'create:post'
 client.can('delete', 'post', 'post-42') // matches 'delete:post:post-42'
 client.can('manage', 'billing', undefined, 'org-1') // matches '@org-1:manage:billing'

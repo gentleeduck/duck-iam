@@ -325,6 +325,7 @@ The client is a plain class, so a test builds it with a map written in the test:
 
 ```ts
 import { IamAccessClient } from '@gentleduck/iam/client/vanilla'
+import { expect, it } from 'vitest'
 
 it('reads the map it holds and tells subscribers of a new one', () => {
   const access = new IamAccessClient({ 'delete:post': true })

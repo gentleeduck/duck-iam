@@ -451,15 +451,17 @@ A check never throws on a bad map: a key that is absent, `false` or not a boolea
 Render through the bindings your app exports, with a map written in the test. `renderToString` needs no DOM:
 
 ```ts
-import { createSSRApp, h } from 'vue'
+import { type Component, createSSRApp, h } from 'vue'
 import { renderToString } from 'vue/server-renderer'
+import { expect, it } from 'vitest'
 import { Can, createAccessPlugin, createAccessState } from '@/lib/access'
 
 it('renders what the map grants and hides the rest', async () => {
   const app = createSSRApp({
     render: () => [
-      h(Can, { action: 'delete', resource: 'post' }, { default: () => 'Delete' }),
-      h(Can, { action: 'manage', resource: 'team' }, { default: () => 'Manage' }),
+      // The binding types the components it makes as unknown, so name them as components to render them.
+      h(Can as Component, { action: 'delete', resource: 'post' }, { default: () => 'Delete' }),
+      h(Can as Component, { action: 'manage', resource: 'team' }, { default: () => 'Manage' }),
     ],
   })
   app.use(createAccessPlugin({ 'delete:post': true }))
