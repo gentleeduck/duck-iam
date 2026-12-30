@@ -251,14 +251,30 @@ the engine bound to your transaction handle; the handle is opaque to duck-iam an
 straight back to your adapter.
 
 ```typescript
-const pending = await db.transaction(async (tx) => {
-  const perms = engine.withTransaction(tx)
-  await perms.admin.assignRole(userId, 'admin', orgId)
-  await tx.insert(members).values({ userId, orgId })
-  return perms.pending
-})
-await pending.flush()   // invalidate and broadcast only after the commit
+try {
+  const pending = await db.transaction(async (tx) => {
+    const perms = engine.withTransaction(tx)
+    await perms.admin.assignRole(userId, 'admin', orgId)
+    await tx.insert(members).values({ userId, orgId })
+    return perms.pending
+  })
+  await pending.flush()   // invalidate and broadcast only after the commit
+} catch (err) {
+  engine.cache.invalidate()   // the COMMIT may have landed: clear every cache, here and on the peers
+  throw err
+}
 ```
+
+A `COMMIT` that fails is an unknown outcome, not a rollback: the writes may have landed, and
+the callback never hands back `pending`, so the `catch` clears every cache, here and through
+the invalidator on every other engine.
+
+better-sqlite3 and `bun:sqlite` run a transaction synchronously, so they cannot hold an async
+callback like this one: better-sqlite3 throws `Transaction function cannot return a promise`
+and the writes go on outside the transaction, and `bun:sqlite` commits each write at once.
+Prisma's D1 adapter, and a drizzle `sqlite-proxy` that keeps no connection per transaction,
+take a transaction and roll nothing back. On those drivers write through `engine.admin`
+without a transaction, so each write clears the caches itself.
 
 Writes go through `.admin`, the same interface as `engine.admin`, so there is one write
 surface rather than two.
@@ -274,7 +290,17 @@ fleet broadcast. They buffer in `pending`, de-duplicated, and fire on `flush()`.
 rolled-back grant therefore never evicts another node's cache for a write that did not
 happen. `pending.discard()` drops the buffer for an explicit rollback path. Call it on
 rollback when the shared engine reads on the transaction's connection, as on one SQLite
-connection: it also clears that engine's caches for what the transaction wrote.
+connection: it also clears that engine's caches for what the transaction wrote. It cannot
+mend the rest of that setup. On one connection shared by the process, an open transaction
+takes in every statement the process sends, from other requests too: its rollback undoes
+their writes, a ban that already resolved included, and their reads see its middle state.
+Give each transaction a connection of its own, make other statements wait while one is
+open, or do not use `withTransaction` there.
+
+A transaction nested in another, `perms.engine.withTransaction(savepoint)`, writes into the
+outer one, and only the outermost `flush()`, after the real commit, clears the shared caches
+and sends `onMutation` events. Flush the nested `pending` once its savepoint is released, and
+discard it after a rollback to it.
 
 `withTransaction` needs an adapter that implements `withClient`. The drizzle and prisma
 adapters do; memory, file, redis and http do not - they have no transaction to join - and
@@ -296,10 +322,14 @@ result.outcomes  // one entry per input row, in input order
 ```
 
 Every row is validated before any is written, so a malformed row aborts the batch instead
-of half-applying it. Each affected subject is invalidated once, however many rows named it.
-The drizzle adapter collapses the writes into one `INSERT` and one `DELETE` - the `DELETE`
-needs `or` in the adapter's `ops`, and revokes row by row without it. Adapters with no
-set-based form loop, so every adapter supports every batch form.
+of half-applying it. Every cached subject is dropped once, however many rows the batch has.
+The drizzle adapter collapses the writes into multi-row `INSERT`s and `DELETE`s - the
+`DELETE` needs `or` in the adapter's `ops`, and revokes row by row without it - and runs the
+batch in one transaction of its own on Postgres and MySQL. Prisma has `assignRoleMany`, in
+one interactive transaction. Adapters with no set-based form loop. A check between two rows
+would see the batch half done, so there, outside `withTransaction`, a batch that gives one
+subject more than one role is refused before any write with `IAM_ENGINE_BATCH_NOT_ATOMIC`:
+run it in a transaction, or make one call per role, a ban before the grant beside it.
 
 Each outcome carries the row it answers, so nothing has to parse an id back into a triple,
 and two structurally identical rows stay separate entries:
