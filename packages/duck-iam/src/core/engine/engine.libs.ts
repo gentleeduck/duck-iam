@@ -1,3 +1,4 @@
+import { IAM_NOT_ATOMIC_CONSTRAINT, iamFoldedId, iamSubjectWithManyRoles } from '../../shared/assignment-entries'
 import { iamUnknownRoleError } from '../../shared/assignment-target'
 import { iamAttributesProblem } from '../../shared/attributes'
 import { type IamLoadStart, iamSteadyNow } from '../../shared/cache'
@@ -1041,33 +1042,12 @@ function assertGrantAttributes(opts: IamAdapter.IAssignOptions | undefined): voi
 }
 
 /**
- * A subject that `rows` give more than one role, the only case where the order of writes made one after another can let
- * a check between them allow what neither end allows; `undefined` when there is none.
- */
-function subjectWithManyRoles(
-  rows: readonly { readonly subjectId: string; readonly roleId: string }[],
-): string | undefined {
-  const roleOf = new Map<string, string>()
-  for (const { roleId, subjectId } of rows) {
-    const seen = roleOf.get(subjectId)
-    if (seen !== undefined && seen !== roleId) return subjectId
-    roleOf.set(subjectId, roleId)
-  }
-  return undefined
-}
-
-/** What a batch refused as not atomic says to do. */
-const NOT_ATOMIC_CONSTRAINT = 'one subject, many roles: run the batch in withTransaction, or make one call per role'
-
-/**
  * Whether two scopes may be one row to a store: they differ, but only in case, accents or trailing spaces, which MySQL's
  * default collations ignore.
  */
 function scopesAlike(a: string, b: string | undefined): boolean {
   if (b === undefined || a === b) return false
-  const fold = (scope: string): string =>
-    scope.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/ +$/u, '')
-  return fold(a) === fold(b)
+  return iamFoldedId(a) === iamFoldedId(b)
 }
 
 /**
@@ -2838,9 +2818,9 @@ export function createAdmin<
     // done. For a subject given more than one role, a grant written before the ban beside it, or a ban revoked before
     // the grant beside it, allowed what neither end allows, and no order closes every such gap. Refused before any
     // write; one statement or one transaction makes the batch whole to a check.
-    const shared = many || engine.transactional === true ? undefined : subjectWithManyRoles(rows)
+    const shared = many || engine.transactional === true ? undefined : iamSubjectWithManyRoles(rows)
     if (shared !== undefined) {
-      throwIamError('IAM_ENGINE_BATCH_NOT_ATOMIC', { constraint: NOT_ATOMIC_CONSTRAINT, subjectId: shared })
+      throwIamError('IAM_ENGINE_BATCH_NOT_ATOMIC', { constraint: IAM_NOT_ATOMIC_CONSTRAINT, subjectId: shared })
     }
     if (!many && validateIntent === 'grant') await assertLoopGrantsWritable(rows)
     // `null` means written, but which rows changed is unknown, as on the loop path (the single write returns void).
@@ -3022,9 +3002,9 @@ export function createAdmin<
       // SECURITY: moved one row after another outside a transaction, a check between two moves of one subject sees the
       // batch half done: with a ban and a grant, one scope holds the grant without the ban, in either order. There is
       // no one-statement form of a move batch, so a batch that moves more than one role of a subject is refused there.
-      const shared = engine.transactional === true ? undefined : subjectWithManyRoles(rows)
+      const shared = engine.transactional === true ? undefined : iamSubjectWithManyRoles(rows)
       if (shared !== undefined) {
-        moveFailed('not-atomic', undefined, { constraint: NOT_ATOMIC_CONSTRAINT, subjectId: shared })
+        moveFailed('not-atomic', undefined, { constraint: IAM_NOT_ATOMIC_CONSTRAINT, subjectId: shared })
       }
       // SECURITY: a role no store defines stops the batch before any row moves. An adapter that checks it at each
       // move, as Redis does, threw at that row with the rows before it moved.

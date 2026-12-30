@@ -521,6 +521,47 @@ describe('IAdmin batch that gives one subject more than one role', () => {
     expect(await engine.can('bob', 'edit', POST)).toBe(false)
   })
 
+  // SECURITY: the subjects were told apart by their raw ids, so `alice` and `ALICE`, one subject to a store that ignores
+  // case, passed as two, and the batch was written row by row.
+  describe('two spellings of one subject', () => {
+    const SPELLINGS = [
+      { roleId: 'admin', subjectId: 'alice' },
+      { roleId: 'banned', subjectId: 'ALICE' },
+    ]
+    const asOne = { code: 'IAM_ENGINE_BATCH_NOT_ATOMIC', meta: { subjectId: 'ALICE' } }
+
+    it('assignRoles refuses them as one subject, and writes nothing', async () => {
+      const { engine, written } = store()
+      await expect(engine.admin.assignRoles(SPELLINGS)).rejects.toMatchObject(asOne)
+      expect(written).toEqual([])
+    })
+
+    it('revokeRoles refuses them as one subject, and removes nothing', async () => {
+      const { engine, written } = store()
+      await expect(engine.admin.revokeRoles(SPELLINGS)).rejects.toMatchObject(asOne)
+      expect(written).toEqual([])
+    })
+
+    it('moveRoleScopes refuses them as one subject, and moves nothing', async () => {
+      const { engine, written } = store()
+      const moves = SPELLINGS.map((r) => ({ ...r, fromScope: 'org-1', toScope: 'org-2' }))
+      await expect(engine.admin.moveRoleScopes(moves)).rejects.toMatchObject({
+        code: 'IAM_ENGINE_SCOPE_MOVE_FAILED',
+        meta: { reason: 'not-atomic', subjectId: 'ALICE' },
+      })
+      expect(written).toEqual([])
+    })
+
+    it('CONTROL: two subjects that differ in more than case are written row by row', async () => {
+      const { engine, written } = store()
+      await engine.admin.assignRoles([
+        { roleId: 'admin', subjectId: 'alice' },
+        { roleId: 'banned', subjectId: 'alicia' },
+      ])
+      expect(written).toEqual(['+alice:admin', '+alicia:banned'])
+    })
+  })
+
   it('writes the same batch inside withTransaction', async () => {
     const { adapter, engine } = store()
     Object.assign(adapter, { withClient: () => adapter })

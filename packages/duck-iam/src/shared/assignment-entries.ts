@@ -46,3 +46,34 @@ export function iamPruneRoleAssignments<TRole extends string, TScope extends str
   const kept = iamFilterOutRoleAssignment(entries, roleId, undefined)
   return kept.length === entries.length ? null : kept
 }
+
+/**
+ * `id` as a store that ignores case, accents and trailing spaces may compare it, as MySQL's default collations and a
+ * `citext` or `collate nocase` column do: its NFKD form with the marks dropped, in lower case, with no trailing spaces.
+ */
+export function iamFoldedId(id: string): string {
+  return id.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/ +$/u, '')
+}
+
+/** What a batch refused as not atomic says to do. */
+export const IAM_NOT_ATOMIC_CONSTRAINT =
+  'one subject, many roles: run the batch in withTransaction, or make one call per role'
+
+/**
+ * The subject, as the row that shows it names it, that `rows` give more than one role, the only case where writes made
+ * one after another can let a check between them allow what neither end allows; `undefined` when there is none.
+ * SECURITY: subjects are told apart by {@link iamFoldedId}, as a store may take `alice` and `ALICE` for one. Two ids it
+ * cannot tell apart from one count as one subject, which refuses more, never less.
+ */
+export function iamSubjectWithManyRoles(
+  rows: readonly { readonly subjectId: string; readonly roleId: string }[],
+): string | undefined {
+  const roleOf = new Map<string, string>()
+  for (const { roleId, subjectId } of rows) {
+    const key = iamFoldedId(subjectId)
+    const seen = roleOf.get(key)
+    if (seen !== undefined && seen !== roleId) return subjectId
+    roleOf.set(key, roleId)
+  }
+  return undefined
+}
