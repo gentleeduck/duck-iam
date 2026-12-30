@@ -377,6 +377,8 @@ process.once('SIGTERM', () => {
 })
 ```
 
+A bare `process.on('SIGTERM', () => engine.dispose())` takes away Node's default exit on SIGTERM, so the process keeps serving, deaf to revokes, until it is killed.
+
 `dispose` does not clear caches or close the adapter. Close the adapter's own connection yourself.
 
 ### engine.cache
@@ -391,8 +393,6 @@ engine.cache.invalidateRoles(roleId?: TRole, opts?: { broadcast?: boolean }): vo
 ```
 
 All four are synchronous and idempotent. Pass `{ broadcast: false }` when applying an event received from a peer, or two instances will ping-pong events forever. Full semantics, including exactly which caches each one clears, are on [caching and invalidation](/duck-iam/advanced/engine/caching).
-
-A bare `process.on('SIGTERM', () => engine.dispose())` takes away Node's default exit on SIGTERM, so the process keeps serving, deaf to revokes, until it is killed.
 
 ### engine.stats
 
