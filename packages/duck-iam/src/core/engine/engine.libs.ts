@@ -212,12 +212,12 @@ export function withGrants(
  * depth, since a condition can read at any depth. An object of a class is kept, as the engine reads it through, but for
  * a subject, or a grant among its scoped roles, of a class: its copy reads it through, with the fields that decide a
  * check copied, read once; see pinnedCopy. `given` for a subject the caller built, whose `grants` the engine sets: the
- * copy holds none of its own, and none is read.
+ * copy holds an empty list of its own there, in place of what the caller set.
  * SECURITY: the cached subject serves every check of that person until `cacheTTL` ends. A role a hook pushed onto it
  * would be held on all of them, and one it spliced out would stay out.
  */
 export function detachedSubject(subject: IamRequest.ISubject, given = false): IamRequest.ISubject {
-  const copy = pinnedCopy(subject, SUBJECT_FIELDS, 'subject.', given ? givenFields : undefined)
+  const copy = pinnedCopy(subject, SUBJECT_FIELDS, 'subject.', given)
   const grants: unknown = typeof copy === 'object' && copy !== null ? copy.scopedRoles : undefined
   // The list is a copy, so its grants may be set on it.
   if (Array.isArray(grants)) {
@@ -235,28 +235,24 @@ const GRANT_FIELDS = ['attributes', 'role', 'scope'] as const
 
 /**
  * {@link copyRoot} of `value`, a subject, a resource or a grant. One of a class is read through, as {@link copyWith}
- * reads it, but for `fields`, which are read once, as {@link readField} reads them, and copied. `set`, made for each
- * copy, holds fields the copy takes instead of the ones of `value`, which are not read.
+ * reads it, but for `fields`, which are read once, as {@link readField} reads them, and copied. `given` for a subject
+ * the caller built: the copy holds a list of grants of its own, empty, in place of what `value` holds there, which one
+ * of a class does not read.
  * SECURITY: a check reads the request after its first await. Read through, a subject of a class whose roles the caller
  * set again for its next check while this one ran was checked with that one's roles.
+ * PERF: what `given` sets is made here, as a list of fields to set cost a check three objects.
  */
-function pinnedCopy<T>(value: T, fields: readonly string[], path: string, set?: () => Record<string, unknown>): T {
+function pinnedCopy<T>(value: T, fields: readonly string[], path: string, given = false): T {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return copyRoot(value) as T
   const proto = Object.getPrototypeOf(value)
   if (proto === Object.prototype || proto === null) {
     const copy = copyRoot(value) as T
-    if (set !== undefined)
-      for (const [key, field] of Object.entries(set())) put(copy as Record<string, unknown>, key, field)
+    if (given) put(copy as Record<string, unknown>, 'grants', [])
     return copy
   }
-  const pinned: Record<string, unknown> = set === undefined ? {} : set()
+  const pinned: Record<string, unknown> = given ? { grants: [] } : {}
   for (const key of fields) pinned[key] = copyRoot(readField(value, key, `${path}${key}`))
   return copyWith(value, pinned as Partial<T & object>, path) as T
-}
-
-/** What {@link detachedSubject} sets on the copy of a subject the caller built: a list of grants of its own, empty. */
-function givenFields(): Record<string, unknown> {
-  return { grants: [] }
 }
 
 /**
@@ -620,7 +616,9 @@ function copyPlain(value: unknown, path: object[], copies: unknown[]): unknown {
       copiedField(value, copy, key, (item) => copyPlain(item, path, copies))
       continue
     }
-    const item = copyPlain((value as Record<string, unknown>)[key], path, copies)
+    const field = (value as Record<string, unknown>)[key]
+    // PERF: a value that is no object is its own copy, without the call.
+    const item = typeof field === 'object' && field !== null ? copyPlain(field, path, copies) : field
     // NOTE: an own `__proto__` key is defined, so it stays a key and does not set the copy's prototype.
     if (key === '__proto__' && proto !== null) {
       Object.defineProperty(copy, key, { configurable: true, enumerable: true, value: item, writable: true })
@@ -654,7 +652,10 @@ function copyList(value: unknown[], proto: object | null, path: object[], copies
   const keys = Object.getOwnPropertyNames(value)
   const length = value.length
   if (keys.length === length + 1 && keys[length] === 'length') {
-    for (let i = 0; i < length; i++) list.push(copyPlain(value[i], path, copies))
+    for (let i = 0; i < length; i++) {
+      const item = value[i]
+      list.push(typeof item === 'object' && item !== null ? copyPlain(item, path, copies) : item)
+    }
   } else {
     for (let i = 0; i < keys.length; i++) {
       const key = keys[i] as string
