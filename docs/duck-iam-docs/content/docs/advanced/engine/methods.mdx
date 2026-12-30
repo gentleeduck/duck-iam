@@ -68,7 +68,7 @@ const decision = await engine.authorize({
   wrapped, so a buggy `onError` cannot escape and cannot flip the deny.
 </Callout>
 
-There is no public `engine.resolveSubject`. Subject resolution is internal; build the `subject` yourself from your session, or call [`getEffectiveRoles`](#geteffectiveroles) to get the same role list the engine would compute. List the roles the subject holds: step 1 adds the ones they inherit, so a policy that targets a role, or has a condition on `subject.roles`, sees the inherited ones too, as in `can()`. Up to 6.0.0 it saw only the ids you listed, and a deny on an inherited role was skipped. A role that a hook adds to `subject.roles` is taken as it is, in `can()` as well.
+There is no public `engine.resolveSubject`. Subject resolution is internal, and `authorize()` loads nothing: it checks the `subject` you hand it, which is only as fresh as where you got it. A subject kept in a session misses every revoke, suspension and ban until the session ends. Build it on each request from the store instead: the grants as the adapter keeps them, from `getSubjectRoles(id)` and `getSubjectScopedRoles(id)`, and the attributes from `engine.admin.getAttributes(id)`, as the [auth bridge](/duck-iam/guides/auth-bridge#projecttosubject) does. Or call `can()`, which loads the subject itself, when the roles live in the iam store. Do not hand over the list [`getEffectiveRoles`](#geteffectiveroles) gives: it leaves out roles a deny can still be aimed at. List the roles the subject holds: step 1 adds the ones they inherit, so a policy that targets a role, or has a condition on `subject.roles`, sees the inherited ones too, as in `can()`. Up to 6.0.0 it saw only the ids you listed, and a deny on an inherited role was skipped. A role that a hook adds to `subject.roles` is taken as it is, in `can()` as well.
 
 ### can
 
@@ -134,7 +134,7 @@ Read `failure` rather than string-matching `reason`: it is what separates a 403 
 getEffectiveRoles(subjectId: string, scope?: TScope): Promise<readonly TRole[]>
 ```
 
-Returns the roles a subject effectively holds: directly assigned roles closed over `inherits`, plus any scoped grants that match `scope` under the engine's `scopeMode` / `scopeCombine`. This is exactly the list `can` and `check` evaluate against, so it is the honest answer to "why did that check pass?" without running an evaluation.
+Returns the roles a subject effectively holds: directly assigned roles closed over `inherits`, plus any scoped grants that match `scope` under the engine's `scopeMode` / `scopeCombine`. It is the list `can` and `check` start from, without running an evaluation. A `beforeEvaluate` hook that adds or takes away roles makes a check use another list, and this method does not run the hook. And it leaves out the roles between a scoped grant's role and a role it inherits that declares a scope of its own: they grant nothing there, but a deny aimed at one of them counts there (see [scope and inheritance](/duck-iam/core/roles/scoped#scope-and-inheritance)). For the roles a check used, read [`explain()`](#explain). Do not hand this list to `authorize()` or `iamEvaluate` as the subject's roles.
 
 ```ts
 await engine.getEffectiveRoles('user-1')            // ['editor', 'viewer']
