@@ -617,3 +617,56 @@ describe('IAdmin moveRoleScopes over an adapter that checks the role of each mov
     expect(await adapter.getSubjectScopedRoles('u1')).toEqual([{ role: 'editor', scope: 'org-1' }])
   })
 })
+
+// SECURITY: a revoke typed with another spelling of the scope or the role removed nothing and resolved, so the caller
+// took the grant for gone, sent no refusal anywhere, and the subject kept the role at `org-1`.
+describe('a revoke under another spelling of a grant the subject holds', () => {
+  const seeded = async () => {
+    const adapter = new IamMemoryAdapter()
+    await adapter.saveRole({
+      id: 'editor',
+      inherits: [],
+      name: 'Editor',
+      permissions: [{ action: 'read', resource: 'post' }],
+    })
+    const revoked = vi.fn()
+    const engine = new IamEngine({
+      adapter,
+      cacheTTL: 0,
+      hooks: { onMutation: (event) => void (event.type === 'role.revoked' && revoked(event)) },
+    })
+    await engine.admin.assignRole('alice', 'editor', 'org-1')
+    return { engine, revoked }
+  }
+  const post = { attributes: {}, type: 'post' }
+
+  it.each([
+    ['Org-1', 'editor', 'alice', 'scope'],
+    ['org-1 ', 'editor', 'alice', 'scope'],
+    ['org-1', 'Editor', 'alice', 'roleId'],
+    ['org-1', 'editor', 'Alice', 'subjectId'],
+  ])(
+    'throws for scope %j, role %j and subject %j, and the grant keeps answering',
+    async (scope, roleId, subjectId, name) => {
+      const { engine, revoked } = await seeded()
+      await expect(engine.admin.revokeRole(subjectId, roleId, scope)).rejects.toMatchObject({
+        code: 'IAM_ENGINE_PARAM_INVALID',
+        meta: { name, reason: 'collides' },
+      })
+      await expect(engine.admin.revokeRoles([{ roleId, scope, subjectId }])).rejects.toMatchObject({
+        meta: { name, reason: 'collides' },
+      })
+      expect(revoked).not.toHaveBeenCalled()
+      expect(await engine.can('alice', 'read', post, undefined, 'org-1')).toBe(true)
+    },
+  )
+
+  it('CONTROL: a revoke of a grant held under no spelling stays quiet, and one held exactly removes it', async () => {
+    const { engine, revoked } = await seeded()
+    await expect(engine.admin.revokeRole('alice', 'editor', 'org-2')).resolves.toBeUndefined()
+    await expect(engine.admin.revokeRole('bob', 'editor', 'org-1')).resolves.toBeUndefined()
+    await engine.admin.revokeRole('alice', 'editor', 'org-1')
+    expect(revoked).toHaveBeenCalled()
+    expect(await engine.can('alice', 'read', post, undefined, 'org-1')).toBe(false)
+  })
+})

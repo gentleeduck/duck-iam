@@ -13,7 +13,13 @@ import { iamAssertValidAssignWindow } from '../../shared/assign-options'
 import { IAM_NOT_ATOMIC_CONSTRAINT, iamSubjectWithManyRoles } from '../../shared/assignment-entries'
 import { iamAssertRoleExists, iamIsForeignKeyViolation, iamUnknownRoleError } from '../../shared/assignment-target'
 import { iamAssertAttributesParam, iamNarrowAttributes, iamRepairableAttributes } from '../../shared/attributes'
-import { iamIsExactId, iamIsSameStoredId, iamRefuseOtherSpelling } from '../../shared/exact-id'
+import {
+  type IamHeldGrant,
+  iamIsExactId,
+  iamIsSameStoredId,
+  iamRefuseOtherSpelling,
+  iamRevokeReach,
+} from '../../shared/exact-id'
 import { type IamRowReportKind, iamRowErrorReporter } from '../../shared/row-error-reporter'
 import {
   iamDuplicateJsonKey,
@@ -1842,13 +1848,57 @@ export class IamDrizzleAdapter<
     }
   }
 
-  /** Removes the subject's assignment of `roleId`; with no `scope`, removes it in every scope. */
+  /**
+   * Removes the subject's assignment of `roleId`; with no `scope`, removes it in every scope. Refuses, before the
+   * delete, a revoke under another spelling of a grant the subject holds: see `_refuseRevokesOfOtherSpelling`.
+   */
   async revokeRole(subjectId: string, roleId: TRole, scope?: TScope): Promise<void> {
     const writer = this._writer()
     if (writer !== this) return await writer.revokeRole(subjectId, roleId, scope)
     iamAssertAssignableScope('drizzle', scope, 'lookup')
     if (!this._charsetOk) await this._assertCharset()
+    await this._refuseRevokesOfOtherSpelling([{ roleId, scope, subjectId }])
     await this._db.delete(this._t.assignments).where(await this._grantAsListed(subjectId, roleId, scope))
+  }
+
+  /**
+   * Refuses, before any delete, a revoke that names no grant its subject holds while the subject holds one under another
+   * spelling of the role or the scope, with `IAM_ENGINE_PARAM_INVALID` (`reason: 'collides'`) naming `roleId` or `scope`.
+   * A revoke of a grant held under no spelling stays a quiet no-op. A column that takes the two spellings for one, as a
+   * `citext` or `collate nocase` column of your own does, reaches the grant, so that revoke goes on.
+   * SECURITY: such a revoke removed nothing and said nothing, so the caller took the grant for gone while it kept
+   * answering. See `iamRefuseRevokeOfOtherSpelling`.
+   * PERF: one read of the subjects' grants per run of `GRANTS_PER_DELETE` of them, and one more for each revoke such a
+   * spelling is found for.
+   */
+  private async _refuseRevokesOfOtherSpelling(rows: readonly IamAdapter.ITripleRow<TRole, TScope>[]): Promise<void> {
+    const t = this._t.assignments
+    const held = new Map<string, IamHeldGrant[]>(rows.map((r) => [r.subjectId, []]))
+    const or = this._or
+    for (const run of chunksOf([...held.keys()], or ? GRANTS_PER_DELETE : 1)) {
+      const parts = run.map((id) => this._eq(t.subjectId, id))
+      const where = or && parts.length > 1 ? (or(...parts) as SQLWrapper) : (parts[0] as SQLWrapper)
+      // The key columns only: a bound a session prints in a DateStyle the adapter cannot read must not stop a revoke.
+      const found: { roleId: unknown; scope: unknown; subjectId: unknown }[] = await this._db
+        .select({ roleId: t.roleId, scope: t.scope, subjectId: t.subjectId })
+        .from(t)
+        .where(where)
+      for (const row of found) {
+        // Each by the subject it names exactly; a spelling only a column of your own folds reaches it at the delete.
+        const grants = run.find((id) => iamIsExactId(row.subjectId, id))
+        if (grants === undefined) continue
+        held.get(grants)?.push({ role: String(row.roleId), scope: row.scope == null ? null : String(row.scope) })
+      }
+    }
+    for (const r of rows) {
+      const reach = iamRevokeReach(held.get(r.subjectId) ?? [], r.roleId, r.scope)
+      if (reach !== 'roleId' && reach !== 'scope') continue
+      const reached: unknown[] = await this._db
+        .select({ roleId: t.roleId })
+        .from(t)
+        .where(await this._grantAsListed(r.subjectId, r.roleId, r.scope))
+      if (reached.length === 0) iamRefuseOtherSpelling(reach)
+    }
   }
 
   /**
@@ -2162,6 +2212,7 @@ export class IamDrizzleAdapter<
   /** The body of {@link IamDrizzleAdapter.revokeRoleMany}, after its checks. */
   private async _revokeMany(rows: readonly IamAdapter.ITripleRow<TRole, TScope>[]): Promise<readonly number[] | null> {
     if (!this._charsetOk) await this._assertCharset()
+    await this._refuseRevokesOfOtherSpelling(rows)
     const conditions: SQLWrapper[] = []
     for (const r of rows) conditions.push(await this._grantAsListed(r.subjectId, r.roleId, r.scope))
     const or = this._or

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { IamError, metaOf } from '../../core/errors'
+import { hasIamErrorCode, IamError, metaOf } from '../../core/errors'
 import { resolveEffectiveRoles } from '../../core/rbac'
 import type { AccessControl, IamAdapter, IamPrimitives } from '../../core/types'
 import type { OptionalMethod, OptionalSupport } from './optional-support'
@@ -162,6 +162,18 @@ export interface IComplianceOptions {
    * The assign must still reject; only the wording clauses are waived.
    */
   readonly delegatesRoleExistence?: boolean
+
+  /**
+   * The adapter's server removes the grant, so the refusal of a revoke under another spelling is the server's. Only
+   * `IamHttpAdapter`.
+   */
+  readonly delegatesRevoke?: boolean
+
+  /**
+   * The store takes two spellings of an id for one, as a database collation that ignores case does, so a revoke under
+   * another spelling reaches the grant and removes it.
+   */
+  readonly foldsIds?: boolean
 
   /**
    * Returns a fresh, empty adapter over a store that fails the call `write` makes to it, as a dropped connection
@@ -890,6 +902,45 @@ export function runAdapterCompliance(
           expect(await requireScoped(a)('user-1')).toEqual([{ role: 'editor', scope: PREFIXED.scope }])
         }
       })
+
+      // SECURITY: a revoke typed with another spelling of the role or the scope removed nothing and said nothing, so the
+      // caller took the grant for gone while it kept answering. A revoke of nothing held under any spelling stays quiet.
+      if (!opts.delegatesRevoke && !opts.foldsIds) {
+        it('revokeRole under another spelling of a grant the subject holds refuses, and removes nothing', async () => {
+          const a = await seeded(factory)
+          await a.assignRole('user-1', 'editor', 'org-1')
+          await a.assignRole('user-1', 'viewer')
+          const revoke = (roleId: string, scope?: string, subjectId = 'user-1') =>
+            a.revokeRole(subjectId, roleId, scope).then(
+              () => 'removed or none',
+              (err: unknown) => (hasIamErrorCode(err, 'IAM_ENGINE_PARAM_INVALID') ? err.meta : String(err)),
+            )
+          const collides = (name: string) => ({ name, reason: 'collides' })
+          expect([
+            await revoke('editor', 'Org-1'),
+            await revoke('editor', 'org-1 '),
+            await revoke('Editor', 'org-1'),
+            await revoke('Editor'),
+            await revoke('Viewer'),
+            await revoke('editor', 'org-2'),
+            await revoke('admin'),
+            await revoke('editor', 'org-1', 'user-2'),
+          ]).toEqual([
+            collides('scope'),
+            collides('scope'),
+            collides('roleId'),
+            collides('roleId'),
+            collides('roleId'),
+            'removed or none',
+            'removed or none',
+            'removed or none',
+          ])
+          expect(await a.getSubjectRoles('user-1')).toEqual(['viewer'])
+          if (supports.getSubjectScopedRoles) {
+            expect(await requireScoped(a)('user-1')).toEqual([{ role: 'editor', scope: 'org-1' }])
+          }
+        })
+      }
 
       it('revokeRole without scope removes ALL matching assignments', async () => {
         const a = await seeded(factory)

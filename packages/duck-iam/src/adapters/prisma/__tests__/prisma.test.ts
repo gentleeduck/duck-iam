@@ -282,7 +282,7 @@ runEngineCapabilityCompliance('IamPrismaAdapter', () => new IamPrismaAdapter(mak
 runAdapterCompliance(
   'IamPrismaAdapter (ids compared without case or accents)',
   () => new IamPrismaAdapter(makePrismaMock({ folds: true })),
-  { supports: OPTIONAL_SUPPORT.IamPrismaAdapter },
+  { foldsIds: true, supports: OPTIONAL_SUPPORT.IamPrismaAdapter },
 )
 
 /** Stores roles so assignments naming them pass the `P2003` relation check. */

@@ -1045,6 +1045,8 @@ describe('the Postgres schema reads a grant bound as the instant it holds', () =
           return { rows: [['editor', 'Editor', null, '[]', '[]', null, null, null, null, 'x', 'x']] }
         }
         if (/^select .* from "iam_assignments"/.test(query)) {
+          // The revoke's read of the subject's grant keys, which holds no bound.
+          if (!query.includes('"expires_at"')) return { rows: [] }
           // No grant before the insert; any read after it finds the grant, with its bounds as the session prints them.
           readsOfGrants++
           const list = /^select (.*) from "iam_assignments"/.exec(query)?.[1] ?? ''

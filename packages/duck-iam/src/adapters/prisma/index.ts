@@ -5,7 +5,12 @@ import { iamAssertNoAssignOptions } from '../../shared/assign-options'
 import { IAM_NOT_ATOMIC_CONSTRAINT, iamSubjectWithManyRoles } from '../../shared/assignment-entries'
 import { iamAssertRoleExists, iamUnknownRoleError } from '../../shared/assignment-target'
 import { iamAssertAttributesParam, iamNarrowAttributes, iamRepairableAttributes } from '../../shared/attributes'
-import { iamIsExactId, iamIsSameStoredId, iamRefuseOtherSpelling } from '../../shared/exact-id'
+import {
+  iamIsExactId,
+  iamIsSameStoredId,
+  iamRefuseOtherSpelling,
+  iamRefuseRevokeOfOtherSpelling,
+} from '../../shared/exact-id'
 import {
   iamOmitNullishField,
   iamRoleWithoutInherit,
@@ -906,12 +911,24 @@ export class IamPrismaAdapter<
     return (await this._findExact(this._prisma.accessRole, id, 'skip')) !== null
   }
 
-  /** Removes the subject's assignment of `roleId`; with no `scope`, removes it in every scope. */
+  /**
+   * Removes the subject's assignment of `roleId`; with no `scope`, removes it in every scope. A revoke that removed
+   * nothing while the subject holds the grant under another spelling of the role or the scope throws
+   * `IAM_ENGINE_PARAM_INVALID` (`reason: 'collides'`): see {@link iamRefuseRevokeOfOtherSpelling}. A column that takes
+   * the two spellings for one, as MySQL's default collation does, removes the grant instead.
+   */
   async revokeRole(subjectId: string, roleId: TRole, scope?: TScope): Promise<void> {
     iamAssertAssignableScope('prisma', scope, 'lookup')
-    await this._prisma.accessAssignment.deleteMany({
+    const removed = await this._prisma.accessAssignment.deleteMany({
       where: { subjectId, roleId, ...(scope !== undefined ? { scope } : {}) },
     })
+    if (removed?.count !== 0) return
+    // One more read, only for a revoke that removed nothing.
+    const rows = await this._prisma.accessAssignment.findMany({ where: { subjectId } })
+    const held = rows
+      .filter((r) => iamIsExactId(r.subjectId, subjectId))
+      .map((r) => ({ role: String(r.roleId), scope: r.scope == null ? null : String(r.scope) }))
+    iamRefuseRevokeOfOtherSpelling(subjectId, held, roleId, scope)
   }
 
   /**

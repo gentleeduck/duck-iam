@@ -147,6 +147,8 @@ attributes.set(subjectId, { ...(attributes.get(subjectId) ?? {}), ...body })
 hit ? json(hit) : json({ error: 'not found' }, 404)
 ```
 
+A server you deploy should answer a `DELETE` under another spelling of a grant the subject holds, such as scope `Org-1` for a grant at `org-1`, with an error and remove nothing. A server that calls `engine.admin.revokeRole` on a shipped adapter does so: the adapter throws `IAM_ENGINE_PARAM_INVALID` with `reason: 'collides'`. The HTTP adapter passes the answer on, so the caller sees the refusal. The test server above does not check it.
+
 Note that it mounts under a path prefix (`baseUrl` ends in `/access`) and strips that prefix before routing: the adapter appends its paths to whatever `baseUrl` you give, so mounting the API at a subpath is supported.
 
 The test server answers in the same process, with no cache in between, so it sends no `Cache-Control`. A server you deploy sends `Cache-Control: no-store` on every answer, as the [wire protocol](#wire-protocol) says. A proxy or CDN with a rule that caches for a time, such as nginx's `proxy_cache_valid` or a CDN's "cache everything", otherwise keeps serving the roles a revoke took away until that time runs out.

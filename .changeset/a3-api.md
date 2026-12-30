@@ -50,3 +50,14 @@ field's own type, or a list field's element type, through the new `DotPath.ListV
 a union of literals now refuses a `$`-path, and a number field refuses text, at compile time; a field declared `string`
 still takes any text, and `validatePolicy` warns about a `$`-path there. An app whose code no longer compiles should
 compare with a request value through `eq(field, '$path')` or `check`, or fix the element's type.
+
+**A revoke under another spelling of a grant the subject holds throws, instead of removing nothing.** This is a
+weakness that 6.0.0 has. `revokeRole('alice', 'editor', 'Org-1')` for a grant at `org-1`, a scope with a trailing
+space, or `Editor` for `editor` removed nothing and resolved, so the caller took the grant for gone while it kept
+granting. The memory, file, Redis, Drizzle and Prisma adapters now throw `IAM_ENGINE_PARAM_INVALID` with `reason:
+'collides'` and `meta.name` naming `scope`, `roleId` or `subjectId`, and remove nothing, for a revoke that names no
+grant held while the subject holds one under another spelling. Memory and file also check another spelling of the
+subject. A revoke of a grant held under no spelling still resolves, and a column that takes the two spellings for one,
+as MySQL's default collation does, still removes the grant. Drizzle reads the subjects' grant keys before each revoke,
+one more query per call or per run of a batch. An app that revoked with a misspelt id must use the id as it was
+granted. A custom adapter may refuse such a revoke the same way; the engine does not check it.

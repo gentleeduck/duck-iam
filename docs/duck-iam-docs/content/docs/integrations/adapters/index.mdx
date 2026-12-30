@@ -86,7 +86,7 @@ Every read method takes an optional `IamAdapter.IReadOptions` - currently just `
 | `getSubjectRoles(subjectId, opts?)` | yes | `TRole[]` | **Unscoped assignments only**, deduplicated. `[]` for an unknown subject. |
 | `getSubjectScopedRoles?(subjectId, opts?)` | optional | `IamRequest.IScopedRole[]` | **Scoped assignments only**, one entry per `(role, scope)` pair. Omit it and every subject looks like it has no scoped roles. |
 | `assignRole(subjectId, roleId, scope?, opts?)` | yes | `void` | Idempotent on `(role, scope)`. Refuses a role that is not stored, refuses `scope: ''` and `scope: '*'`, and refuses any `IAssignOptions` field it cannot store. |
-| `revokeRole(subjectId, roleId, scope?, opts?)` | yes | `void` | With a scope: that scoped grant only. Without: **every** grant of that role, scoped and unscoped. |
+| `revokeRole(subjectId, roleId, scope?, opts?)` | yes | `void` | With a scope: that scoped grant only. Without: **every** grant of that role, scoped and unscoped. Under another spelling of a grant held, as `Org-1` for `org-1`: throws `IAM_ENGINE_PARAM_INVALID` (`reason: 'collides'`) and removes nothing. |
 | `updateAssignmentScope?(subjectId, roleId, fromScope, toScope, actor?)` | optional | `boolean` | Move one grant in a single write; `false` when nothing matched `fromScope` - and `false` must mean nothing was written. |
 | `assignRoleMany?(rows)` | optional | `number[]` or `null` | Set-based assign. Returns indices into `rows` of the grants actually written, or `null` when the driver cannot say which were new. |
 | `revokeRoleMany?(rows)` | optional | `number[]` or `null` | Set-based revoke, same reporting rule. |

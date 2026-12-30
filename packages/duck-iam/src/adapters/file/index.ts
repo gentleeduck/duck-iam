@@ -19,6 +19,7 @@ import {
   iamNarrowAttributes,
   iamRepairableAttributes,
 } from '../../shared/attributes'
+import { iamRefuseRevokeOfOtherSpelling } from '../../shared/exact-id'
 import { iamRowErrorReporter } from '../../shared/row-error-reporter'
 import {
   iamCloneRow,
@@ -1310,6 +1311,9 @@ export class IamFileAdapter<
     await this._mutate((s) => {
       this._assertReadableAssignments(s, id)
       const entries = s.assignments[id]
+      // SECURITY: a revoke under another spelling of a grant held removed nothing and said nothing.
+      const subjects = Object.entries(s.assignments).filter(([other]) => !s.corruptAssignments?.has(other))
+      iamRefuseRevokeOfOtherSpelling(id, entries ?? [], roleId, scope, subjects)
       if (!entries) return false
       s.assignments[id] = iamFilterOutRoleAssignment(entries, roleId, scope)
       return true

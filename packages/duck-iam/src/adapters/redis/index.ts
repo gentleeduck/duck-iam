@@ -6,6 +6,7 @@ import { parsePolicyRow, parseRoleRow, validatePolicy, validateRole } from '../.
 import { iamAssertNoAssignOptions } from '../../shared/assign-options'
 import { iamAssertRoleExists } from '../../shared/assignment-target'
 import { iamAssertAttributesParam, iamNarrowAttributes, iamRepairableAttributes } from '../../shared/attributes'
+import { iamRefuseRevokeOfOtherSpelling } from '../../shared/exact-id'
 import { type IamRowReportKind, iamRowErrorReporter } from '../../shared/row-error-reporter'
 import {
   iamDuplicateJsonKey,
@@ -1170,19 +1171,28 @@ return 1`
     }
     const key = this._assignmentsKeyToRemoveFrom(subjectId)
     // Serialised so a racing migration cannot SADD the migrated member after this SREM.
+    // SECURITY: a revoke under another spelling of a grant the subject holds removed nothing and said nothing, so it is
+    // refused once it removed nothing. Another spelling of the subject is another key, which no SCAN is spent on.
+    const refuseOtherSpelling = (members: readonly string[]) =>
+      iamRefuseRevokeOfOtherSpelling(
+        subjectId,
+        members.map((m) => this._decodeAssignment(m)),
+        roleId,
+        scope,
+      )
     await this._runSerialised(key, async () => {
       if (scope !== undefined) {
         // Also removes the legacy space-separated member, so a partially migrated set is cleaned in one call.
         const migrated = this._encodeAssignment(roleId, scope)
         const legacy = `${roleId} ${scope}`
-        await this._client.srem(key, migrated, legacy)
+        if ((await this._client.srem(key, migrated, legacy)) === 0) refuseOtherSpelling(await this._latestMembers(key))
         return
       }
       const members = await this._latestMembers(key)
       const targets = members.filter((m) => this._decodeAssignment(m).role === roleId)
       if (targets.length > 0) {
         await this._client.srem(key, ...targets)
-      }
+      } else refuseOtherSpelling(members)
     })
   }
 

@@ -175,6 +175,11 @@ export namespace IamAdapter {
      * admin router's revoke and an offboarding pass no scope to mean everywhere, and an adapter that took only the
      * unscoped row left every org grant granting. No form removes the unscoped grant alone. It resolves with nothing, so
      * it cannot say whether a grant was there; {@link ISubjectStore.revokeRoleMany} reports which rows it removed.
+     * A revoke of a grant held under no spelling resolves and removes nothing. One that names no grant held while the
+     * subject holds one under another spelling of the role or the scope (`Org-1` or `org-1 ` for `org-1`, `Editor` for
+     * `editor`) should throw `IAM_ENGINE_PARAM_INVALID` with `reason: 'collides'` and remove nothing, as every shipped
+     * adapter with a store of its own does (`iamRefuseRevokeOfOtherSpelling`); a store whose comparison takes the two
+     * for one removes the grant instead. Up to 6.0.0 such a revoke resolved, so the caller took the grant for gone.
      */
     revokeRole(subjectId: string, roleId: TRole, scope?: TScope, opts?: IRevokeOptions): Promise<void>
     /**

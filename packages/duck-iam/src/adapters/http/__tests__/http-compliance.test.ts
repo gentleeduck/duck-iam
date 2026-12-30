@@ -163,8 +163,10 @@ runAdapterCompliance(
       fetch: makeReferenceServer(),
       timeoutMs: 0,
     }),
-  // The server owns the role catalog, so the unknown-role refusal clause still applies but its wording is waived.
+  // The server owns the role catalog, so the unknown-role refusal clause still applies but its wording is waived. It
+  // removes the grant too, so the refusal of a revoke under another spelling is its own.
   {
+    delegatesRevoke: true,
     delegatesRoleExistence: true,
     failingStore: (write) =>
       new IamHttpAdapter({

@@ -11,6 +11,7 @@ import {
 } from '../../shared/assignment-entries'
 import { iamAssertRoleExists } from '../../shared/assignment-target'
 import { iamAssertAttributesParam, iamCopyAttributes } from '../../shared/attributes'
+import { iamRefuseRevokeOfOtherSpelling } from '../../shared/exact-id'
 import {
   iamAssertCopyKept,
   iamCloneRow,
@@ -219,10 +220,13 @@ export class IamMemoryAdapter<
   /**
    * Removes a role assignment from a subject.
    * WARN: omitting `scope` removes EVERY assignment for the role, scoped ones included (as redis/drizzle/prisma do).
+   * Refuses, before removing anything, a revoke that names no grant held while one is held under another spelling of
+   * the subject, the role or the scope: see {@link iamRefuseRevokeOfOtherSpelling}.
    */
   async revokeRole(id: string, roleId: TRole, scope?: TScope): Promise<void> {
     iamAssertAssignableScope('memory', scope, 'lookup')
     const entries = this._assignments.get(id)
+    iamRefuseRevokeOfOtherSpelling(id, entries ?? [], roleId, scope, this._assignments)
     if (!entries) return
     this._assignments.set(id, iamFilterOutRoleAssignment(entries, roleId, scope))
   }

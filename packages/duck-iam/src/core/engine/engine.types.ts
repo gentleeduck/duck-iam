@@ -79,7 +79,9 @@ export namespace IamEngineTypes {
     assignRole(subjectId: string, roleId: TRole, scope?: TScope, opts?: IAssignOptions): Promise<void>
     /**
      * Revokes a role; clears every cached subject, as {@link IamEngineTypes.IAdmin.assignRole} does, and emits
-     * `role.revoked`.
+     * `role.revoked`. A revoke under another spelling of a grant the subject holds, as `Org-1` for `org-1`, throws the
+     * adapter's `IAM_ENGINE_PARAM_INVALID` (`reason: 'collides'`) and removes nothing; a revoke of a grant held under no
+     * spelling resolves.
      * NOTE: the row is hard-deleted, so without {@link IHooks.onMutation} a revocation leaves no record.
      */
     revokeRole(subjectId: string, roleId: TRole, scope?: TScope, opts?: IRevokeOptions): Promise<void>

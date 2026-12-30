@@ -1,4 +1,5 @@
 import { throwIamError } from '../core/errors'
+import { iamFoldedId } from './assignment-entries'
 import { asKeptAsUtf8 } from './well-formed'
 
 /**
@@ -42,4 +43,69 @@ export function iamIsSameStoredId(stored: unknown, asked: string): boolean {
  */
 export function iamRefuseOtherSpelling(name: string): never {
   throwIamError('IAM_ENGINE_PARAM_INVALID', { name, reason: 'collides' })
+}
+
+/** A grant as a store holds it, for {@link iamRevokeReach}. */
+export interface IamHeldGrant {
+  readonly role: string
+  readonly scope?: string | null
+}
+
+/**
+ * What a revoke of `(roleId, scope)` reaches among `held`, one subject's grants: `'held'` when it names one exactly,
+ * `'roleId'` or `'scope'` when it names none but one under another spelling of that part, as {@link iamFoldedId}
+ * folds them (`Org-1` or `org-1 ` for `org-1`, `Editor` for `editor`), else `'none'`. No `scope` names every scope.
+ *
+ * @param held    - The subject's grants as the store holds them.
+ * @param roleId  - The role the revoke names.
+ * @param scope   - The scope it names, or `undefined` for every scope of the role.
+ */
+export function iamRevokeReach(
+  held: Iterable<IamHeldGrant>,
+  roleId: string,
+  scope: string | undefined,
+): 'held' | 'roleId' | 'scope' | 'none' {
+  let other: 'roleId' | 'scope' | 'none' = 'none'
+  for (const grant of held) {
+    const at = grant.scope ?? undefined
+    if (grant.role === roleId && (scope === undefined || at === scope)) return 'held'
+    if (other !== 'none' || iamFoldedId(grant.role) !== iamFoldedId(roleId)) continue
+    if (scope === undefined) other = 'roleId'
+    else if (at !== undefined && iamFoldedId(at) === iamFoldedId(scope))
+      other = grant.role === roleId ? 'scope' : 'roleId'
+  }
+  return other
+}
+
+/**
+ * Refuses a revoke that names no grant the subject holds while it holds one under another spelling of the role or the
+ * scope, or, given `subjects`, while another spelling of the subject holds it. A revoke of a grant held under no
+ * spelling stays a quiet no-op, and one held exactly removes that one only.
+ * SECURITY: such a revoke removed nothing and said nothing, so the caller took the grant for gone while it kept
+ * answering. Call it before the store removes anything, or once it removed nothing, on a store that tells the spellings
+ * apart: one whose comparison takes them for one removes the grant.
+ *
+ * @param subjectId - The subject the revoke names.
+ * @param held      - That subject's grants as the store holds them.
+ * @param roleId    - The role the revoke names.
+ * @param scope     - The scope it names, or `undefined` for every scope of the role.
+ * @param subjects  - Every subject's grants, where reading them all is cheap, as in a memory or file store.
+ * @throws `IAM_ENGINE_PARAM_INVALID` with `reason: 'collides'`, naming `subjectId`, `roleId` or `scope`.
+ */
+export function iamRefuseRevokeOfOtherSpelling(
+  subjectId: string,
+  held: Iterable<IamHeldGrant>,
+  roleId: string,
+  scope: string | undefined,
+  subjects?: Iterable<readonly [string, Iterable<IamHeldGrant>]>,
+): void {
+  const reach = iamRevokeReach(held, roleId, scope)
+  if (reach === 'roleId' || reach === 'scope') iamRefuseOtherSpelling(reach)
+  if (reach !== 'none' || subjects === undefined) return
+  const folded = iamFoldedId(subjectId)
+  for (const [other, grants] of subjects) {
+    if (other !== subjectId && iamFoldedId(other) === folded && iamRevokeReach(grants, roleId, scope) !== 'none') {
+      iamRefuseOtherSpelling('subjectId')
+    }
+  }
 }

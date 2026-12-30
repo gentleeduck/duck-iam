@@ -97,8 +97,10 @@ function selected(row: Row, fields: Record<string, unknown> | undefined, ref: un
   if (fields === undefined) return row
   const picked: Row = {}
   for (const [key, field] of Object.entries(fields)) {
+    const column = typeof field === 'object' && field !== null ? Reflect.get(field, 'name') : undefined
     if (field === ref) picked[key] = row
     else if (namesInherits(field)) picked[key] = inheritsTextOf(row)
+    else if (typeof column === 'string') picked[key] = row[column] ?? null
     else throw new Error(`the mock selects no field like ${key}`)
   }
   return picked
