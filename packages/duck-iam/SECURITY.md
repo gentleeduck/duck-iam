@@ -59,7 +59,8 @@ Out of scope:
 
 - Vulnerabilities in third-party dependencies (please report upstream first).
 - Issues that require an attacker to already control the policy store or
-  role definitions (those are by-design trusted inputs).
+  role definitions (those are by-design trusted inputs). That includes a
+  tenant your app lets save policies or roles: see "Adapter trust".
 - Social-engineering or physical attacks against contributors.
 
 ## What We Care About Most
@@ -162,6 +163,16 @@ default channel `'duck-iam:invalidate'`. Production deployments must set
 `secret`, and multi-tenant deployments should pass `tenantId` so
 tenant A's revoke cannot wipe tenant B's cache.
 
+A tenant's engine hears only its own channel, in one process too. Where
+tenant engines share one store, a write that changes what another
+tenant's engine answers, such as an unscoped grant or ban, an edit of a
+role two tenants share, or any policy, must also run the matching
+`cache.invalidateSubject()`, `cache.invalidateRoles()` or
+`cache.invalidatePolicies()` on every other tenant's engine. Each call
+publishes on that tenant's channel too. Otherwise the other tenants keep
+the old answer, a new ban or a revoked admin included, for up to
+`cacheTTL`.
+
 ```ts
 const invalidator = createIamRedisInvalidator({
   client: redisPubSub,
@@ -175,10 +186,11 @@ const invalidator = createIamRedisInvalidator({
 Rotating `IAM_INVALIDATE_SECRET` is HMAC-key rotation: a half-rolled-out
 secret makes both halves of the fleet drop each other's messages, and every
 node then serves up to one `cacheTTL` of stale allow. The drops are not
-silent if you wire `onMessageDropped` - watch it for
-`v:2 envelope received without secret configured` and
-`unsigned message with secret configured`, which are the two halves of an
-unfinished rotation. Coordinate the rotation window.
+silent if you wire `onMessageDropped` - during a rotation watch it for
+`signature mismatch`, which both halves report. The first rollout of a
+secret shows instead as `v:2 envelope received without secret configured`
+on the nodes still without one and `unsigned message with secret
+configured` on the nodes that have it. Coordinate the rotation window.
 
 ### Multi-tenant cache scoping
 
@@ -244,6 +256,13 @@ The library never validates what the adapter stores or returns
 beyond shape checks. Policies and roles in the store are trusted
 inputs. Restrict write access to the store at the storage layer (DB
 grants, file permissions, Redis ACLs).
+
+Neither an engine nor a store of its own confines what a tenant saves. A
+save replaces whatever row has that id, the platform's ban included, and
+neither the schema nor the validators look at ids or tenants. So an
+endpoint that lets a tenant save policies or roles must put the tenant's
+rows under an id prefix it sets itself and refuse every other id, and
+the platform's rows need ids no tenant can write.
 
 ### File adapter `rootDir`
 
