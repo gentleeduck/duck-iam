@@ -98,8 +98,9 @@ Two exist on drizzle alone: `getSubjectGrantBoundary`, because only its schema
 carries `starts_at` / `expires_at`, and `revokeRoleMany`.
 
 `updateAssignmentScope`, `assignRoleMany` and `revokeRoleMany` are optimisations
-the engine falls back for — revoke-then-assign, and a per-row loop — so the
-behaviour behind them is pinned on all six adapters by
+the engine falls back for — assign-then-revoke, and a per-row loop, which
+refuses outside a transaction a batch that gives one subject more than one
+role — so the behaviour behind them is pinned on all six adapters by
 `runEngineCapabilityCompliance` (§2.2) regardless of what this table says. The
 other three have no fallback:
 
@@ -111,7 +112,7 @@ other three have no fallback:
 - Without `getSubjectGrantBoundary` a grant with a time window can be served from
   the cache for up to one `cacheTTL` after it ends. An adapter that stores no
   window has nothing to report, and declares `storesGrantWindows: false` instead,
-  as memory and Redis do, so the revoke-then-assign scope move may run. Without
+  as memory and Redis do, so the assign-then-revoke scope move may run. Without
   either, that move is refused.
 - Without `withClient`, `engine.withTransaction` throws.
 
@@ -1518,7 +1519,7 @@ the *code* of a refusal, never the refusal.
 - [`operations.md`](./operations.md) — the Redis **invalidator**, `src/shared`,
   observability. Not the Redis adapter.
 - [`core-engine.md`](./core-engine.md) — the caching and fallback layer that sits
-  over every adapter, including the revoke-then-assign fallback for
+  over every adapter, including the assign-then-revoke fallback for
   `updateAssignmentScope`.
 - [`core-schema.md`](./core-schema.md) — `parsePolicyRow`, `parseRoleRow`,
   `validatePolicy`, `validateRole`, the narrowing every adapter's read path uses.

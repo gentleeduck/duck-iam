@@ -351,19 +351,19 @@ Each `IPolicyTrace` carries `policyId`, `policyName`, `algorithm`, `targetMatch`
 ```ts
 await engine.admin.savePolicy(policy)          // invalidates the policy cache
 await engine.admin.deletePolicy('old-policy')  // invalidates the policy cache
-await engine.admin.saveRole(role)              // invalidates roles + subjects holding role.id
-await engine.admin.deleteRole('reviewer')      // revokes every grant of it, invalidates roles + subjects holding that ID
-await engine.admin.assignRole('alice', 'editor')          // invalidates alice
-await engine.admin.revokeRole('alice', 'editor')          // invalidates alice
+await engine.admin.saveRole(role)              // invalidates roles + every cached subject
+await engine.admin.deleteRole('reviewer')      // revokes every grant of it, invalidates roles + every cached subject
+await engine.admin.assignRole('alice', 'editor')          // invalidates every cached subject
+await engine.admin.revokeRole('alice', 'editor')          // invalidates every cached subject
 await engine.admin.assignRole('alice', 'admin', 'team-acme')  // scoped, chapter 5
 await engine.admin.updateAssignmentScope('alice', 'admin', 'team-acme', 'team-globex')
-await engine.admin.setAttributes('bob', { department: 'platform' })  // merges, invalidates bob
+await engine.admin.setAttributes('bob', { department: 'platform' })  // merges, invalidates every cached subject
 const attrs = await engine.admin.getAttributes('bob')
 ```
 
 Reads - `listPolicies`, `getPolicy`, `listRoles`, `getRole`, `getAttributes` - invalidate nothing. Every mutation invalidates this engine's caches for you, and its invalidator's peers when it has one; you never need a manual `cache.*` call after an admin write. Another engine over the same store, with no invalidator shared, keeps its cached copy until `cacheTTL`.
 
-`updateAssignmentScope` moves an assignment in one write when the adapter supports it and falls back to revoke plus assign when it does not.
+`updateAssignmentScope` moves an assignment in one write when the adapter supports it, as every shipped one does. Otherwise it writes the grant at the new scope, then revokes the old one. A grant or attribute write clears every cached subject, not only the one it names, since a store whose id column ignores case may have changed another spelling of the id; see [caching](/duck-iam/advanced/engine/caching).
 
 ### Snapshots
 
