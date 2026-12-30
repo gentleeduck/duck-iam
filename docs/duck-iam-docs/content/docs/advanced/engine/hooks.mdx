@@ -321,7 +321,7 @@ type IMutationEvent<TRole, TScope> =
   | { type: 'attributes.set';      subjectId: string; keys: readonly string[] }
 ```
 
-Every variant also carries `at` (`Date.now()` when the write completed) and an optional `actor` when the caller supplied one.
+Every variant also carries `at` (`Date.now()` when the write completed) and an optional `actor` when the caller supplied one. An import's events each carry the time of their own write; up to 6.0.0 they all carried the import's start.
 
 ```ts
 const hooks: IamEngineTypes.IHooks = {
@@ -331,14 +331,16 @@ const hooks: IamEngineTypes.IHooks = {
 }
 ```
 
-Four things about it are load-bearing:
+Five things about it are load-bearing:
 
-- **It is the only evidence a revocation happened.** The assignment row is hard-deleted, so nothing else in the library records it.
+- **It is the only evidence a revocation happened.** The assignment row is hard-deleted, so nothing else in the library records it. An event echoes the call, not each row the store removed. A `role.revoked` with no `scope` means the role was taken at every scope, scoped bans included, and does not list them. A `role.deleted`, from `deleteRole` or a replace import, also means the role was taken from every subject that held it and out of the `inherits` of every other role, and no `role.revoked` or `role.saved` is sent for those. To keep who lost access, list the holders before you delete the role or revoke with no scope.
 - **It fires after the adapter write resolves and after invalidation**, so an event is never emitted for a write that threw, and a consumer reacting to one never reads a cache of this engine still holding the old answer. That holds for the writing engine and for engines in the same process that share its invalidator. An engine on another node drops its cache when the bus delivers the message, a few milliseconds later, or at `cacheTTL` if the bus is down. A consumer that needs the new answer should ask the engine that wrote.
 - **`attributes.set` carries key *names*, never values.** Attribute bags routinely hold personal data, and an event a consumer will likely write to a durable log is the wrong place to copy it to. Read values back with `admin.getAttributes` if the history genuinely needs them.
-- **`changed` is absent rather than guessed.** `true`/`false` when the driver could report whether the write actually created or removed the grant; `undefined` when it could not - MySQL has no `RETURNING`, and the per-row loop path returns void.
+- **`changed` is absent rather than guessed.** `true`/`false` when the driver could report whether the write actually created or removed the grant; `undefined` when it could not - MySQL has no `RETURNING`, and the per-row loop path returns void. So an event without `changed` records a call that resolved, not a change: a revoke of a grant the subject never held sends `role.revoked` too. `revokeRole` goes through the adapter's `revokeRoleMany` where it has one, so on Drizzle with Postgres or SQLite its event carries `changed`, and `changed: false` means nothing was removed.
 
-Under `withTransaction` events buffer alongside the invalidations and drain on `pending.flush()`; a rollback discards them. Batch writes emit one event per row, so wiring this makes a large `assignRoles` proportionally more expensive - the whole bus is skipped when the hook is unset.
+The engine reads `hooks.onMutation` each time it sends an event, and calls it as a method of the hooks object, so a hook set after the engine was built is heard, and a method of a class keeps its `this`.
+
+Under `withTransaction` events buffer alongside the invalidations and drain on `pending.flush()`; a rollback discards them. A nested transaction's flush hands its events to the transaction it is in, and only the outermost flush, after the real commit, sends them; a nested discard takes back what it handed up. See [withTransaction](/duck-iam/advanced/engine/methods#withtransaction). Batch writes emit one event per row, so wiring this makes a large `assignRoles` proportionally more expensive - the whole bus is skipped when the hook is unset.
 
 ## Gotchas
 
