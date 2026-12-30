@@ -68,6 +68,12 @@ export function App() {
 Build that engine with `mode: 'development'`. The default is `'production'`, and then nothing
 renders at all, even with `NODE_ENV=development`.
 
+Both the guard and the import gate below read `NODE_ENV` as your build writes it, so they hold
+only when the production build writes `NODE_ENV=production`. Bun writes it only with
+`--production`: `bun build --minify` alone writes `development`, and the panel then renders in
+the deployed build. On a build that writes no `production`, an engine in development mode passes
+the guard.
+
 That renders a floating launcher in the bottom-right. Opening it slides a resizable,
 dockable panel in from the bottom.
 
