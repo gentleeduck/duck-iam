@@ -115,6 +115,8 @@ const premium = definePolicy('premium-content')
 | Free-tier subject reads premium content | `deny-by-default` | **deny**, `Denied by rule "deny-by-default"` |
 | Pro-tier subject reads premium content | `deny-by-default`, `vip-access` | **allow**, `Allowed by rule "vip-access"` |
 
+Under the default `'and'` combine, `vip-access` is a real grant wherever no role grants the pair: the roles vote only on an action and resource that some role grants, so on any other action on `premium-content` the policy's allow is the only vote, and a pro-tier subject with no role gets in. List the actions your roles grant in place of `'*'`, or keep a role that grants every pair.
+
 <Callout tone="warning" title="allow-overrides makes a policy unable to veto">
   Under `allow-overrides` a single matched allow beats every deny in the same policy. Put a guardrail that must win in its own `deny-overrides` policy, where the cross-policy `and` combine will carry its deny to the final decision. See [cross-policy combining](/duck-iam/core/cross-policy).
 </Callout>
