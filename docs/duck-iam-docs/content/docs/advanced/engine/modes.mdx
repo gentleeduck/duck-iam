@@ -103,9 +103,12 @@ Development in local development, test suites (where `explain()` turns a failing
 Different engines per route is possible but rarely worth it:
 
 ```ts
-const debugEngine = new IamEngine({ adapter, mode: 'development' })
-const prodEngine = new IamEngine<Action, Resource, Role, Scope, 'production'>({ adapter, mode: 'production' })
+const prodConfig = { adapter, policyCombine: 'and', defaultEffect: 'deny' } as const
+const prodEngine = new IamEngine<Action, Resource, Role, Scope, 'production'>({ ...prodConfig, mode: 'production' })
+const debugEngine = new IamEngine({ ...prodConfig, mode: 'development', cacheTTL: 0 })
 ```
+
+Build the debug engine from the same options with only `mode` changed, plus `cacheTTL: 0` so a trace reads what the store holds now. An engine with other options decides other things: one without production's `policyCombine`, `defaultEffect`, scope modes or hooks can explain a deny where production allows.
 
 Two engines means two independent cache sets and two compiled tables, and an admin write through one does not invalidate the other unless they share an `invalidator`. Prefer one mode per process.
 
