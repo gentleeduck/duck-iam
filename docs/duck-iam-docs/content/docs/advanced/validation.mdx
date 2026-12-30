@@ -399,7 +399,7 @@ export function parsePolicyRow<
 Runs `validatePolicy` and returns the typed row when `valid` is `true`, `null` otherwise.
 Warnings do not cause a `null`; it gates on `valid`, so a `BROAD_ALLOW` policy still parses.
 One kind of error does not cause a `null` either: one that names what 6.0.0 accepted and
-6.0.1 refuses on a write, which is a `matches` pattern with a modifier group that names `i`
+6.1.0 refuses on a write, which is a `matches` pattern with a modifier group that names `i`
 and holds a `|`. The evaluator refuses that pattern on its own, so the policy is read and
 denies where it would have used it. A `null` would make an adapter throw for the whole store,
 and deny every check for everyone. `savePolicy` and an import still refuse such a row.
@@ -704,7 +704,7 @@ definePolicy('p1')
   are screened; a policy `id` or `name` and a rule `id` are not. Screen those in your admin form: a control
   character is invisible in a UI, so the id reads as a different id than it is.
 - **`parsePolicyRow` returns the row when only warnings fired.** It gates on `valid`, not
-  on `issues.length`. It also returns a row whose only errors name what 6.0.1 newly refuses
+  on `issues.length`. It also returns a row whose only errors name what 6.1.0 newly refuses
   on a write, so a store written by 6.0.0 still loads.
 - **The generics are not enforced.** `parsePolicyRow<TAction>` narrows the TypeScript
   type; the runtime never checks the strings.

@@ -76,7 +76,7 @@ There is no shorthand for `nin`, `not_contains`, `starts_with`, `ends_with`, `no
 | `resourceAttr(key, op, value?)` | `resource.attributes.<key> op value` |
 | `env(key, op, value?)` | `environment.<key> op value` |
 
-A role id or a scope given to `role()`, `scope()` or `forScope()` is text. One that starts with `$`, such as a tenant named `$scope`, is written as `in [id]`, so it is never read as a [`$` reference](/duck-iam/core/policies/dollar-variables) to the request. Before 6.0.1, `role('$scope')` and `scope('$scope')` compared with the request's own scope.
+A role id or a scope given to `role()`, `scope()` or `forScope()` is text. One that starts with `$`, such as a tenant named `$scope`, is written as `in [id]`, so it is never read as a [`$` reference](/duck-iam/core/policies/dollar-variables) to the request. Before 6.1.0, `role('$scope')` and `scope('$scope')` compared with the request's own scope.
 
 `attr`, `resourceAttr`, and `env` accept nested keys (`'profile.tier'`) against nested attribute bags (since 2.0.0). With a typed context they autocomplete and type-check the value; `resourceAttr` narrows to the resource selected by `of()`. See [type-safe roles](/duck-iam/core/roles/type-safe) and [typed context](/duck-iam/advanced/config/context).
 

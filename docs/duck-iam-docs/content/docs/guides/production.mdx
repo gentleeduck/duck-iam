@@ -128,7 +128,7 @@ process.once('SIGTERM', () =>
 )
 ```
 
-Dispose the engine only once the server has stopped taking requests. A `SIGTERM` handler replaces Node's own exit, so a handler that only calls `engine.dispose()` leaves the process serving checks that hear no revoke and publish none, and each revoke is honored up to `cacheTTL` there and on every peer. Since 6.0.1 `healthCheck()` of a disposed engine reports `invalidator: { subscribed: false }`.
+Dispose the engine only once the server has stopped taking requests. A `SIGTERM` handler replaces Node's own exit, so a handler that only calls `engine.dispose()` leaves the process serving checks that hear no revoke and publish none, and each revoke is honored up to `cacheTTL` there and on every peer. Since 6.1.0 `healthCheck()` of a disposed engine reports `invalidator: { subscribed: false }`.
 
 The Redis helper:
 

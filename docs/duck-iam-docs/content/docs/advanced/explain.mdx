@@ -169,7 +169,7 @@ export function explainEvaluation(
 Returns an `Explain.IResult`. Throws `IAM_ENGINE_FAIL_OPEN_NOT_CONFIRMED` for
 `defaultEffect: 'allow'` without `allowFailOpen: true`, and `IAM_ENGINE_INVALID_CONFIG`
 for an `allowFailOpen` that is not a boolean or a `defaultEffect` that is neither `'allow'`
-nor `'deny'`. Before 6.0.1 it answered under `'allow'` with no opt-in. It also throws
+nor `'deny'`. Before 6.1.0 it answered under `'allow'` with no opt-in. It also throws
 `IAM_VALIDATION_FAILED` for a request a check refuses and `IAM_POLICY_COMPILE_FAILED` for
 a policy that cannot be read, as `iamEvaluate` does.
 

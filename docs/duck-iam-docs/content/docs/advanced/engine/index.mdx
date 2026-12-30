@@ -315,7 +315,7 @@ await engine.can('user-1', 'delete', { type: 'post', attributes: {} }) // true -
 - **The `defaultEffect: 'allow'` guard is not mode-gated.** A development-mode engine refuses it too.
 - **Naming `TMode` does not set `mode`.** Pass `mode` explicitly.
 - **`cacheTTL` is seconds, `adapterTimeoutMs` is milliseconds.** Passing `cacheTTL: 60000` gives you a 16-hour TTL.
-- **`iamFlushSharedCaches()` is module-level, not an instance method.** It wipes process-global regex and dot-path caches shared by every engine in the process, those of every copy of the package loaded since 6.0.1, such as the ESM and the CommonJS build; `engine.cache.invalidate()` does not touch them, and they are separate again from the per-engine regex/path caches each `IamEngine` owns.
+- **`iamFlushSharedCaches()` is module-level, not an instance method.** It wipes process-global regex and dot-path caches shared by every engine in the process, those of every copy of the package loaded since 6.1.0, such as the ESM and the CommonJS build; `engine.cache.invalidate()` does not touch them, and they are separate again from the per-engine regex/path caches each `IamEngine` owns.
 - **Two engines never share evaluation caches.** Each instance holds its own regex and dot-path `Map`s, so one tenant flooding an engine with hostile patterns cannot evict another tenant's entries.
 - **The subject cache is the only sized cache.** Raising `maxCacheSize` does nothing for policies or roles.
 

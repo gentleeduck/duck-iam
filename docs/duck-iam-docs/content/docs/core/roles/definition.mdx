@@ -96,7 +96,7 @@ scope(s: TScope): this
 
 Sets a default scope for **every** permission in the role. At conversion time each generated rule gains a `scope eq "<s>"` condition. To scope individual permissions instead, use `grant()`'s third argument or `grantScoped()`. See [scoped roles](/duck-iam/core/roles/scoped).
 
-`scope()` and `grantScoped()` throw `IAM_BUILDER_ARGUMENT_INVALID` for a scope that is not text, such as the `undefined` of a row that lacks it. Before 6.0.1 that built a role held in every scope. `grant()`'s optional third argument still means global when it is `undefined`.
+`scope()` and `grantScoped()` throw `IAM_BUILDER_ARGUMENT_INVALID` for a scope that is not text, such as the `undefined` of a row that lacks it. Before 6.1.0 that built a role held in every scope. `grant()`'s optional third argument still means global when it is `undefined`.
 
 ### grant()
 

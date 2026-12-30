@@ -134,7 +134,7 @@ The compile-time assertions in `src/core/types/__tests__/types.test.ts` pin ever
 
 - `AttrPaths` widens to `string` for an open bag instead of collapsing to `never`. `DotPath.EnvAttrs<{ environment: DotPath.IAnyAttributes }>` is `string`.
 - `AttrPaths` recurses only into *plain* objects. Arrays, functions, `Date`, `Map`, and `Set` are leaves. `DotPath.SubjectAttrs<{ subject: { attributes: { profile: { tier: string } } } }>` is `'profile' | 'profile.tier'`.
-- A bag declared as an `interface` gives the same keys and value types as one declared as a type literal. Before 6.0.1 an interface bag, which has no implicit index signature, typed every `attr()`, `resourceAttr()` and `env()` key as `never`.
+- A bag declared as an `interface` gives the same keys and value types as one declared as a type literal. Before 6.1.0 an interface bag, which has no implicit index signature, typed every `attr()`, `resourceAttr()` and `env()` key as `never`.
 
 The value side uses `DotPath.AttrValue`. It narrows a required attribute to its declared type. An optional one, `yearsExperience?: number`, falls back to `AttributeValue`, so any value compiles there.
 
@@ -204,7 +204,7 @@ access
 
 Without a `resourceAttributes` map, `resourceAttr()` falls back to `DotPath.ResourceAttrShape` - the plain `resource.attributes` type from your context - for every resource.
 
-`resourceAttributes` is a type-only map: no request carries a `resourceAttributes` root, so `check()`, `eq()` and the other context-wide helpers never offer `resourceAttributes.post.status`. They offer the map's keys where a request carries them, under `resource.attributes`, so `w.check('resource.attributes.status', 'eq', 'published')` compiles and is checked against every declared status. A key declared on several resources takes any of their value types. Before 6.0.1 the types offered the `resourceAttributes.*` path, a condition the engine never matches, so a deny written on it never fired; it now fails to compile. Write `resourceAttr('status', ...)` or `check('resource.attributes.status', ...)` instead.
+`resourceAttributes` is a type-only map: no request carries a `resourceAttributes` root, so `check()`, `eq()` and the other context-wide helpers never offer `resourceAttributes.post.status`. They offer the map's keys where a request carries them, under `resource.attributes`, so `w.check('resource.attributes.status', 'eq', 'published')` compiles and is checked against every declared status. A key declared on several resources takes any of their value types. Before 6.1.0 the types offered the `resourceAttributes.*` path, a condition the engine never matches, so a deny written on it never fired; it now fails to compile. Write `resourceAttr('status', ...)` or `check('resource.attributes.status', ...)` instead.
 
 ## How TContext reaches the condition builder
 

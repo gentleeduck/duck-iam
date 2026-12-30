@@ -685,7 +685,7 @@ class MyAdapter implements IamAdapter.IAdapter {
 
 `parsePolicyRow` returns `null` on an error-level validation failure; warnings still return
 the row, and on success it returns the identical object rather than a copy. An error that
-names only what 6.0.1 newly refuses on a write, such as a `matches` pattern with an `(?i:`
+names only what 6.1.0 newly refuses on a write, such as a `matches` pattern with an `(?i:`
 group, still returns the row: the evaluator refuses that pattern on its own,
 so a store written by 6.0.0 loads and its policy denies where it would have used it.
 

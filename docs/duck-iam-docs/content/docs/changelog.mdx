@@ -7,20 +7,20 @@ order: 999
 
 This page mirrors the package changelog shipped inside `@gentleduck/iam` at
 `packages/duck-iam/CHANGELOG.md`. That file is the source of truth; this page is
-kept in sync with it by hand. Entries run newest first, from 6.0.1 down to the
+kept in sync with it by hand. Entries run newest first, from 6.1.0 down to the
 first published release. Names in each entry are the names that were current in
 that release: the `Iam*` / `IAM_*` export prefixes only exist from 5.0.0 onward,
 so a 2.x entry naming `FileAdapter` refers to what is called `IamFileAdapter` today.
 
-## 6.0.1
+## 6.1.0
 
-6.0.1 closes many ways a check that should deny got through in 6.0.0. Much of it refuses input 6.0.0 accepted, so read
+6.1.0 closes many ways a check that should deny got through in 6.0.0. Much of it refuses input 6.0.0 accepted, so read
 the first list before you upgrade. Everything below changed since 6.0.0.
 
 ### Before you upgrade
 
-- Stop every 6.0.0 process that writes to the store. Then, on 6.0.1, run `engine.preload({ validator: true })`, or
-  `validatePolicy` and `validateRoles` over the stored rows. They find what 6.0.1 refuses: a key a role or a permission
+- Stop every 6.0.0 process that writes to the store. Then, on 6.1.0, run `engine.preload({ validator: true })`, or
+  `validatePolicy` and `validateRoles` over the stored rows. They find what 6.1.0 refuses: a key a role or a permission
   does not have, a role with a blank name, a condition group with two keys, a `matches` pattern with an `(?i:` group,
   and `before` or `after` text with a date and time but no offset.
 - A stored role with a key it does not have cannot be read, and every check is denied until the row is fixed. The same

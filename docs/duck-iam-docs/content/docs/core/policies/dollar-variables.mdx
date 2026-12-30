@@ -195,7 +195,7 @@ Two consequences worth planning for:
 
   `starts_with` and `ends_with` refuse a `$`-reference that resolves to `''`, since every text starts and ends with it: a `homePrefix` that came back empty would otherwise match every path.
 
-- **`$environment.now` is set for you.** The engine injects `environment.now = Date.now()` after `beforeEvaluate`, so a hook-pinned clock survives. `iamEvaluate`, `iamEvaluatePolicy`, `iamEvaluatePolicyFast` and `explainEvaluation` inject it the same way into a request built by hand. Before 6.0.1 they did not, so a temporal rule against `$environment.now` threw, and a deny written as `environment.now after <date>` read nothing and was skipped.
+- **`$environment.now` is set for you.** The engine injects `environment.now = Date.now()` after `beforeEvaluate`, so a hook-pinned clock survives. `iamEvaluate`, `iamEvaluatePolicy`, `iamEvaluatePolicyFast` and `explainEvaluation` inject it the same way into a request built by hand. Before 6.1.0 they did not, so a temporal rule against `$environment.now` threw, and a deny written as `environment.now after <date>` read nothing and was skipped.
 
 The validator catches an unknown root and an empty segment, but not a typo after a root it knows, and not absent data. A `$` value whose root is not resolvable, or whose path has an empty segment, such as `$subject..id`, produces the warning `UNRESOLVABLE_VALUE` - `Condition value "$foo.bar" references an unresolvable path`. `$subject.atributes.tenantId` gets no warning: it resolves to nothing at run time, so pair such a reference with `exists`, as below. Warnings do not make `build()` throw, so read them: see [validation](/duck-iam/advanced/validation).
 
