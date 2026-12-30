@@ -2,6 +2,7 @@ import { throwIamError } from '../../core/errors'
 import type { AccessControl, IamAdapter, IamPrimitives, IamRequest } from '../../core/types'
 import { parsePolicyRow, parseRoleRow, validatePolicy, validateRole } from '../../core/validate'
 import { iamAssertNoAssignOptions } from '../../shared/assign-options'
+import { IAM_NOT_ATOMIC_CONSTRAINT, iamSubjectWithManyRoles } from '../../shared/assignment-entries'
 import { iamAssertRoleExists, iamUnknownRoleError } from '../../shared/assignment-target'
 import { iamAssertAttributesParam, iamNarrowAttributes, iamRepairableAttributes } from '../../shared/attributes'
 import { iamIsExactId, iamIsSameStoredId, iamRefuseOtherSpelling } from '../../shared/exact-id'
@@ -715,7 +716,9 @@ export class IamPrismaAdapter<
    * them back. A client without `$transaction`, as the `tx` of a transaction of yours, writes on it, and your rollback
    * undoes them. Where `$transaction` refuses an interactive transaction, as Neon's HTTP adapter and the old Data Proxy
    * do, the rows are written one by one on the client, and a refused row takes back the rows this call wrote before it,
-   * as does a role deleted once the batch has written: so the batch is atomic only where interactive transactions run.
+   * as does a role deleted once the batch has written: so the batch is atomic only where interactive transactions run,
+   * and there a batch that gives one subject more than one role is refused before any write, with
+   * `IAM_ENGINE_BATCH_NOT_ATOMIC`, as the engine refuses it over an adapter with no batch form.
    * WARN: Prisma ends an interactive transaction after 5 seconds by default, so a batch that takes longer fails whole.
    * A grant another writer stores meanwhile fails it with Prisma's `P2002`, where `assignRole` takes it as success.
    * @returns Indices of the rows this call created.
@@ -731,8 +734,15 @@ export class IamPrismaAdapter<
     for (const roleId of roleIds) iamAssertRoleExists('prisma', await this._roleIsStored(roleId))
     const subjectIds = [...new Set<string>(rows.map((r) => r.subjectId))]
     for (const subjectId of subjectIds) await this._refuseOtherSpellingOfSubject(subjectId)
-    const created = await this._inTransaction((adapter, undo) =>
-      adapter._createGrants(rows, subjectIds.length > 1, undo),
+    const created = await this._inTransaction(
+      (adapter, undo) => adapter._createGrants(rows, subjectIds.length > 1, undo),
+      () => {
+        // SECURITY: written one by one, a check between two rows could see a grant without the ban beside it.
+        const shared = iamSubjectWithManyRoles(rows)
+        if (shared !== undefined) {
+          throwIamError('IAM_ENGINE_BATCH_NOT_ATOMIC', { constraint: IAM_NOT_ATOMIC_CONSTRAINT, subjectId: shared })
+        }
+      },
     )
     // SECURITY: as in `assignRole`, read after the writes are committed. A role deleted since its lookup leaves grants
     // without a role where no key refuses them, and they go to their holders again with a role created later. Every
@@ -759,10 +769,12 @@ export class IamPrismaAdapter<
   /**
    * Runs `write` in one `$transaction` of this client, or on the client where it has none, as a `tx` has not.
    * Where `$transaction` refuses an interactive transaction before it runs `write`, as Neon's HTTP adapter and the old
-   * Data Proxy do, nothing is written, and `write` runs on the client with `undo`: no rollback takes its rows away.
+   * Data Proxy do, nothing is written, `alone` runs, to refuse what must not be written one row at a time, and then
+   * `write` runs on the client with `undo`: no rollback takes its rows away.
    */
   private async _inTransaction<T>(
     write: (adapter: IamPrismaAdapter<TAction, TResource, TRole, TScope, TPrisma>, undo: boolean) => Promise<T>,
+    alone: () => void = () => undefined,
   ): Promise<T> {
     const begin: unknown = Reflect.get(this._prisma, '$transaction')
     if (typeof begin !== 'function') return write(this, false)
@@ -775,6 +787,7 @@ export class IamPrismaAdapter<
     } catch (err) {
       if (started) throw err
     }
+    alone()
     return write(this, true)
   }
 

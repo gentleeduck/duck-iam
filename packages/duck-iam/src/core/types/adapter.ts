@@ -179,7 +179,10 @@ export namespace IamAdapter {
     revokeRole(subjectId: string, roleId: TRole, scope?: TScope, opts?: IRevokeOptions): Promise<void>
     /**
      * Moves a `(subjectId, roleId, fromScope)` assignment to `toScope` in one write, keeping its `startsAt`, `expiresAt`
-     * and attributes. An adapter with no in-place update omits it: the engine revokes and assigns.
+     * and attributes. An adapter with no in-place update omits it: the engine grants at the new scope, then revokes at
+     * the old one.
+     * SECURITY: the move must be all or nothing to a reader, as one statement or one transaction is: a check during it
+     * sees the grant at one scope, never at neither. An adapter that cannot promise that leaves the method out.
      * When the subject already holds the role at `toScope` on the same terms, the source row goes and the held one
      * stays; on other terms, it throws `IAM_ASSIGN_GRANT_HELD` and writes nothing. `''` and `'*'` as `toScope` throw
      * `IAM_SCOPE_INVALID`.
@@ -199,18 +202,23 @@ export namespace IamAdapter {
      * Set-based assign in one statement; the admin loops {@link IamAdapter.ISubjectStore.assignRole} when absent.
      * Returns indices into `rows` of the rows actually written, or `null` when the driver cannot say.
      * NOTE: take indices from `RETURNING`, never an extra read; credit each write once, as `creditWrites` does.
+     * SECURITY: the engine takes a batch method as all or nothing to a reader, and writes through it a batch that gives
+     * one subject more than one role, which it refuses to write row by row outside a transaction. A batch in more than
+     * one statement runs in one transaction of the adapter's own. An adapter that cannot promise that, on some driver
+     * or for some batch, leaves the method out, or refuses such a batch itself with `IAM_ENGINE_BATCH_NOT_ATOMIC`, so
+     * a check never sees a grant without the ban beside it.
      */
     assignRoleMany?(rows: readonly IAssignRow<TRole, TScope>[]): Promise<readonly number[] | null>
     /**
      * Set-based revoke; returns the indices of the rows that removed a grant, as
-     * {@link IamAdapter.ISubjectStore.assignRoleMany} does.
+     * {@link IamAdapter.ISubjectStore.assignRoleMany} does, and all or nothing to a reader as it is.
      * SECURITY: a row with no `scope` removes the role at every scope, as {@link ISubjectStore.revokeRole} does. A
      * delete that matched the row's scope as a value took the unscoped grant alone and left every org grant.
      */
     revokeRoleMany?(rows: readonly IRevokeRow<TRole, TScope>[]): Promise<readonly number[] | null>
     /**
      * `false` declares that no grant this store holds has a `startsAt` or an `expiresAt`. With no
-     * `updateAssignmentScope`, the engine moves a grant as a revoke and a grant, which would drop a window, so it moves
+     * `updateAssignmentScope`, the engine moves a grant as a grant and a revoke, which would drop a window, so it moves
      * one only when `getSubjectGrantBoundary` answers none ahead, or, with no such method, when this is `false`.
      */
     readonly storesGrantWindows?: boolean
@@ -274,7 +282,7 @@ export namespace IamAdapter {
     /**
      * Throws, as `assignRole` would, for a grant this adapter cannot write, such as one the HTTP adapter could not send
      * the revoke for. The engine asks it, and awaits it, of every row of a grant batch it writes one `assignRole` at a
-     * time, and of both ends of a scope move it makes as a revoke and a grant, before the first write.
+     * time, and of both ends of a scope move it makes as a grant and a revoke, before the first write.
      * SECURITY: refused after the move's revoke, the grant was gone, a ban with it, and a refused old grant could not be
      * put back. An adapter that can write every grant the engine takes omits it.
      */

@@ -1654,6 +1654,42 @@ describe('a grant batch on a database that compares ids without case or accents'
     ])
   })
 
+  // SECURITY: written one by one with no transaction, a check between two rows could see a grant without the ban beside
+  // it, and the take-back after a refused row came only after that.
+  it('refuses there a batch that gives one subject two roles, before any write', async () => {
+    const mock = withoutInteractive(makePrismaMock({ folds: true }))
+    const adapter = new IamPrismaAdapter(mock)
+    for (const id of ['editor', 'banned']) await adapter.saveRole(role(id))
+    mock.accessAssignment.create.mockClear()
+
+    await expect(
+      adapter.assignRoleMany([
+        { roleId: 'editor', subjectId: 'alice' },
+        { roleId: 'banned', subjectId: 'alice' },
+      ]),
+    ).rejects.toMatchObject({ code: 'IAM_ENGINE_BATCH_NOT_ATOMIC', meta: { subjectId: 'alice' } })
+    expect([mock.grantRows.read(), mock.accessAssignment.create.mock.calls.length]).toEqual([[], 0])
+  })
+
+  it('writes a batch in one transaction, and a failure part-way leaves no row', async () => {
+    const mock = withTransactions(makePrismaMock({ folds: true }))
+    const adapter = new IamPrismaAdapter(mock)
+    for (const id of ['editor', 'banned']) await adapter.saveRole(role(id))
+    const create = mock.accessAssignment.create.getMockImplementation()!
+    mock.accessAssignment.create.mockImplementation(async (args) => {
+      if (mock.accessAssignment.create.mock.calls.length === 2) throw new Error('connection reset')
+      return create(args)
+    })
+
+    await expect(
+      adapter.assignRoleMany([
+        { roleId: 'editor', subjectId: 'alice' },
+        { roleId: 'banned', subjectId: 'alice' },
+      ]),
+    ).rejects.toThrow('connection reset')
+    expect([mock.$transaction.mock.calls.length, mock.grantRows.read()]).toEqual([1, []])
+  })
+
   it('CONTROL: grants a batch of distinct subjects in one transaction, and reports the rows it wrote', async () => {
     const { adapter, engine, grants, transactions } = await setup()
     await adapter.assignRole('carol', 'viewer')

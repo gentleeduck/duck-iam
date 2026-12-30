@@ -10,6 +10,7 @@ import { toError, toErrorMessage } from '../../core/errors/normalize'
 import type { AccessControl, IamAdapter, IamPrimitives, IamRequest } from '../../core/types'
 import { parsePolicyRow, parseRoleRow, validatePolicy, validateRole } from '../../core/validate'
 import { iamAssertValidAssignWindow } from '../../shared/assign-options'
+import { IAM_NOT_ATOMIC_CONSTRAINT, iamSubjectWithManyRoles } from '../../shared/assignment-entries'
 import { iamAssertRoleExists, iamIsForeignKeyViolation, iamUnknownRoleError } from '../../shared/assignment-target'
 import { iamAssertAttributesParam, iamNarrowAttributes, iamRepairableAttributes } from '../../shared/attributes'
 import { iamIsExactId, iamIsSameStoredId, iamRefuseOtherSpelling } from '../../shared/exact-id'
@@ -1862,7 +1863,8 @@ export class IamDrizzleAdapter<
    * asks for another window or other attributes than its held grant, or than an earlier row of the same grant, throws
    * `IAM_ASSIGN_GRANT_HELD` before any write. On Postgres and SQLite two rows are the same grant when the subject column
    * takes their subjects for one, as a `citext` or `collate nocase` column of your own does.
-   * A batch refused after its inserts, as for a role deleted meanwhile, deletes the grants it stored.
+   * A batch refused after its inserts, as for a role deleted meanwhile, deletes the grants it stored. The batch runs in
+   * one transaction where one opens: see {@link IamDrizzleAdapter._atomically}.
    * @returns Indices of rows this call inserted (read via `RETURNING`), or `null` on MySQL.
    */
   async assignRoleMany(rows: readonly IamAdapter.IAssignRow<TRole, TScope>[]): Promise<readonly number[] | null> {
@@ -1874,6 +1876,63 @@ export class IamDrizzleAdapter<
       this._assertGrantFits(r.subjectId, r.roleId, r.scope, r.opts)
     }
     if (rows.length === 0) return []
+    const inserts = Math.ceil(rows.length / this._grantsPerInsert())
+    return await this._atomically(rows, inserts, (adapter) => adapter._assignMany(rows))
+  }
+
+  /** Rows one multi-row insert of grants takes: as many as its bound parameters allow, one to each column. */
+  private _grantsPerInsert(): number {
+    return Math.max(1, Math.floor(PARAMS_PER_STATEMENT[this._dialect] / Object.keys(this._t.assignments).length))
+  }
+
+  /** Whether this adapter is on a transaction a batch of its own opened: see {@link IamDrizzleAdapter._atomically}. */
+  private _inOwnTransaction = false
+
+  /**
+   * Runs `write`, a batch of `rows` in `statements` statements, in one transaction of this adapter's db, a savepoint
+   * inside one of yours, so a check sees all of it or none, and a failure part-way leaves nothing written.
+   * Where none opens, as on SQLite, whose better-sqlite3 and bun:sqlite drivers refuse an async transaction callback,
+   * and on a driver that opens none, as neon-http and the Postgres proxy, a batch in more than one statement that gives
+   * one subject more than one role is refused before any write, with `IAM_ENGINE_BATCH_NOT_ATOMIC`, as the engine
+   * refuses it over an adapter with no batch form; on a transaction of yours, as `withClient(tx)` makes, it runs.
+   * SECURITY: a batch in more than one statement, as one over a statement's bound parameters or a revoke with no
+   * `ops.or`, let a check between two of them see a grant without the ban beside it.
+   */
+  private async _atomically<T>(
+    rows: readonly { readonly subjectId: string; readonly roleId: string }[],
+    statements: number,
+    write: (adapter: IamDrizzleAdapter<TAction, TResource, TRole, TScope, TDb, TType>) => Promise<T>,
+  ): Promise<T> {
+    if (this._inOwnTransaction) return await write(this)
+    const transaction: unknown = this._dialect === 'sqlite' ? undefined : Reflect.get(this._db, 'transaction')
+    if (typeof transaction === 'function') {
+      let started = false
+      try {
+        return await Reflect.apply(transaction, this._db, [
+          (tx: unknown) => {
+            started = true
+            const bound = this.withClient(tx)
+            bound._inOwnTransaction = true
+            bound._charsetOk = this._charsetOk
+            return write(bound)
+          },
+        ])
+      } catch (err) {
+        // A driver that opens no transaction refuses before the callback runs, and nothing is written.
+        if (started) throw err
+      }
+    }
+    // A drizzle transaction has `rollback`; a database has not.
+    const onTransaction = typeof Reflect.get(this._db, 'rollback') === 'function'
+    const shared = statements > 1 && !onTransaction ? iamSubjectWithManyRoles(rows) : undefined
+    if (shared !== undefined) {
+      throwIamError('IAM_ENGINE_BATCH_NOT_ATOMIC', { constraint: IAM_NOT_ATOMIC_CONSTRAINT, subjectId: shared })
+    }
+    return await write(this)
+  }
+
+  /** The body of {@link IamDrizzleAdapter.assignRoleMany}, after its checks. */
+  private async _assignMany(rows: readonly IamAdapter.IAssignRow<TRole, TScope>[]): Promise<readonly number[] | null> {
     const roleIds = new Set<string>(rows.map((r) => r.roleId))
     if (!this._charsetOk) await this._assertCharset()
     for (const roleId of roleIds) {
@@ -1924,10 +1983,7 @@ export class IamDrizzleAdapter<
     }))
     // SECURITY: one statement over SQLite's 32,766 bound parameters, or the 65,535 of Postgres and MySQL, failed with
     // the driver's error after the elapsed grants above were cleared. Every column of the table may take one.
-    const perInsert = Math.max(
-      1,
-      Math.floor(PARAMS_PER_STATEMENT[this._dialect] / Object.keys(this._t.assignments).length),
-    )
+    const perInsert = this._grantsPerInsert()
     // INFO: MySQL has no `RETURNING`; `null` tells the engine to leave `changed` unset.
     if (this._dialect === 'mysql') {
       for (const part of chunksOf(values, perInsert)) {
@@ -2018,7 +2074,8 @@ export class IamDrizzleAdapter<
 
   /**
    * Revokes every row with `DELETE ... WHERE a OR b`, for each run of `GRANTS_PER_DELETE` rows, or one delete per row
-   * without `ops.or`. A row with no `scope` revokes the role in every scope.
+   * without `ops.or`. A row with no `scope` revokes the role in every scope. The batch runs in one transaction where one
+   * opens: see {@link IamDrizzleAdapter._atomically}.
    * @returns Indices of rows that removed a grant (read via `RETURNING`), or `null` on MySQL.
    */
   async revokeRoleMany(rows: readonly IamAdapter.ITripleRow<TRole, TScope>[]): Promise<readonly number[] | null> {
@@ -2026,6 +2083,12 @@ export class IamDrizzleAdapter<
     if (writer !== this) return await writer.revokeRoleMany(rows)
     for (const r of rows) iamAssertAssignableScope('drizzle', r.scope, 'lookup')
     if (rows.length === 0) return []
+    const deletes = this._or ? Math.ceil(rows.length / GRANTS_PER_DELETE) : rows.length
+    return await this._atomically(rows, deletes, (adapter) => adapter._revokeMany(rows))
+  }
+
+  /** The body of {@link IamDrizzleAdapter.revokeRoleMany}, after its checks. */
+  private async _revokeMany(rows: readonly IamAdapter.ITripleRow<TRole, TScope>[]): Promise<readonly number[] | null> {
     if (!this._charsetOk) await this._assertCharset()
     const conditions: SQLWrapper[] = []
     for (const r of rows) conditions.push(await this._grantAsListed(r.subjectId, r.roleId, r.scope))

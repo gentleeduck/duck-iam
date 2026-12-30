@@ -343,28 +343,42 @@ describe('drizzle grants and revokes, against a real SQLite engine', () => {
     expect(await adapter.getSubjectRoles('sub-1')).toEqual(['editor'])
   })
 
+  // SQLite opens no transaction for the adapter, so a revoke in one statement for each row that takes more than one role
+  // of a subject is refused before any delete: a check between two deletes could see a grant without the ban beside it.
   it('revokeRoleMany removes the same rows without `ops.or`, one statement for each', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     const { or: _or, ...withoutOr } = OPS
-    const outcome = async (ops: Partial<typeof OPS>) => {
+    const outcome = async (ops: Partial<typeof OPS>, rows: readonly { roleId: string; subjectId: string }[]) => {
       const log: string[] = []
       const { db } = makeEngine(log)
       const adapter = adapterFor('sqlite', db, undefined, ops)
-      for (const id of ['admin', 'editor', 'viewer']) {
-        await adapter.saveRole(role(id, id))
-        await adapter.assignRole('sub-1', id)
-      }
-      const changed = await adapter.revokeRoleMany([
-        { roleId: 'admin', subjectId: 'sub-1' },
-        { roleId: 'never-given', subjectId: 'sub-1' },
-        { roleId: 'viewer', subjectId: 'sub-1' },
-      ])
+      for (const id of ['admin', 'editor', 'viewer']) await adapter.saveRole(role(id, id))
+      await adapter.assignRole('sub-1', 'admin')
+      await adapter.assignRole('sub-1', 'editor')
+      await adapter.assignRole('sub-3', 'viewer')
+      const changed = await adapter.revokeRoleMany(rows).catch((err: unknown) => (err as { code?: string }).code)
       const deletes = log.filter((sql) => /^\s*delete/i.test(sql)).length
-      return { changed, deletes, left: await adapter.getSubjectRoles('sub-1') }
+      const left = [...(await adapter.getSubjectRoles('sub-1')), ...(await adapter.getSubjectRoles('sub-3'))]
+      return { changed, deletes, left }
     }
+    const rows = [
+      { roleId: 'admin', subjectId: 'sub-1' },
+      { roleId: 'never-given', subjectId: 'sub-2' },
+      { roleId: 'viewer', subjectId: 'sub-3' },
+    ]
+    const twoOfOne = [
+      { roleId: 'admin', subjectId: 'sub-1' },
+      { roleId: 'editor', subjectId: 'sub-1' },
+    ]
 
-    expect(await outcome(OPS)).toEqual({ changed: [0, 2], deletes: 1, left: ['editor'] })
-    expect(await outcome(withoutOr)).toEqual({ changed: [0, 2], deletes: 3, left: ['editor'] })
+    expect(await outcome(OPS, rows)).toEqual({ changed: [0, 2], deletes: 1, left: ['editor'] })
+    expect(await outcome(withoutOr, rows)).toEqual({ changed: [0, 2], deletes: 3, left: ['editor'] })
+    expect(await outcome(OPS, twoOfOne)).toEqual({ changed: [0, 1], deletes: 1, left: ['viewer'] })
+    expect(await outcome(withoutOr, twoOfOne)).toEqual({
+      changed: 'IAM_ENGINE_BATCH_NOT_ATOMIC',
+      deletes: 0,
+      left: ['admin', 'editor', 'viewer'],
+    })
     warn.mockRestore()
   })
 

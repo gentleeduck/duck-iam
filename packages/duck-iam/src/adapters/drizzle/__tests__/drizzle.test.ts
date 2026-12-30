@@ -1932,6 +1932,124 @@ describe('IamDrizzleAdapter', () => {
 
 // SECURITY: `import` asks these of every row before its first write. Without them a row the store refused at its write
 // stopped the import there, after replace mode had deleted a stored deny.
+// SECURITY: a batch in more than one statement, as one over a statement's bound parameters or a revoke with no `ops.or`,
+// let a check between two statements see a grant without the ban beside it, and a failure part-way left the statements
+// before it in force until they were taken back.
+describe('a batch that takes more than one statement', () => {
+  /** Rows one insert holds on this mock: 65,535 bound parameters over its four assignment columns. */
+  const PER_INSERT = Math.floor(65_535 / 4)
+  /** Editor for alice at `count` scopes of its own, then viewer, unscoped, which lands in a later statement. */
+  const twoRoles = (count: number) => [
+    ...Array.from({ length: count }, (_, i) => ({ roleId: 'editor' as Ro, scope: `s-${i}` as S, subjectId: 'alice' })),
+    { roleId: 'viewer' as Ro, subjectId: 'alice' },
+  ]
+  const notAtomic = { code: 'IAM_ENGINE_BATCH_NOT_ATOMIC', meta: { subjectId: 'alice' } }
+
+  /**
+   * The pg mock, with `db.transaction` that runs its body on the same tables and puts the grants back as they were
+   * when it began where the body throws. `inTransaction` says whether a statement runs inside one.
+   */
+  function store({ transactions }: { transactions: boolean }) {
+    const mock = makeDrizzleMock()
+    mock.tables.roles.push({ id: 'editor' }, { id: 'viewer' })
+    let depth = 0
+    if (transactions) {
+      Object.assign(mock.config.db, {
+        transaction: vi.fn(async (body: (tx: unknown) => Promise<unknown>) => {
+          const before = mock.tables.assignments.map((row) => ({ ...row }))
+          depth++
+          try {
+            return await body(mock.config.db)
+          } catch (err) {
+            mock.tables.assignments.splice(0, mock.tables.assignments.length, ...before)
+            throw err
+          } finally {
+            depth--
+          }
+        }),
+      })
+    }
+    const adapter = new IamDrizzleAdapter<A, R, Ro, S>(mock.config)
+    return { adapter, inTransaction: () => depth > 0, mock }
+  }
+
+  it('assignRoleMany writes every insert inside one transaction, and a failure part-way leaves nothing', async () => {
+    const { adapter, inTransaction, mock } = store({ transactions: true })
+    const insert = mock.config.db.insert as unknown as ReturnType<typeof vi.fn>
+    const real = insert.getMockImplementation() as (ref: unknown) => unknown
+    const outside: number[] = []
+    let inserts = 0
+    insert.mockImplementation((ref: unknown) => {
+      if (!inTransaction()) outside.push(inserts)
+      inserts++
+      if (inserts === 2) throw new Error('connection reset')
+      return real(ref)
+    })
+
+    await expect(adapter.assignRoleMany(twoRoles(PER_INSERT))).rejects.toThrow('connection reset')
+    expect([inserts, outside, mock.tables.assignments.length]).toEqual([2, [], 0])
+  }, 60_000)
+
+  it('revokeRoleMany takes every run inside one transaction', async () => {
+    const { adapter, inTransaction, mock } = store({ transactions: true })
+    for (const row of twoRoles(250)) mock.tables.assignments.push({ ...row, id: mock.tables.assignments.length + 1 })
+    const remove = mock.config.db.delete as unknown as ReturnType<typeof vi.fn>
+    const real = remove.getMockImplementation() as (ref: unknown) => unknown
+    const outside: number[] = []
+    remove.mockImplementation((ref: unknown) => {
+      if (!inTransaction()) outside.push(remove.mock.calls.length)
+      return real(ref)
+    })
+
+    expect(await adapter.revokeRoleMany(twoRoles(250))).toHaveLength(251)
+    expect([outside, mock.tables.assignments.length]).toEqual([[], 0])
+  })
+
+  it('where no transaction opens, refuses a batch giving one subject two roles in two inserts, writing nothing', async () => {
+    const { adapter, mock } = store({ transactions: false })
+    await expect(adapter.assignRoleMany(twoRoles(PER_INSERT))).rejects.toMatchObject(notAtomic)
+    expect(mock.tables.assignments).toEqual([])
+  }, 60_000)
+
+  it('where no transaction opens, refuses a revoke of two roles of one subject in two deletes, removing nothing', async () => {
+    const { adapter, mock } = store({ transactions: false })
+    for (const row of twoRoles(250)) mock.tables.assignments.push({ ...row, id: mock.tables.assignments.length + 1 })
+    await expect(adapter.revokeRoleMany(twoRoles(250))).rejects.toMatchObject(notAtomic)
+    expect(mock.tables.assignments).toHaveLength(251)
+  })
+
+  it('without ops.or, where no transaction opens, refuses a revoke of two roles of one subject', async () => {
+    const { mock } = store({ transactions: false })
+    const { or: _or, ...ops } = mock.config.ops ?? {}
+    const adapter = new IamDrizzleAdapter<A, R, Ro, S>({ ...mock.config, ops } as TestConfig)
+    mock.tables.assignments.push(
+      { id: 1, roleId: 'editor', scope: null, subjectId: 'alice' },
+      { id: 2, roleId: 'viewer', scope: null, subjectId: 'ALICE' },
+    )
+    await expect(
+      adapter.revokeRoleMany([
+        { roleId: 'editor' as Ro, subjectId: 'alice' },
+        { roleId: 'viewer' as Ro, subjectId: 'ALICE' },
+      ]),
+    ).rejects.toMatchObject({ code: 'IAM_ENGINE_BATCH_NOT_ATOMIC', meta: { subjectId: 'ALICE' } })
+    expect(mock.tables.assignments).toHaveLength(2)
+  })
+
+  it('CONTROL: where no transaction opens, writes a batch in two statements that gives each subject one role', async () => {
+    const { adapter, mock } = store({ transactions: false })
+    const rows = twoRoles(250).map((row) => ({ ...row, roleId: 'editor' as Ro }))
+    for (const row of rows) mock.tables.assignments.push({ ...row, id: mock.tables.assignments.length + 1 })
+    expect(await adapter.revokeRoleMany(rows)).toHaveLength(251)
+    expect(mock.tables.assignments).toEqual([])
+  })
+
+  it('CONTROL: where no transaction opens, writes a batch in one statement that gives one subject two roles', async () => {
+    const { adapter, mock } = store({ transactions: false })
+    expect(await adapter.assignRoleMany(twoRoles(2))).toEqual([0, 1, 2])
+    expect(mock.tables.assignments).toHaveLength(3)
+  })
+})
+
 describe('assertWritableId and assertWritableRow refuse what the writes would', () => {
   const adapterOn = (dialect: 'mysql' | 'pg' | 'sqlite') => {
     const tables = {
