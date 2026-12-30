@@ -134,7 +134,7 @@ Each leaf goes through the same steps. Knowing them explains every edge case bel
 | `subset_of` | array of scalars | a list of a type the operand holds | `f.every((i) => v.includes(i))` | `false` |
 | `superset_of` | array of scalars | as `subset_of` | `v.every((i) => f.includes(i))` | `false` |
 | `before` | finite number or date text | a finite number or date text | `toEpoch(f) < toEpoch(v)` | `false` |
-| `after` | number or ISO-8601 string | as `before` | `toEpoch(f) > toEpoch(v)`, both finite | `false` |
+| `after` | finite number or date text | as `before` | `toEpoch(f) > toEpoch(v)`, both finite | `false` |
 
 The four bold `true`s are the whole risk surface for a missing attribute. `allow if subject.attributes.tier neq 'banned'` grants to a subject that has no `tier` at all. Pair a negated operator with a presence check:
 
