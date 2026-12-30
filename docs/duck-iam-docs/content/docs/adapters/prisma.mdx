@@ -1,7 +1,7 @@
 ---
 title: Prisma adapter
 description: Persist policies, roles, assignments, and subject attributes through Prisma Client, with the four reference models and their real behaviour.
-section: Integrations
+section: Adapters
 ---
 
 `IamPrismaAdapter` takes a Prisma Client and maps the adapter interface onto four models: `AccessPolicy`, `AccessRole`, `AccessAssignment`, `AccessSubjectAttr`. It has no dependency on `@prisma/client`: the constructor accepts anything structurally matching `IamPrisma.ILike`, which is just those four delegates with the handful of methods the adapter calls.

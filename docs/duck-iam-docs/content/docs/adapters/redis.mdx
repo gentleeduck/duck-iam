@@ -1,7 +1,7 @@
 ---
 title: Redis adapter
 description: Distributed policy, role, and assignment storage in Redis hashes and sets, with the exact key layout, encoding, and consistency guarantees.
-section: Integrations
+section: Adapters
 ---
 
 `IamRedisAdapter` keeps the whole store in four kinds of Redis key: two hashes for policies and roles, one set per subject for assignments, one string per subject for attributes. It needs twelve commands from your client. ioredis has all of them as they are, on one server and on a Redis Cluster; node-redis v4+ and Upstash spell some of them differently and need a small wrapper, shown below. [Clients and topologies](#clients-and-topologies) says what each one supports. There is no hard dependency on any Redis library.

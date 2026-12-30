@@ -1,7 +1,7 @@
 ---
 title: Adapters overview
 description: The storage layer for duck-iam - the IamAdapter.IAdapter contract method by method, the six built-in adapters, and how the engine caches on top of them
-section: Integrations
+section: Adapters
 ---
 
 An adapter is the only thing `IamEngine` requires. It is a plain object implementing `IamAdapter.IAdapter`: twenty-three methods, thirteen required and ten optional, that read and write policies, roles, role assignments, and subject attributes. Evaluation, caching, role inheritance, scope resolution, explain traces, and timeouts all live in the engine, so an adapter never decides anything - it only stores and returns rows.

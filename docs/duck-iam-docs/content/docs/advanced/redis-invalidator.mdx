@@ -1,7 +1,7 @@
 ---
 title: Redis invalidator
 description: Cross-process cache invalidation over Redis pub/sub - channels, signed message format, delivery ordering, reconnection, and failure modes
-section: Integrations
+section: Advanced
 ---
 
 `createIamRedisInvalidator` connects a duck-iam engine to a Redis pub/sub channel so that every process in a fleet drops the right local caches when *any* process mutates a policy, role, or subject. This page documents the channel naming, the exact bytes on the wire, what happens when a message is dropped or the connection breaks, and every failure mode the implementation defends against.

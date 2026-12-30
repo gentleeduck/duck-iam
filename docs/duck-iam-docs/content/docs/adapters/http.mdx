@@ -1,7 +1,7 @@
 ---
 title: HTTP adapter
 description: Back the store with a remote REST API, covering the complete wire protocol, authentication, SSRF guards, retry, and circuit breaker.
-section: Integrations
+section: Adapters
 ---
 
 `IamHttpAdapter` turns the fourteen adapter methods it implements into fourteen REST calls against a service you run. It moves *storage* behind a service boundary, not evaluation: the engine still resolves the subject and evaluates policies locally, it just fetches them over `fetch` instead of from a database. The adapter ships the SRE plumbing that implies: per-request timeout, exponential-backoff retry, a circuit breaker, response size caps, and construction-time SSRF validation of the base URL. The wire protocol below is the whole of what your server has to implement.

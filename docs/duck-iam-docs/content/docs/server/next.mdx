@@ -1,7 +1,7 @@
 ---
 title: Next.js app router
 description: Route handler wrapper, server component checks, permission maps, edge middleware, and admin handlers for the Next.js app router
-section: Integrations
+section: Server
 ---
 `@gentleduck/iam/server/next` covers four places a Next.js app router application can ask for a decision: the proxy before routing (`proxy.ts` in Next 16, `middleware.ts` before it), a route handler, a server component or server action, and a layout that hydrates the client. Everything is built on the fetch-API `Request`, so nothing here imports `next`. The shared extraction and audit behaviour lives in [generic helpers](/duck-iam/integrations/server/generic); this page documents only what Next.js adds.
 

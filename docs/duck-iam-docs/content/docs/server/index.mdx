@@ -1,7 +1,7 @@
 ---
 title: Server integrations
 description: How the Express, Hono, Next.js, and NestJS wrappers turn a request into an engine decision, what they share, and how to pick one
-section: Integrations
+section: Server
 ---
 duck-iam ships one wrapper per HTTP framework plus a framework-agnostic helper module. Every wrapper does the same job: extract a subject, a resource, an action, a scope, and an environment from the incoming request, ask `engine.can()`, and translate the boolean decision into the framework's idea of "continue", "401", "403", or "500". This page explains that shared pipeline; the framework pages document the exact signatures.
 

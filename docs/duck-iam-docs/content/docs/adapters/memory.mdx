@@ -1,7 +1,7 @@
 ---
 title: Memory adapter
 description: Map-backed in-process adapter for tests, prototypes, and CI - zero dependencies, full interface coverage, and no persistence at all
-section: Integrations
+section: Adapters
 ---
 
 `IamMemoryAdapter` keeps the whole authorization store in four `Map` instances inside the current process. It has no dependencies, no I/O, and no failure modes worth handling, which makes it the reference implementation of `IamAdapter.IAdapter` and the fastest way to write an engine test. It is also the only built-in adapter that loses everything on restart, so it is deliberately limited to tests, prototypes, and CI.

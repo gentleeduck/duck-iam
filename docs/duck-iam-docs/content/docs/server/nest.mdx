@@ -1,7 +1,7 @@
 ---
 title: NestJS
 description: The @IamAuthorize decorator, the canActivate guard body, the engine provider, and gated admin operations for NestJS controllers
-section: Integrations
+section: Server
 ---
 `@gentleduck/iam/server/nest` is decorator-driven rather than router-driven: you mark controller methods with `@IamAuthorize`, install one guard, and the guard reads the metadata off the handler. It has no hard dependency on `@nestjs/common` (every Nest type it touches is duck-typed), and `reflect-metadata` is optional. The shared extraction and audit behaviour lives in [generic helpers](/duck-iam/integrations/server/generic); this page documents only what NestJS adds.
 

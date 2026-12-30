@@ -1,7 +1,7 @@
 ---
 title: Metrics aggregator
 description: In-process allow/deny/fail-open counters and p50/p95/p99 latency over the engine's onMetrics hook, with sink wiring and overhead figures
-section: Integrations
+section: Advanced
 ---
 
 `iamCreateMetricsAggregator` is a fixed-size ring buffer and four counters sitting behind the engine's `onMetrics` hook. It turns the per-check event stream into a small snapshot object you can serve from a `/metrics` route, push into Prometheus, or read from a debug console - without a histogram library and without allocating on the hot path.

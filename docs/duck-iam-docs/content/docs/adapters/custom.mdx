@@ -1,7 +1,7 @@
 ---
 title: Custom adapter
 description: Implement IamAdapter.IAdapter method by method, verify it with the shared compliance suite, and connect duck-iam to any backend.
-section: Integrations
+section: Adapters
 ---
 
 An adapter is the only thing the engine needs from your storage: twenty-three methods, thirteen of them required, that read and write policies, roles, assignments, and subject attributes. Everything else (caching, timeouts, inheritance, evaluation) lives in the engine, so a custom adapter for DynamoDB, MongoDB, Firestore, Supabase, or an in-house API is usually a few hundred lines.
