@@ -271,8 +271,8 @@ interface IUnit {
   standIns: Set<string>
   /** A chain fragment, hung on a builder to be type-checked. */
   chain: boolean
-  /** The names the file's earlier version had and this block leaves alone, and that version's unit. */
-  carried: { from?: IUnit; names: string[] }
+  /** The names the file's earlier version had and this block leaves alone, those of them it uses, and that version. */
+  carried: { from?: IUnit; names: string[]; used: string[]; types: Set<string> }
 }
 
 const LOCAL_SPEC = /((?:from|import)\s*\(?\s*)(['"])((?:\.{1,2}\/|@\/|~\/|src\/)[^'"]*)\2/g
@@ -327,7 +327,7 @@ function unitsOf(blocks: IDocBlock[]): IUnit[] {
         bindings: bindingsOf(block.code),
         block,
         code: block.code,
-        carried: { names: [] },
+        carried: { names: [], types: new Set(), used: [] },
         chain: false,
         deps: new Set(),
         index,
@@ -464,9 +464,11 @@ function contextImports(u: IUnit, missing: Set<string>, seq: IUnit[], inProgram:
 /**
  * A titled block often shows only the part of a file that changes, such as the course's next step in `src/access.ts`.
  * The rest of the file stays as it was: the names its earlier version had and this block does not bind stay exported,
- * from that version. Run in sequence order, so the earlier version's own carried names are known.
+ * from that version, and are in scope where the block uses them, ahead of a global of the same name such as the DOM's
+ * `Document`. A name the block was found missing is left to contextImports. Run in sequence order, so the earlier
+ * version's own carried names are known.
  */
-function carry(u: IUnit, seq: IUnit[], inProgram: Set<IUnit>): void {
+function carry(u: IUnit, seq: IUnit[], inProgram: Set<IUnit>, missing: Set<string>): void {
   const path = u.block.path
   if (!path) return
   const from = seq
@@ -478,7 +480,12 @@ function carry(u: IUnit, seq: IUnit[], inProgram: Set<IUnit>): void {
     (n) => !u.bindings.declared.has(n) && !u.bindings.imported.has(n),
   )
   if (!names.length) return
-  u.carried = { from, names: [...new Set(names)].sort() }
+  const code = codeOnly(u.block.code)
+  const sorted = [...new Set(names)].sort()
+  const used = sorted.filter((n) => !missing.has(n) && new RegExp(`(?<![\\w$.])${n.replace(/\$/g, '\\$')}(?![\\w$])`).test(code))
+  // The types among them, named as types, since a runtime that strips types cannot tell what `export { T }` is.
+  const types = new Set(sorted.filter((n) => from.bindings.types.has(n) || from.carried.types.has(n)))
+  u.carried = { from, names: sorted, types, used }
   u.deps.add(from)
 }
 
@@ -486,7 +493,10 @@ function moduleSource(u: IUnit, extra: string[]): string {
   const exportable = [...u.bindings.declared].filter((n) => !u.bindings.exported.has(n))
   const tail = [...extra, ...(u.chain ? CHAIN_TAIL : [])]
   if (exportable.length) tail.push(`export { ${exportable.sort().join(', ')} }`)
-  if (u.carried.from) tail.push(`export { ${u.carried.names.join(', ')} } from './${u.carried.from.module.split('/').pop()}'`)
+  const from = u.carried.from && `./${u.carried.from.module.split('/').pop()}`
+  const named = (names: string[]) => names.map((n) => (u.carried.types.has(n) ? `type ${n}` : n)).join(', ')
+  if (from && u.carried.used.length) tail.push(`import { ${named(u.carried.used)} } from '${from}'`)
+  if (from) tail.push(`export { ${named(u.carried.names)} } from '${from}'`)
   tail.push('export {}')
   return `${u.code}\n${tail.join('\n')}\n`
 }
@@ -643,7 +653,7 @@ export const OUTSIDE = new RegExp(
   [
     /\.listen\(|\bserve\(|createServer\(|NestFactory\.|bootstrap\(/.source,
     /new (?:Redis|IORedis|Pool|PrismaClient|Kafka)\(|createClient\(|\bpostgres\(|createConnection\(|\.connect\(/.source,
-    /\bfetch\(|IamHttpAdapter\(|\bdocument\.|\bwindow\.|localStorage|createRoot\(|\bmount\(/.source,
+    /\bfetch\(|IamHttpAdapter\(|(?<![\w$.])(?:document|window)\.|localStorage|createRoot\(|\bmount\(/.source,
     /process\.exit\(|child_process|\bspawn\(/.source,
   ].join('|'),
 )
@@ -828,7 +838,7 @@ export async function checkDocs(options: ICheckOptions = {}): Promise<{
         if (name) missing.set(u, (missing.get(u) ?? new Set()).add(name))
       }
     for (const [u, names] of missing) extras.set(u, contextImports(u, names, bySeq.get(u.seq) ?? [], inProgram))
-    for (const seq of bySeq.values()) for (const u of seq) carry(u, seq, inProgram)
+    for (const seq of bySeq.values()) for (const u of seq) carry(u, seq, inProgram, missing.get(u) ?? new Set())
     writeUnits(work, parsed, extras)
     raw = extras.size || parsed.some((u) => u.carried.from) ? await tsc(work, [...standInFiles, ...parsed.map(fileOf)]) : raw
     timings.tsc2 = performance.now() - t0

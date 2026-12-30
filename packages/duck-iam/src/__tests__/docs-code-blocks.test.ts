@@ -5,6 +5,7 @@ import {
   extractBlocks,
   failuresOf,
   type IBlockResult,
+  OUTSIDE,
   parseMarker,
 } from '../test/docs-code-blocks'
 
@@ -79,9 +80,11 @@ const CANARY = [
   "import ts from 'typescript'",
   '```',
   '```ts title="src/store.ts"',
+  'export interface Document { readonly title: string }',
   'export const total = 1',
   '```',
   '```ts title="src/store.ts"',
+  "export const first: Document = { title: 'a' }",
   'export const extra = total + 1',
   '```',
   '```ts',
@@ -155,7 +158,8 @@ describe('docs code blocks', () => {
     expect(byLine(15)).toMatchObject({ compiled: 'clean', run: 'ok' })
     // The rest of a marked module-user is type-checked; the module is not there to run it.
     expect(byLine(17)).toMatchObject({ compiled: 'clean', run: 'skipped' })
-    // A titled block that shows part of a file keeps what the file had.
+    // A titled block that shows part of a file keeps what the file had, its own `Document` ahead of the DOM's.
+    expect(byLine(21)).toMatchObject({ compiled: 'clean' })
     expect(byLine(22)).toMatchObject({ compiled: 'clean', run: 'ok' })
   })
 
@@ -172,6 +176,11 @@ describe('reading a page', () => {
     expect(codeOnly('const t = `a ${fetch("//x")} b ${{ k: 1 }.k} c` + "d"')).toBe(
       'const t = `${fetch("")}${{ k: 1 }.k}` + ""',
     )
+  })
+
+  it('tells the DOM from a property of the same name', () => {
+    expect(OUTSIDE.test(codeOnly("document.getElementById('perms')"))).toBe(true)
+    expect(OUTSIDE.test(codeOnly('await prisma.document.findUnique({ where: { id } })'))).toBe(false)
   })
 
   it('takes a block from its fence, dedented, with its line and file', () => {
