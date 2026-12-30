@@ -132,7 +132,7 @@ A policy with literal actions and resources is compiled into the table, so it co
 | 10 | ~315 ns | ~680 ns |
 | 50 | ~315 ns | ~2,100 ns |
 
-One wildcard rule makes the whole policy a wildcard policy. Adding an unrelated `deny admin:* on secret` rule to a policy of 51 literal rules takes a check from ~330 to ~395 ns. Put wildcard rules in a policy of their own, and keep the number of such policies small. See [rule matching](/duck-iam/core/rule-matching).
+One wildcard rule makes the whole policy a wildcard policy. Adding an unrelated `deny admin:* on secret` rule to a policy of 51 literal rules takes a check from ~330 to ~395 ns. Put wildcard rules in a policy of their own, and keep the number of such policies small, but move only a rule that decides alone, as that `deny admin:* on secret` does. A deny that limits an allow of the same policy, a catch-all allow, or a deny-only policy must stay whole: split, it denies everyone under `'and'`, and under `'allow-overrides'` or `'first-applicable'` it allows what it denied. See [rule matching](/duck-iam/core/rule-matching).
 
 A wildcard in a *role's* permission is different: it is looked up like any other role grant.
 

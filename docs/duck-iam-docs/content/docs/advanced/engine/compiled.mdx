@@ -428,7 +428,7 @@ The pre-pass leaves two things alone. Broken `conditions` on a role's permission
 ## Gotchas
 
 - **`kind` is about policies only.** A cell that only a role grants has `kind` `0`, which is `NONE` and not a deny. The grant is in `allow`, `rbacDynamic` or `rbacWildcard`.
-- **One wildcard rule makes a whole policy residual.** Splitting a policy so the wildcard rules live in their own policy keeps the rest on the fast path. A wildcard in a *role's* permission costs nothing like that.
+- **One wildcard rule makes a whole policy residual.** Splitting a policy so the wildcard rules live in their own policy keeps the rest on the fast path, but only a rule that decides alone, such as an unconditional `deny admin:* on secret`, may move. A deny that limits an allow of the same policy, a catch-all allow, or the rules of a deny-only policy must stay together: split, under `'and'` the new policy denies everyone, and under `'allow-overrides'` or `'first-applicable'` it allows what the old one denied. A wildcard in a *role's* permission costs nothing like that.
 - **A literal `targets.actions` / `targets.resources` compiles in; a wildcarded one does not.** `targets.roles` always compiles in and gates the vote at request time.
 - **No vote is not a deny.** Under `policyCombine: 'and'`, a policy that does not apply does not veto; one that votes deny does. This is the single most common source of surprise when comparing a production verdict to intuition.
 - **There are two scopes and `scopeMode` governs both.** Subject-level scoped grants become plain roles before the lookup; permission-level scope is matched inside the table by `scopeCovers`, which honours `'*'` and, under `'hierarchical'`, descendants.
