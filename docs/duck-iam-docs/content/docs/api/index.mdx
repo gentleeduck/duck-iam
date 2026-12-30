@@ -1,10 +1,15 @@
 ---
 title: API / types
-description: Generated API reference for @gentleduck/iam, listing every export, type, and signature, straight from source.
+description: Generated API reference for the root entry of @gentleduck/iam, listing its exports, types, and signatures, straight from source.
 ---
 
 Everything under `generated/` on this page is produced from `packages/duck-iam/src` with
-[TypeDoc](https://typedoc.org) (`typedoc-plugin-markdown`), not hand-written. Regenerate it with:
+[TypeDoc](https://typedoc.org) (`typedoc-plugin-markdown`), not hand-written. It covers the
+package root, `@gentleduck/iam`, alone: TypeDoc has one entry point
+(`packages/duck-iam/src/index.ts`). The subpaths, such as the adapters, the invalidators, the
+server guards, the clients and the devtools, have no generated page. Their pages are under
+[Integrations](/duck-iam/integrations) and [Devtools](/duck-iam/advanced/devtools), and their
+JSDoc shows on hover. Regenerate it with:
 
 ```sh
 bun run docs:api
@@ -18,7 +23,7 @@ regeneration never touches it.
 
 ## Contents
 
-- [Full index](./generated/README): every export in one page
+- [Full index](./generated/README): every export of the root entry in one page
 - **Classes**: [`IamEngine`](./generated/classes/IamEngine), [`IamLRUCache`](./generated/classes/IamLRUCache), [`PolicyBuilder`](./generated/classes/PolicyBuilder), [`RoleBuilder`](./generated/classes/RoleBuilder), [`RuleBuilder`](./generated/classes/RuleBuilder), [`When`](./generated/classes/When)
 - **Core functions**: [`createIam`](./generated/functions/createIam), [`definePolicy`](./generated/functions/definePolicy), [`defineRole`](./generated/functions/defineRole), [`defineRule`](./generated/functions/defineRule), [`explainEvaluation`](./generated/functions/explainEvaluation), [`resolveEffectiveRoles`](./generated/functions/resolveEffectiveRoles), [`rolesToPolicy`](./generated/functions/rolesToPolicy)
 - **Errors**: [`throwIamError`](./generated/functions/throwIamError), [`rethrowIamError`](./generated/functions/rethrowIamError), [`throwIamValidationFailed`](./generated/functions/throwIamValidationFailed) — see the [`IamError`](./generated/duck-iam/namespaces/IamError/README) namespace for `IamError.Code`/`IamError.Meta`
