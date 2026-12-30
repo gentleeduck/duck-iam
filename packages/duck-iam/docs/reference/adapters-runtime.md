@@ -42,22 +42,23 @@ compatibility and name the parameter `_opts` to say so.
 
 | Method | Signature | Required | Contract |
 | --- | --- | --- | --- |
-| `listPolicies` | `(opts?) => Promise<IPolicy[]>` | yes | Every stored policy. `[]` on an empty store, never `null`. The engine refuses an answer that is not a list, and caches no list it refuses. Under `first-applicable` the order decides; memory, file and Redis list in the order saved. |
+| `listPolicies` | `(opts?) => Promise<IPolicy[]>` | yes | Every stored policy, each id once. `[]` on an empty store, never `null`. Read past any page or row cap of the driver: a policy left out is a deny dropped, with no error. The engine refuses an answer that is not a list, or that holds one id twice, and caches no list it refuses. Under `first-applicable` the order decides; memory, file and Redis list in the order saved. |
 | `getPolicy` | `(id, opts?) => Promise<IPolicy \| null>` | yes | `null` on a miss — a miss is not an error. |
-| `savePolicy` | `(policy, opts?: IActorOptions) => Promise<void>` | yes | Upsert by `id`. Validates before writing; refuses an unknown field. |
+| `savePolicy` | `(policy, opts?: IActorOptions) => Promise<void>` | yes | Upsert by `id`: a second save replaces the whole row, its rules too. Validates before writing; refuses an unknown field. |
 | `deletePolicy` | `(id) => Promise<void>` | yes | No-op when absent. |
-| `listRoles` | `(opts?) => Promise<IRole[]>` | yes | Every stored role. |
+| `listRoles` | `(opts?) => Promise<IRole[]>` | yes | Every stored role, read past any page or row cap, and a deleted role no more. |
 | `getRole` | `(id, opts?) => Promise<IRole \| null>` | yes | `null` on a miss. |
-| `saveRole` | `(role, opts?: IActorOptions) => Promise<void>` | yes | Upsert by `id`. Validates before writing. |
-| `deleteRole` | `(id) => Promise<void>` | yes | Deletes the role, **every grant that named it**, and **every `inherits` edge that named it**. |
-| `getSubjectRoles` | `(subjectId, opts?) => Promise<TRole[]>` | yes | **Global (unscoped) grants only.** Deduplicated. A *corrupt* row throws rather than answering the grants it could read — see below. |
-| `getSubjectScopedRoles` | `(subjectId, opts?) => Promise<IScopedRole[]>` | optional | **Scoped grants only** — the complement of the above, never overlapping it. A *corrupt* row throws here too. The engine refuses an answer that is not a list, or holds an entry without a text `role` and a text `scope`. |
-| `assignRole` | `(subjectId, roleId, scope?, opts?: IAssignOptions) => Promise<void>` | yes | Idempotent per `(subject, role, scope)`. Refuses an unstored role. Refuses `opts` it cannot store, except `actor`, which it ignores. |
-| `revokeRole` | `(subjectId, roleId, scope?, opts?: IRevokeOptions) => Promise<void>` | yes | With a scope: that row only. **Without a scope: every row for that role, scoped ones included.** |
-| `updateAssignmentScope` | `(subjectId, roleId, fromScope, toScope, actor?) => Promise<boolean>` | optional | Moves one grant in place. `false` when there is no such grant — and `false` must mean *nothing was written*. A move to the scope the grant already has keeps it and returns `true`, and so does a move to a scope the store takes for that one, such as `ORG-1` for `org-1` on a column that ignores case, or `orgé` for `orge` on one that ignores accents. Both ends go through `iamAssertAssignableScope`: the `from` as a lookup, the `to` as a grant. |
+| `saveRole` | `(role, opts?: IActorOptions) => Promise<void>` | yes | Upsert by `id`: a second save replaces the whole row, its permissions and `inherits` too. Validates before writing. |
+| `deleteRole` | `(id) => Promise<void>` | yes | Deletes the role, **every grant that named it**, at every scope, and **every `inherits` edge that named it**. The grants are deleted, not left out of the reads by a join: a role saved again under the id would go back to every holder. |
+| `getSubjectRoles` | `(subjectId, opts?) => Promise<TRole[]>` | yes | **Global (unscoped) grants only.** Deduplicated. Only the grants live at a clock read before the query: from `startsAt`, inclusive, to `expiresAt`, exclusive. A *corrupt* row throws rather than answering the grants it could read — see below. |
+| `getSubjectScopedRoles` | `(subjectId, opts?) => Promise<IScopedRole[]>` | optional | **Scoped grants only** — the complement of the above, never overlapping it — and only those live at a clock read before the query, since the engine reads no window off an entry. A *corrupt* row throws here too. The engine refuses an answer that is not a list, or holds an entry without a text `role` and a text `scope`. |
+| `assignRole` | `(subjectId, roleId, scope?, opts?: IAssignOptions) => Promise<void>` | yes | Idempotent per `(subject, role, scope)`. Refuses an unstored role. Refuses `opts` it cannot store, except `actor`, which it ignores. Then reads the role again, and when it is gone removes the grant it wrote and refuses, as a grant written while `deleteRole` sweeps would outlive the role (§7). |
+| `revokeRole` | `(subjectId, roleId, scope?, opts?: IRevokeOptions) => Promise<void>` | yes | With a scope: that row only, matched exactly, so a revoke at `org-1` keeps the grant at `org-10`. **Without a scope: every row for that role, scoped ones included.** It cannot say whether a grant was there; `revokeRoleMany` reports which rows it removed. |
+| `updateAssignmentScope` | `(subjectId, roleId, fromScope, toScope, actor?) => Promise<boolean>` | optional | Moves one grant in a single write, keeping its `startsAt`, `expiresAt` and attributes. `false` only when the write touched no row, judged by the write and not by a read before it — and `false` must mean *nothing was written*. A store that cannot find the row throws instead. When the subject already holds the role at `toScope` on the same terms, the source row goes and the held one stays; on other terms it throws `IAM_ASSIGN_GRANT_HELD` and writes nothing. A move to the scope the grant already has keeps it and returns `true`, and so does a move to a scope the store takes for that one, such as `ORG-1` for `org-1` on a column that ignores case, or `orgé` for `orge` on one that ignores accents. Both ends go through `iamAssertAssignableScope`: the `from` as a lookup, the `to` as a grant. |
 | `assignRoleMany` | `(rows: readonly IAssignRow[]) => Promise<readonly number[] \| null>` | optional | Set-based assign. Returns indices into `rows` of the grants actually written, or `null` when the driver cannot say. |
-| `revokeRoleMany` | `(rows: readonly IRevokeRow[]) => Promise<readonly number[] \| null>` | optional | Set-based revoke, same reporting rule. |
-| `getSubjectGrantBoundary` | `(subjectId, opts?) => Promise<number \| null>` | optional | Earliest **future** `startsAt`/`expiresAt` across the subject's grants, epoch ms, so the engine can cap its cache entry there. `null` when nothing is time-boxed. |
+| `revokeRoleMany` | `(rows: readonly IRevokeRow[]) => Promise<readonly number[] \| null>` | optional | Set-based revoke, same reporting rule. A row with no `scope` revokes the role at every scope, as `revokeRole` does. |
+| `getSubjectGrantBoundary` | `(subjectId, opts?) => Promise<number \| null>` | optional | Earliest `startsAt`/`expiresAt` across the subject's grants ahead of a clock read before the query, or one that passed just before it (Drizzle names one up to a second old), epoch ms, so the engine can cap its cache entry there; a bound already past caches nothing. `null` when nothing is time-boxed. If it throws, rejects or answers something that names no moment, the engine warns, answers with the roles it read and caches nothing for that subject. |
+| `storesGrantWindows` | `boolean` property | optional | `false` declares that no grant the store holds has a `startsAt` or `expiresAt`. With no `updateAssignmentScope` and no `getSubjectGrantBoundary`, the engine moves a grant only when this is `false`, as a revoke and a grant would drop a window. |
 | `getSubjectAttributes` | `(subjectId, opts?) => Promise<Attributes>` | yes | `{}` when nothing is recorded — but a *corrupt* row throws, it does not answer `{}`. The engine refuses an answer that is not an object, such as `null`, text, a list or a `Map`. |
 | `setSubjectAttributes` | `(subjectId, attrs, opts?: IActorOptions) => Promise<void>` | yes | Shallow **merge**, per key. Keys absent from `attrs` survive. |
 | `withClient` | `(client: unknown) => IAdapter` | optional | Re-binds to a driver handle, typically a transaction. Absent means `IamEngine.withTransaction` throws rather than silently writing outside the caller's transaction. |
@@ -65,6 +66,10 @@ compatibility and name the parameter `_opts` to say so.
 | `assertWritableRow` | `(kind: 'policy' \| 'role', row, opts?: IActorOptions) => void \| Promise<void>` | optional | Throws, as the save would with `opts`, for a row the adapter cannot keep as it is. `import` asks it of every row it would save, before its first write, with the import's actor, and awaits it. drizzle runs `_assertFits` on the id, name, description, role scope and actor, the Postgres key limit on a role scope (`idx_iam_roles_scope`), and on MySQL the 100-level `JSON` depth (`shared/store-limits.ts`); prisma refuses on MySQL, or a provider the client does not name, any of those text values over 191 characters and the same depth, and on Postgres the key limit on an id or a role scope. |
 | `assertWritableGrant` | `(subjectId, roleId, scope?, opts?: IAssignOptions) => void \| Promise<void>` | optional | Throws, as `assignRole` would, for a grant the adapter cannot write. The engine asks it, and awaits it, of every row of a grant batch it writes one `assignRole` at a time (`assertLoopGrantsWritable`), and of both ends of a scope move it makes as a revoke and a grant (`moveOne`), before the first write: refused after the move's revoke, the grant was gone, a ban with it. `IamHttpAdapter` refuses what its `assignRole` refuses, a grant whose revoke URL would pass 8 KiB included. Since 6.0.1. |
 | `idsKeptAsOne` | `(kind: 'policy' \| 'role', ids: readonly string[]) => Promise<IIdsKeptAsOne \| undefined>` | optional | The first of the ids an import writes that the store keeps as one with an earlier one (`with`: its index) or with a row of another spelling (`with: 'stored'`). `engine.admin.import` asks it before its first write and refuses with `IAM_ENGINE_PARAM_INVALID`, `reason: 'collides'`, naming both rows. |
+
+Every write must throw, never resolve, when the store fails it: a revoke that
+resolved on a failed store was reported done, with `role.revoked` sent, while
+the grant kept granting.
 
 Indices rather than rows from `assignRoleMany` so two rows asking for the same
 write stay distinguishable; `core/batch`'s `creditWrites` credits a write to the
@@ -173,6 +178,10 @@ subject's *grants*, so a policy that denies for `banned` stops applying the
 moment that grant cannot be read. Answering with the grants that did parse turns
 a deny into an allow. The file and http adapters can meet a partial row, and both
 refuse it; redis decodes every member, and the SQL adapters type the column.
+One exception: Drizzle drops a grant's own corrupt `attributes` value, reported
+through `onPolicyError`, and keeps the grant, so one bad value does not fail the
+subject's whole role list. A deny that reads that grant's attributes then sees
+none, and one that needs a value stops firing.
 
 **Policies come back in one shape on every backend.** `savePolicy` runs the row
 through `iamNormalizePolicy` (`src/shared/rows.ts`), which defaults
@@ -197,11 +206,17 @@ export function runAdapterCompliance(
 `src/adapters/__compliance__/compliance.ts`. The factory must return a
 **fresh, empty** adapter on every call, because each case builds its own. Clause
 groups: `IPolicyStore`, `IRoleStore`, cross-adapter edge cases, `ISubjectStore`.
+They also read every role and policy back whole after each save and delete,
+list 1,001 policies and 1,001 roles, save a deleted role again and check nobody
+holds it, revoke at `org-1` and keep the grant at `org-10`, replace a list or a
+record attribute whole, refuse a grant at `'*'`, and check windows and grant
+attributes at a scope, on a move and on a batch.
 
 ```ts
 export interface IComplianceOptions {
   readonly supports: OptionalSupport
   readonly delegatesRoleExistence?: boolean
+  readonly failingStore?: (write: StoreWrite) => AnyAdapter | Promise<AnyAdapter>
 }
 ```
 
@@ -209,6 +224,15 @@ export interface IComplianceOptions {
 set by `IamHttpAdapter` alone: the operator's server owns the role catalog, so
 the adapter cannot raise the unknown-role refusal itself. Only the *code* of that
 refusal is waived — the refusal itself is still asserted.
+
+`failingStore` returns a fresh, empty adapter over a store that fails the call
+one write makes, as a dropped connection would; the calls that set the write up
+still work. The suite then checks that each write rejects there and resolves on
+a store from `factory`: the seven required writes, and `updateAssignmentScope`,
+`assignRoleMany` and `revokeRoleMany` where `supports` declares them
+(`STORE_WRITES`). An adapter that caught the store's error and resolved passed
+every other clause, while the engine reported the revoke done and sent
+`role.revoked`. Without the option, a store failure is the author's to test.
 
 **Declared, not probed.** Before commit `70a90b4c`, nineteen clauses opened with
 `if (!a.someMethod) return` and reported PASSED on any adapter lacking the
@@ -235,7 +259,9 @@ the same drift, one level down.
 `getSubjectGrantBoundary`, `withClient`, `assertWritableId`,
 `assertWritableRow`, `assertWritableGrant` and `idsKeptAsOne` are in
 `OPTIONAL_METHODS` but gated by no clause in either suite; the matrix test
-asserts that exclusion explicitly. `assertWritableId`, `assertWritableRow` and
+asserts that exclusion explicitly. `getSubjectGrantBoundary` is read once, after
+a move, where the adapter has it, to check the moved grant still ends when it
+did. `assertWritableId`, `assertWritableRow` and
 `idsKeptAsOne` are covered by `import-validates-before-write`,
 `http-path-segments` and the drizzle and prisma suites, and
 `assertWritableGrant` by `a-scope-move-without-an-update` and
@@ -262,7 +288,11 @@ every clause runs on every adapter. One thing differs: with no
 `updateAssignmentScope` the engine refuses to move an unscoped grant, so an adapter
 like that passes `{ movesUnscopedGrants: false }`, and those clauses assert the
 refusal and that nothing was written. No shipped adapter does since 6.0.1, when
-http got its own move. It requires
+http got its own move. The engine moves a scoped grant as a revoke and a grant
+only when no window would be dropped, so an adapter with neither
+`updateAssignmentScope` nor `getSubjectGrantBoundary` declares
+`storesGrantWindows = false`; without it every scoped move in this suite fails
+with `IAM_ENGINE_SCOPE_MOVE_FAILED` (`reason: 'window-unknown'`). It requires
 `getSubjectScopedRoles`; all six shipped adapters have it.
 
 That layer is also where a bug lived that no adapter-level clause could see:
@@ -284,7 +314,11 @@ or add the export first.
 import { runAdapterCompliance } from '../__compliance__/compliance'
 import { runEngineCapabilityCompliance } from '../__compliance__/engine-capability'
 
+// MyAdapter has no updateAssignmentScope and no getSubjectGrantBoundary, so it declares
+// `readonly storesGrantWindows = false` (§2.2).
 runAdapterCompliance('MyAdapter', () => new MyAdapter({ /* fresh store */ }), {
+  // A store that fails the one call `write` makes, as a dropped connection would.
+  failingStore: (write) => new MyAdapter({ /* fresh store that fails `write` */ }),
   supports: {
     getSubjectScopedRoles: true,
     updateAssignmentScope: false,
@@ -299,7 +333,11 @@ runAdapterCompliance('MyAdapter', () => new MyAdapter({ /* fresh store */ }), {
   },
 })
 
-runEngineCapabilityCompliance('MyAdapter', () => new MyAdapter({ /* fresh store */ }))
+// With no updateAssignmentScope the engine refuses to move an unscoped grant, and these clauses
+// assert the refusal.
+runEngineCapabilityCompliance('MyAdapter', () => new MyAdapter({ /* fresh store */ }), {
+  movesUnscopedGrants: false,
+})
 ```
 
 A third-party adapter passes its own object literal rather than a key from
@@ -384,9 +422,10 @@ the write returns leaves the store unchanged.
 
 `@gentleduck/iam/adapters/file` — `src/adapters/file/index.ts`.
 
-One JSON file, loaded once into a cache and rewritten in full on every write.
-Single-process only: nothing coordinates with another process holding the same
-path.
+One JSON file, read through an in-memory copy, read again when its inode,
+size or mtime changed, and rewritten in full on every write. Several processes
+may read it, and a write starts again from the file when another landed first
+(see Concurrency), but there is no lock: keep writes to one process.
 
 ```ts
 import * as fs from 'node:fs/promises'
@@ -417,9 +456,11 @@ refuses such a link with `IAM_FILE_PATH_INVALID` `reason: 'dangling-symlink'`;
 a driver without `lstat` and without `rename` creates a new store with
 `flag: 'wx'`, which refuses it the same way. `stat` and `chmod` work as a pair: with
 both, a write keeps the store's file mode, and its group when `stat` reports
-`gid`. `chown` lets it keep a group the temp file did not get. `mkdir` is always called **without options**, so only the immediate
-parent is created — a typo in `path` cannot silently build a deep tree, and a
-missing grandparent throws `IAM_FILE_MKDIR_FAILED` (`{ path, code }`).
+`gid`. `chown` lets it keep a group the temp file did not get. `mkdir` is called with
+`{ mode: 0o700 }` and never `recursive`, so only the immediate parent is
+created, readable by its owner alone, and a driver whose `mkdir` takes no
+options makes it as before. A typo in `path` cannot silently build a deep tree,
+and a missing grandparent throws `IAM_FILE_MKDIR_FAILED` (`{ path, code }`).
 
 ### On-disk format
 
@@ -432,7 +473,10 @@ missing grandparent throws `IAM_FILE_MKDIR_FAILED` (`{ path, code }`).
 }
 ```
 
-Written with `JSON.stringify(state, null, 2)`. An assignment with no `scope` key
+Written indented by two spaces down to twelve levels, and each value deeper
+than that on one line (`storeJson`), so a deep row cannot grow the file a
+hundred times its size; a store of ordinary depth is written as
+`JSON.stringify(state, null, 2)` writes it. An assignment with no `scope` key
 is a global grant; `scope` must be a non-empty string when present.
 
 **Policy order.** `listPolicies` lists policies in the order they were saved: a
@@ -444,7 +488,7 @@ alone would not keep the order, the file carries a top-level
 or names twice, is skipped, and a policy it leaves out goes after the rest in
 key order; a `policyOrder` that is not a list of strings throws
 `IAM_FILE_STORE_FIELD_INVALID` with `field: 'policyOrder'`. A file without one,
-as 6.0.0 wrote them, lists in key order, as 6.0.0 did. Up to 6.0.1 a policy
+as 6.0.0 wrote them, lists in key order, as 6.0.0 did. Up to 6.0.0 a policy
 `2024` saved after a deny listed before it.
 
 ### Load-time behaviour
@@ -467,16 +511,20 @@ failure.
 Each adapter runs its own `rootDir` check before it answers from a state
 another one read. A driver whose `stat` reports neither `size` nor `mtimeMs`,
 or that has no `stat`, gives no stamp: then each adapter reads the file once,
-as up to 6.0.1, when the adapter read the file once with every driver and a
+as up to 6.0.0, when the adapter read the file once with every driver and a
 process never saw another's write, invalidator and `engine.cache.invalidate()`
 included.
 
 | On disk | Result |
 | --- | --- |
-| File absent (`ENOENT`) | Empty null-prototype state, cached. |
+| File absent (`ENOENT`), and never read or written in this realm | Empty null-prototype state. |
+| File absent after this realm read or wrote it | Throws `IAM_FILE_READ_FAILED` with `code: 'ENOENT'`, and nothing is kept: a store that is gone is not an empty one. Replace the file by a rename, never by removing it first. |
+| A UTF-8 byte-order mark at the start | Taken off before the parse; the next write leaves it out. Up to 6.0.0 it failed the whole store. |
 | Any other read error | Throws `IAM_FILE_READ_FAILED` (`{ code, detail }`). |
 | Not JSON | Throws `IAM_FILE_STORE_CORRUPT` (`{ path, reason: 'parse-failed' }`). Restore the file from a backup. The cache is never set to `{}` — a later write would erase a recoverable file. A write starts from the file, so it throws too. |
+| A key twice in one object, at the top or in any row | Reported, then throws `IAM_FILE_STORE_CORRUPT` (`{ path, reason: 'parse-failed', got: 'duplicate key' }`). Up to 6.0.0 the later one won with no report. |
 | Root is an array/null/scalar | Throws `IAM_FILE_STORE_CORRUPT` (`{ path, reason: 'not-object', got }`). |
+| A top-level key besides `policies`, `roles`, `assignments`, `attributes` and `policyOrder` | Reported, then throws `IAM_FILE_STORE_CORRUPT` (`{ path, reason: 'parse-failed', got: 'unknown key' }`). Up to 6.0.0 it was ignored, so a ban kept under a misspelt `Assignments` lifted, and the next write dropped the key. |
 | `policyOrder` is not a list of strings | Throws `IAM_FILE_STORE_FIELD_INVALID` with `field: 'policyOrder'`: under `first-applicable` the order decides, so it is not guessed. |
 | `policies`, `roles`, `assignments` or `attributes` field is not an object | Throws `IAM_FILE_STORE_FIELD_INVALID` (`{ field, got }`). Treating a corrupt `policies` field as `{}` would report zero policies, which reads as "no denies exist"; a corrupt `assignments` or `attributes` would take away what those denies look at. |
 | One malformed policy row | Reported, then throws `IAM_UNREADABLE_POLICY`. |
@@ -567,7 +615,7 @@ the pair.
 A write builds its change on a copy (`draftOf`, `_mutate`,
 `src/adapters/file/index.ts`) and makes the copy the shared state only after
 the rename, so a read in between answers from what is on disk, and a **failed**
-write leaves nothing in memory. Up to 6.0.1 a write changed the cache first:
+write leaves nothing in memory. Up to 6.0.0 a write changed the cache first:
 a read in between answered from a write that could still fail, and a failed
 write discarded the cache, so a write queued behind it rejected with
 `IAM_FILE_STATE_DISCARDED`. That code is no longer thrown by the file
@@ -590,7 +638,7 @@ the file as it is, up to `MAX_WRITE_ATTEMPTS` (5), then throws
 write from a process that read the file before another's revoke does not put
 the grant back. A write that lands between the last stat and the rename can
 still be lost, and a write in place by another program that keeps the size
-within the mtime's resolution is not seen. Up to 6.0.1 two adapters on one path
+within the mtime's resolution is not seen. Up to 6.0.0 two adapters on one path
 each rewrote the whole file from their own copy.
 
 ---
@@ -619,11 +667,14 @@ const adapter = new IamHttpAdapter({
 
 Paths are appended to `baseUrl` verbatim, so a mount prefix in `baseUrl`
 (`/access` above) carries through. Ids are `encodeURIComponent`-escaped path
-segments. Every request carries `Content-Type: application/json` plus whatever
-`headers` supplies. Every request is sent with `redirect: 'manual'` and, where
+segments. Every request carries `Content-Type: application/json`, unless
+`headers` names a `Content-Type` in any case, which is then sent alone, plus
+whatever else `headers` supplies. Every request is sent with `redirect: 'manual'` and, where
 the platform's `Request` takes it, `cache: 'no-store'`, which the adapter asks
 once, of a `Request` it never sends; workerd before compat date 2024-11-11
-throws on that field. A redirect, a 3xx or an `opaqueredirect`'s status 0, is
+throws on that field. `cache: 'no-store'` reaches only the platform's own
+fetch cache, not a proxy or CDN in front of the server, so the server must
+answer every request, a 404 included, with `Cache-Control: no-store`. A redirect, a 3xx or an `opaqueredirect`'s status 0, is
 refused with `IAM_HTTP_REDIRECT_REFUSED`: not followed and not sent again. Up
 to 6.0.0 the adapter sent `redirect: 'error'`, which workerd refuses, and no
 `cache` field, so Next's Data Cache under `fetchCache = 'default-cache'` kept
@@ -670,18 +721,24 @@ surfaces the non-2xx as a throw.
 
 **Auth** is `headers` and nothing else: a `Record<string, string>` or a
 (possibly async) function returning one, merged over `Content-Type` on every
-request. The internal request type deliberately carries no per-call `headers`
+request. Headers that are not a plain object with own enumerable keys, such as
+a `Headers` or a `Map`, a name that is not an HTTP token, and a value holding a
+control character other than tab, DEL, or a character above U+00FF are refused
+with `IAM_HTTP_OPTION_INVALID`, naming the header and never its value. Up to
+6.0.0 such headers were spread into a plain object, which dropped their fields. The internal request type deliberately carries no per-call `headers`
 field — the wide `HeadersInit` type had three shapes and the merge handled one
 of them by spreading, so a `Headers` instance carrying `Authorization` spread to
 `{}` and the write went out unauthenticated with nothing to see.
 
 **Response handling.** A `>= 500` is thrown as *transient* (a read retries it,
-a write does not; §5.4); any
+a write is not sent again; §5.4); any
 other non-2xx throws `IAM_HTTP_RESPONSE_ERROR` (`{ status, body }`) after reading
 at most 4 KB of the body and cutting `body` to 200 characters
 (`readBodyCapped`, `src/adapters/http/index.ts`). Success bodies are read
-through `readJsonCapped` with a 4 MiB cap; `204`, `205` and an empty
-body yield `undefined`. A list endpoint that answers a non-array is reported, and
+through `readJsonCapped` with a 4 MiB cap: a body of exactly 4 MiB is read,
+and one byte more stops the read and throws `IAM_HTTP_RESPONSE_TOO_LARGE`
+(`{ capBytes }`). A response from a custom `fetch` with no body stream is held
+to the same cap. `204`, `205` and an empty body yield `undefined`. A list endpoint that answers a non-array is reported, and
 the read throws `IAM_HTTP_LIST_INVALID` (`{ path, got }`): read as an empty list,
 an unreadable `/policies` would drop every deny while the role grants stayed. A
 subject endpoint that answers the wrong shape throws, naming the subject and what
@@ -743,7 +800,10 @@ carries an IPv4 address) unless
 `allowPrivateHosts: true`, and — when `allowedHosts` is set — requires a match.
 Allow-list matching normalises both sides — lower-cased, FQDN trailing dot
 removed, IDN punycoded; a bare host entry matches any port, a `host:port` entry
-matches only that port. Omitting `allowedHosts` warns once per
+matches only that port, the scheme's default included, so `example.com:443`
+matches `https://example.com`. Up to 6.0.0 it was compared with the URL's own
+port, empty for the default, so such an entry never matched and construction
+refused its own host. Omitting `allowedHosts` warns once per
 process. DNS names are not resolved (that would need sync I/O at init), so a
 name pointing at a private address is constrained only by `allowedHosts`.
 
@@ -804,7 +864,9 @@ such cause, the server may have applied it: a gateway answers 502 or 504 after
 the origin applied the write, and a second copy could land after a later write,
 such as a grant after its revoke. 6.0.0 sent a write that got a 5xx again, so a
 revoke sent during the backoff was undone. The error is thrown as it was once
-the retries ran out. One case still sends a write twice, in 6.0.0 as now. A
+the retries ran out. A write has one deadline, `timeoutMs` from the call's
+start, across all its tries, on the steady clock: no try and no backoff
+starts past it, and with `timeoutMs: 0` a write is tried once. One case still sends a write twice, in 6.0.0 as now. A
 custom `fetch` that retries by itself can have its first try applied and its
 second refused, and `neverSent` then reads the `ECONNREFUSED` as a request that
 never left, so such a `fetch` must not retry writes. A write the timeout aborted
@@ -839,7 +901,12 @@ back and a success if one had, which is how calls the caller gave up on were
 counted before the body was part of the attempt. While the circuit is open every call rejects
 with `IAM_HTTP_CIRCUIT_OPEN` (`{ state: 'open' }`). In half-open, exactly one probe
 is allowed through, and concurrent callers reject with the same code and
-`{ state: 'half-open-busy' }`. A success resets the failure count and clears the
+`{ state: 'half-open-busy' }`. A probe that still has no answer one cooldown
+after it went out counts as failed when the next call comes, and the circuit
+opens again, so a request that hangs, as a write may with `timeoutMs: 0`,
+cannot hold the probe's place. The cooldown and the probe are timed on a steady
+clock (`iamSteadyNow`); up to 6.0.0 the wall clock was used, so a clock stepped
+back kept the circuit open. A success resets the failure count and clears the
 open timestamp.
 
 `IReadOptions.signal` is honoured here and nowhere else: it is combined with the
@@ -851,8 +918,7 @@ request whose body was being read once a garbage collection ran, and the read
 then outlived both timeouts. The race stays, whatever `fetch` does. A response that arrives after the abort has its body cancelled too.
 The timer and the signal are set up before `headers()` is awaited, and that wait
 is raced against them as well, so a token source that never answers ends at
-`timeoutMs`, a half-open probe always has an outcome, and a call whose signal
-ends first sends nothing. Up to 6.0.0 they came after it, and a hung token
+`timeoutMs`, and a call whose signal ends first sends nothing. Up to 6.0.0 they came after it, and a hung token
 source held the probe's slot, so every check was refused as `half-open-busy`.
 
 ---
@@ -958,12 +1024,13 @@ Commit `11f6057a` is why. A prefix of `app[1]:` interpolated raw turns `[1]`
 into a character class: the sweep then misses every key it owns — cascading
 nothing, silently — and matches `app1:assignments:*`, a **different tenant's
 namespace**, where it removes that tenant's grants of the same role id. Two
-failures at once, neither of which raises anything. The one prefix pair still worth avoiding is one
-whose keys land under another's sweep pattern: with `keyPrefix: 'iam:'` the
-sweep is `iam:assignments:*`, whose trailing `*` matches any suffix, so a second
-adapter configured with `keyPrefix: 'iam:assignments:'` has all of its keys
-inside the first adapter's sweep. Escaping does not help there — the overlap is
-literal.
+failures at once, neither of which raises anything. One prefix pair is left that
+escaping cannot help, since the overlap is literal: with `keyPrefix: 'iam:'` the
+sweep is `iam:assignments:*`, whose trailing `*` matches any suffix, so an
+adapter at `keyPrefix: 'iam:assignments:'` had all of its keys inside the first
+adapter's sweep, and a root at `iam:` took that tenant's bans. A prefix that
+holds `assignments:` is therefore refused at construction with
+`IAM_ENGINE_INVALID_CONFIG` (`field: 'keyPrefix'`). Up to 6.0.0 it was taken.
 
 ### 6.2 `deleteRole` and the sweep
 
@@ -1166,18 +1233,29 @@ code rather than by `instanceof`, so a duplicated copy of the package still
 answers correctly.
 
 `setSubjectAttributes` reads the existing bag so it can shallow-merge onto it,
-and it distinguishes the two ways that read can fail:
+and it distinguishes the ways that read can go wrong:
 
-| The `GET` | `setSubjectAttributes` |
+| The read | `setSubjectAttributes` |
 | --- | --- |
 | answers a readable bag | merges the patch onto it |
-| answers bytes that will not parse, or parse to a non-bag | reports through `onPolicyError`, merges onto `{}`, and the `SET` proceeds |
+| answers an object that parses, with no key twice, but holds entries that do not read, such as a nested value 6.0.0 stored | reports through `onPolicyError`; merges when the patch names every such key, keeping the entries that read; otherwise throws `IAM_ATTRIBUTES_CORRUPT` and writes nothing |
+| answers bytes that will not parse, a key given twice, or a value that is no object | reports, then throws `IAM_ATTRIBUTES_CORRUPT` and writes nothing; repair the row by hand |
 | fails (driver error, dropped connection) | **rethrows**; nothing is written |
 
-Corruption is tolerated on purpose: an operator must be able to overwrite a
-poisoned blob rather than be locked out by it. A read that did not *happen* is
-not tolerated, because merging onto `{}` with no bag in hand is a full replace —
-every key the patch does not name would be destroyed. Measured on the current
+Up to 6.0.0 a corrupt blob was merged onto `{}`, so a write of any key dropped
+a `suspended` that sat beside a key that did not read, and the subject was let
+in. A repair now has to name each key that does not read, and the rest of the
+bag is kept. A read that did not *happen* is not tolerated either, because
+merging onto `{}` with no bag in hand is a full replace — every key the patch
+does not name would be destroyed.
+
+With `eval`, the merge is a compare-and-set: one script (`_SET_VALUE_IF_HELD_LUA`)
+writes it only over the blob it was built on, and the merge is built again from
+the new blob when another write landed between, up to five times, after which
+it throws and writes nothing. Up to 6.0.0 the merge was a `GET` and a `SET`, so
+a suspension another writer set in between was overwritten. Without `eval`, or
+when the server refuses `EVAL`, which is warned about once, the merge is still
+a `GET` and a `SET`, with that race. Measured on the current
 code: with `{suspended: true, tier: 'gold'}` stored and `GET` throwing,
 `setSubjectAttributes('u1', {tier: 'silver'})` rejects with the driver's error
 and the stored bag is still `{suspended: true, tier: 'gold'}`. The guard is
@@ -1215,8 +1293,11 @@ role: `illFormedComparedTextIn` in `src/shared/well-formed.ts`, the set the
 engine checks on a load too. A name, a description or metadata is compared
 with nothing, so a 6.0.0 row with such text only there, a name cut inside an
 emoji say, stays readable. The `detail` names the text and
-what to do: an id that is not well-formed says to save the row again under a
-well-formed id and delete this one. The field must still be the id exactly. A
+what to do. For a role whose id is not well-formed it says to save the role
+again under a well-formed id, grant that id to every holder of this one and
+point the policies at it, and only then delete this one, since deleting it
+takes its grants; for a policy, to save the row again under a well-formed id
+and delete this one. The field must still be the id exactly. A
 regex finds a lone surrogate in the raw JSON, and the walk runs
 only when the row's JSON may hold one, a literal or a `\uD800` to `\uDFFF`
 escape, so a load costs one regex test per row and a check costs nothing.
@@ -1359,6 +1440,12 @@ class MyAdapter implements IamAdapter.IAdapter {
     iamAssertNoAssignOptions('mine', opts)           // refuse what you cannot store
     iamAssertRoleExists('mine', await this.store.has('roles', roleId))
     await this.store.addGrant(subjectId, roleId, scope)
+    // A deleteRole that swept between the check and the write left this grant behind, and saving the id
+    // again would hand it back. Read the role again, and when it is gone take the grant out and refuse.
+    if (!(await this.store.has('roles', roleId))) {
+      await this.store.removeGrant(subjectId, roleId, scope) // this one row, not every scope
+      iamAssertRoleExists('mine', false)
+    }
   }
 
   async revokeRole(subjectId: string, roleId: string, scope?: string) {
@@ -1399,7 +1486,7 @@ checked the row and stored the copy. A row no copy can be made of, such as a
 JSON cannot write, such as one with a `bigint` or an object that holds itself,
 which `JSON.stringify` would throw a bare `TypeError` for.
 
-Then wire both suites, as in §2.3, and run them. The four things most likely to
+Then wire both suites, as in §2.3, and run them. The five things most likely to
 fail first:
 
 1. `getSubjectRoles` returning scoped grants as well as global ones. They are
@@ -1409,9 +1496,15 @@ fail first:
 3. `deleteRole` leaving grants or `inherits` edges behind.
 4. `assignRole` accepting `{ expiresAt }` and dropping it. Throw, naming the
    option.
+5. A grant that races `deleteRole`: written after the sweep, it outlives the
+   role, and whoever saves the id again hands it back. `deleteRole` deletes the
+   role before it sweeps, and `assignRole` reads the role again after its write,
+   as above. The suite cannot force that race through a factory, so it does not
+   test it.
 
 If a clause cannot be met for a structural reason, `IComplianceOptions` is not a
-general escape hatch — `delegatesRoleExistence` is the only flag, it names a
+general escape hatch — `delegatesRoleExistence` is the only waiver
+(`failingStore` adds clauses and waives none), it names a
 property of the backend that no implementation choice can change, and it waives
 the *code* of a refusal, never the refusal.
 
