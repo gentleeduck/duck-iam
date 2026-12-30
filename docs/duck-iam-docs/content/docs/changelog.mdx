@@ -75,7 +75,7 @@ so a 2.x entry naming `FileAdapter` refers to what is called `IamFileAdapter` to
 
   **Conditions that cannot be read never grant.** On a role permission, `conditions` of `''`, `0` or `false` counted as no
   conditions, so everyone with the role got the permission. They now skip it, like any other `conditions` that cannot be
-  read. Leaving `conditions` out, or `null`, still means there are none.
+  read. Leaving `conditions` out, or `null`, still means there are none, and so do `{}` and `[]`, which hold no condition.
 
   **The file adapter refuses a store whose `assignments` or `attributes` is not an object.** It read such a field as empty,
   so a deny that looks at a role or an attribute stopped applying, and the next write replaced the field in the file.
