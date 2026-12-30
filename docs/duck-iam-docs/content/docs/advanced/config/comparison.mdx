@@ -13,6 +13,7 @@ duck-iam exports the same builders twice: as bare factories (`defineRole`, `defi
 | Unknown resource type | Silent: in a deny or a target it allows; in an allow or a grant it usually denies, but can lift a restriction or let everyone in | Compile error |
 | Misspelled role ID in `defineRole` | Nothing; the role exists under that name | Compile error |
 | Misspelled role ID in `inherits` | `DANGLING_INHERIT` at validation time, if you validate | The same; the declared ids are only suggested |
+| Misspelled role in a condition (`w.role('banend')`) | The engine reports it through `onPolicyError` once, when the store holds roles; a deny written that way never fires | Compile error, and `access.validatePolicy` reports it as `UNREACHABLE_TARGET` |
 | Wrong scope string | Silent runtime miss | Compile error when `scopes` is declared |
 | Wrong field path in a condition | Resolves to `null`; comparison quietly wrong | Compile error, but only with a closed `context` |
 | Wrong value type for a field | The condition throws when its operator cannot use the value; an `eq` is otherwise just never true | Compile error with a closed `context`, except for a string, which may be a `$`-reference |
