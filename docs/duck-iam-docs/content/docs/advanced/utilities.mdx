@@ -617,10 +617,8 @@ function iamSplitPermissionKey(key: string): string[]
 ```
 
 The permission-map key format is `[@scope:]action:resource[:resourceId]`. The `@` on the
-scope is load-bearing: without it, `('read', 'doc', '42')` and
-`('doc', '42', undefined, 'read')` both produced `read:doc:42`, so two different checks in
-one batch shared a map entry and one could answer for the other. A scoped key is the
-only one that may start with an unescaped `@`, which is what makes the arity unambiguous.
+scope keeps two different checks from sharing a key; the
+[PermissionMap reference](/duck-iam/client/permission-map#the-four-key-formats) says how.
 
 Within each segment a literal `\` becomes `\\`, a literal `:` becomes `\:`, and a leading
 `@` is escaped too, so a resource id containing a colon cannot forge an extra segment.
@@ -694,11 +692,8 @@ The shipped file, HTTP, Redis, Drizzle and Prisma adapters report a malformed ro
 **throw**: `IAM_UNREADABLE_POLICY` for a policy, `IAM_UNREADABLE_ROLE` for a role. One bad
 row denies every request until it is repaired. A custom adapter should do the same.
 
-A skipped policy may have been the rule saying no, and under `policyCombine: 'and'` even an
-allow-only policy votes deny when none of its rules match. A skipped role looks harmless,
-because a role only grants. It is not: a deny can select on a role's **id**, through
-`targets.roles` or a `subject.roles contains` condition, and skipping the row can take that
-id, or the ids it inherits, out of what the subject holds.
+A skipped row may be the one that denies; [row validation](/duck-iam/adapters/custom#row-validation) on the custom adapter page
+says why no row can be skipped safely.
 
 Reporting goes through `onPolicyError` on drizzle, redis, file and http. Prisma's
 constructor takes no options object, so it reports through `console.warn`.

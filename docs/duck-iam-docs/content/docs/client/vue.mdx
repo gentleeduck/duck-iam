@@ -7,7 +7,7 @@ section: Client
 `@gentleduck/iam/client/vue` builds a Vue 3 access-control surface from a permission map. You inject Vue's own reactivity helpers into the factory, so duck-iam never imports Vue - it is not even a peer dependency.
 
 <Callout tone="warning" title="A client check is advisory, never authorisation">
-This module contains no evaluator. `can()` reads a snapshot of decisions a server already made, serialised over the wire, sitting in a browser the user controls - every value in it can be edited from a devtools console. It decides what to render, nothing more. The request the button fires must be authorized again on the server, by the engine, against the live policy set.
+`can()` reads a map the user can edit, so it decides what to render, nothing more. Authorize the request the button fires on the server; see [the client overview](/duck-iam/client).
 </Callout>
 
 ## When to use it

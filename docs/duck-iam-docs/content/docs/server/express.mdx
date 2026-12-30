@@ -112,7 +112,7 @@ app.use(
 A `getScope` that answers `undefined` asks for no scope; it does not refuse. The check then runs unscoped: a scoped grant does not apply, and neither does a ban held in the org, so the unscoped roles decide. The sample turns a numeric org id into text, since the engine takes a scope as text, and throws for a session with no org.
 
 <Callout tone="warning" title="A scope the request names is only a claim">
-A header such as `x-org-id` is the client's to choose, and so are the path, the query and the body, so the scope above is the org on the session. Wherever the scope comes from, the record must belong to it. This middleware names the record by its path and loads nothing, so on its own a role in one org reaches a post of another. Look the row up inside the scope in your handler, compare the row's own org with the scope exactly, as text, and answer 404 when the row is not there or its org differs: a column that ignores case finds `acme`'s row for `ACME`, and a ban held in `acme` does not apply to `ACME`. See [Where the scope comes from](/duck-iam/integrations/server#where-the-scope-comes-from).
+A header such as `x-org-id` is the client's to choose, and so are the path, the query and the body, so the scope above is the org on the session. Wherever the scope comes from, the record must belong to it, and this middleware loads no record: look the row up inside the scope in your handler, as [where the scope comes from](/duck-iam/server#where-the-scope-comes-from) shows.
 </Callout>
 
 ### `iamGuard`
@@ -371,7 +371,7 @@ app.use(
 
 `req.user.actingAs` stands for what your session layer sets while one person acts as another, such as duck-auth's `session.actingAs`. That session belongs to the target, so a check of its role alone lets support staff who act as an admin call these routes. No policy rule runs before `authorize`, so it has to refuse such a session itself.
 
-`authorize` asks the engine rather than reading a role off the session, so a suspension or a ban on the admin applies, and a suspended admin cannot lift her own suspension. Asked with no scope, it passes only a grant held outside every org. That matters, since the router reads and writes the whole store, every tenant's roles and policies included: admit platform admins only, and give an org admin page routes of its own with the scope fixed to the org.
+`authorize` asks the engine rather than reading a role off the session, so a suspension or a ban on the admin applies. The router reads and writes every tenant's data, so admit platform admins only; see [admin surfaces](/duck-iam/server#admin-surfaces).
 
 The router reads `req.body` as the app parsed it, so `express.json()` goes in front of it. Without a body parser every write answers 400.
 
@@ -411,11 +411,11 @@ Mutations write `req.method` and `req.path ?? req.url ?? ''` into the audit even
 </Callout>
 
 <Callout tone="warning" title="CSRF check is on by default">
-All seven routes (the two GETs included) run `iamDefaultCsrfCheck` **before** `authorize`, refusing a browser request from another origin, a sibling subdomain included, and a `POST`, `PUT` or `PATCH` whose `Content-Type` is not `application/json`. A `+json` type, such as `application/merge-patch+json`, is refused too, since `express.json()` reads `application/json` alone. The answer is `403 { error: 'Forbidden (CSRF check failed)' }`, and no audit event fires. That response is fixed and not covered by `onUnauthorized` or `onError`. A predicate that throws is also a 403, because a predicate that cannot answer has not said yes. Requests with neither `Sec-Fetch-Site` nor `Origin` (curl, server-to-server) pass and must be gated by bearer or mTLS auth inside `authorize`; their writes must still say `Content-Type: application/json`, a `DELETE` included, or they are refused. A `csrfCheck` of your own must answer `true` to let a request through. An admin UI on another subdomain needs one that allows its origin, read with `iamRequestHeader`, as the [generic helpers page](/duck-iam/integrations/server/generic#iamdefaultcsrfcheck) shows. A one-time `console.info` names the change when you did not pass `csrfCheck` explicitly.
+All seven routes, the two GETs included, run the CSRF check before `authorize`. A refusal answers `403 { error: 'Forbidden (CSRF check failed)' }`, fires no audit event, and is not covered by `onUnauthorized` or `onError`. A `+json` type is refused too, since `express.json()` reads `application/json` alone. What the check admits, and how to let an admin UI on another subdomain through, is in [admin surfaces](/duck-iam/server#admin-surfaces).
 </Callout>
 
 <Callout tone="warning" title="DELETE /subjects/:id/roles/:roleId is unscoped">
-`POST /subjects/:id/roles` accepts `scope` in the body; `DELETE /subjects/:id/roles/:roleId` does not. It calls `admin.revokeRole(subjectId, roleId)` with no third argument, and the adapter contract for an omitted scope is **remove every assignment for that role, across every scope**. One `DELETE` against a subject holding that role in five tenants removes all five. To drop a single scoped assignment, send `DELETE /subjects/:id/roles/:roleId/scopes/:scope`, which runs the CSRF check, `authorize` and the audit event as the other writes do. Up to 6.0.0 the router had no such route and this page said to add your own, which ran with none of the three; remove such a route. See [scoped roles](/duck-iam/core/roles/scoped).
+It revokes the role in every scope. To drop one scoped grant, send `DELETE /subjects/:id/roles/:roleId/scopes/:scope`, and remove any revoke route of your own from before 6.1.0; see [admin surfaces](/duck-iam/server#admin-surfaces).
 </Callout>
 
 <Callout tone="warning" title="Return the actor, not true">
@@ -442,7 +442,7 @@ Anything other than `true` or an actor is refused with 401, and the first such a
 | `onError` throws or rejects | around the hook | the default 500; the error is logged |
 | the route handler throws | not caught here: `next()` runs outside the check | your app's own error middleware |
 
-A blank subject id is refused **here**, not by the engine. `engine.can` guards `length === 0`, not `trim()`, so `'   '` is a perfectly good cache key to it and any assignment stored under that key would grant its permissions. `iamIsSubjectId` is the only layer that closes that, and it answers 401 rather than a plain 403.
+A blank subject id is refused here with 401, not by the engine, which would take `'   '` as a subject; see [the overview](/duck-iam/server#how-the-subject-and-resource-are-read).
 
 `engine.can()` does not throw on an authorisation failure: it catches adapter and policy errors, routes them to the engine's `onError` hook, and returns `false`. The 500 paths above are for your own callbacks. See [engine methods](/duck-iam/advanced/engine/methods).
 
@@ -532,7 +532,7 @@ The namespace is type-only and costs nothing at runtime.
 - Neither gate's `onError` receives `next`. Resuming a request whose decision could not be computed is a fail-open, so the option to do it was removed.
 - A hook that answers more than a second after it returns loses its answer: the gate has sent the default by then, and the late answer is dropped and logged. Up to 6.0.0 it got through. Answer before the hook returns, or `await` the slow work inside an `async` hook, since the gate waits for that.
 - A hook's own timer or callback can still stop the process by throwing: the gate cannot catch an error thrown outside the hook's call. What it guards is a late answer.
-- An admin write the store refuses with an `IamError` whose code the error registry files under a 4xx answers that status with `{ error, code }`, and skips `onError`, as a validation failure does: a grant of a role the store does not hold answers `404 { error: 'Not found', code: 'IAM_ROLE_NOT_FOUND' }`, the scope `*` on a grant `400` with `IAM_SCOPE_INVALID`. Up to 6.0.0 both were a 500. That 404 is the only one this module answers; any other on an admin path comes from your own routing table. A read keeps `onError` for every error, since it takes nothing from the caller.
+- An admin write the store refuses with a 4xx code answers that status with `{ error, code }` and skips `onError`, so a grant of a role the store does not hold is the one 404 this module answers; any other on an admin path comes from your own routing table. [Admin surfaces](/duck-iam/server#admin-surfaces) lists the codes.
 - The guard reads `req.params.id` unless told otherwise. On `/orgs/:id/posts/:postId` that is the org's id, not the post's: pass `getResourceId`.
 - Under `Router({ mergeParams: true })` a parent's `:id` sits in `req.params` beside the child route's own wildcard. Up to 6.0.0 the guard read the parent's `:id`, so a deny on the file was missed and the client picked the id that was checked. It now refuses such a request through `onError`: name the child wildcard `*id`, or pass `getResourceId`.
 - A guard mounted with `app.use`, as in front of `express.static`, runs on no route of its own, so its default id reader refuses every request through `onError`. Pass `getResourceId` naming the file the handler sends, as [the overview shows](/duck-iam/integrations/server#my-route-matches-a-whole-path).

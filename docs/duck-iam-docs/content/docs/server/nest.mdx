@@ -148,7 +148,7 @@ These options apply to every route the guard checks. Read the innermost id first
 A trailing slash on a wildcard route is refused, with a 403, before the engine runs. On Express 5, `/files/report.pdf/` reaches `@Get('files/*')` with the list `['report.pdf', '']`, and that list is what your handler gets; on Fastify it is `report.pdf/`. Read as `report.pdf`, the check would name one file while a handler that opens `report.pdf/`, another key in an object store, or takes the last segment, `''`, serves another, and the guard cannot tell which your handler does. The path-reading middlewares, `iamAccessMiddleware` on Express and Hono and `createIamNextMiddleware`, check the path instead, where the same request names `report.pdf`, so they serve it. A `:id` route gets no empty segment: `/posts/42/` is checked as `42`. Link to a file without the trailing slash.
 
 <Callout tone="warning" title="A scope the request names is only a claim">
-A header such as `x-org-id` is the client's to choose, and so are the path, the query and the body, so the scope above is the org on the session. Wherever the scope comes from, the record must belong to it. The guard names the record by its id and loads nothing, so on its own a role in one org reaches a post of another. Look the row up inside the scope, in `getResourceAttributes` through its `ctx.scope` and in your handler, compare the row's own org with the scope exactly, as text, and answer 404 when the row is not there or its org differs: a column that ignores case finds `acme`'s row for `ACME`, and a ban held in `acme` does not apply to `ACME`. See [Where the scope comes from](/duck-iam/integrations/server#where-the-scope-comes-from).
+A header such as `x-org-id` is the client's to choose, and so are the path, the query and the body, so the scope above is the org on the session. Wherever the scope comes from, the record must belong to it, and the guard loads no record: look the row up inside the scope, in `getResourceAttributes` through its `ctx.scope` and in your handler, as [where the scope comes from](/duck-iam/server#where-the-scope-comes-from) shows.
 </Callout>
 
 <Callout tone="warning" title="onError decides the verdict">
@@ -481,7 +481,7 @@ export class IamAdminController {
 }
 ```
 
-`authorize` asks the engine rather than reading a role off the session, so a suspension or a ban on the admin applies. Asked with no scope, it passes only a grant held outside every org. The operations read and write the whole store, every tenant's roles and policies included, so admit platform admins only, and give an org admin page controller methods of its own with the scope fixed to the org.
+`authorize` asks the engine rather than reading a role off the session, so a suspension or a ban on the admin applies. The operations read and write every tenant's data, so admit platform admins only; see [admin surfaces](/duck-iam/server#admin-surfaces).
 
 The operations read the body Nest parsed: Nest's default body parser reads `application/json`, and the CSRF check takes nothing else for a write.
 
@@ -566,11 +566,11 @@ A document that fails the engine validator is the exception: it throws with `sta
 </Callout>
 
 <Callout tone="warning" title="CSRF check is on by default, including on reads">
-`iamDefaultCsrfCheck` runs before `authorize`, refusing a browser request from another origin, a sibling subdomain included, and a `POST`, `PUT` or `PATCH` whose `Content-Type` is not `application/json`, a `+json` type included. It throws an error carrying `status`/`statusCode` `403`, and no audit event fires. It applies to `listPolicies` and `listRoles` as well as to the five mutations, as on the other three adapters. A predicate that throws is also a refusal. Requests with neither `Sec-Fetch-Site` nor `Origin` (curl, service-to-service) pass and must be gated by bearer or mTLS auth inside `authorize`; their writes must still say `Content-Type: application/json`, a `DELETE` included. A `csrfCheck` of your own must answer `true`; an admin UI on another subdomain needs one that allows its origin, read with `iamRequestHeader`, as the [generic helpers page](/duck-iam/integrations/server/generic#iamdefaultcsrfcheck) shows. A one-time `console.info` names the change when you did not pass `csrfCheck` explicitly.
+Every operation, `listPolicies` and `listRoles` included, runs the CSRF check before `authorize`. A refusal throws an error carrying `status`/`statusCode` `403`, and fires no audit event. What the check admits, and how to let an admin UI on another subdomain through, is in [admin surfaces](/duck-iam/server#admin-surfaces).
 </Callout>
 
 <Callout tone="info" title="revokeRole is unscoped">
-`assignRole` accepts `scope` in its body; `revokeRole` does not. It calls `admin.revokeRole(subjectId, roleId)` with no third argument, and the adapter contract for an omitted scope is **remove every assignment for that role, across every scope**. One call against a subject holding that role in five tenants removes all five. To drop a single scoped assignment, call `revokeScopedRole(req, subjectId, roleId, scope)`, which runs the CSRF check, `authorize` and the audit event as the other writes do. Up to 6.0.0 there was no such operation and this page said to add a controller method calling `engine.admin.revokeRole` yourself, which ran with none of the three; remove such a method. See [scoped roles](/duck-iam/core/roles/scoped).
+`revokeRole` revokes the role in every scope. To drop one scoped grant, call `revokeScopedRole(req, subjectId, roleId, scope)`, and remove any controller method of your own from before 6.1.0 that calls `engine.admin.revokeRole`; see [admin surfaces](/duck-iam/server#admin-surfaces).
 </Callout>
 
 ## Errors and status codes

@@ -79,7 +79,7 @@ app.use(
 ```
 
 <Callout tone="warning" title="A scope the request names is only a claim">
-A header such as `x-org-id` is the client's to choose, and so are the path, the query and the body, so the scope above is the org on the session. Wherever the scope comes from, the record must belong to it. This middleware names the record by its path and loads nothing, so on its own a role in one org reaches a post of another. Look the row up inside the scope in your handler, compare the row's own org with the scope exactly, as text, and answer 404 when the row is not there or its org differs: a column that ignores case finds `acme`'s row for `ACME`, and a ban held in `acme` does not apply to `ACME`. See [Where the scope comes from](/duck-iam/integrations/server#where-the-scope-comes-from).
+A header such as `x-org-id` is the client's to choose, and so are the path, the query and the body, so the scope above is the org on the session. Wherever the scope comes from, the record must belong to it, and this middleware loads no record: look the row up inside the scope in your handler, as [where the scope comes from](/duck-iam/server#where-the-scope-comes-from) shows.
 </Callout>
 
 Resource types come from the URL verbatim, so `/posts/42` checks `posts`, not `post`, and `/posts/search` passes `id: 'search'`. Supply `getResource` on such routes.
@@ -469,7 +469,7 @@ Mutations write `c.req.method` and `c.req.path` into the audit event, and `targe
 
 The refusal happens inside the audited handler, so `onAdminMutation` fires with `success: false`.
 
-A write the store refuses with an `IamError` whose code the error registry files under a 4xx answers that status with `{ error, code }`, and skips `onError`, as a validation failure does. A grant of a role the store does not hold answers `404 { error: 'Not found', code: 'IAM_ROLE_NOT_FOUND' }`, and the scope `*` on a grant `400 { error: 'Bad request', code: 'IAM_SCOPE_INVALID' }`. Up to 6.0.0 both answered 500, which invites a retry that can never succeed. The status comes from the registry by code, so any other error, one that only claims a 4xx included, is still a 500 through `onError`. A read keeps `onError` for every error, since it takes nothing from the caller.
+A write the store refuses with a 4xx code answers that status with `{ error, code }` and skips `onError`; [admin surfaces](/duck-iam/server#admin-surfaces) lists the codes.
 
 ### Malformed JSON bodies
 
@@ -499,11 +499,11 @@ The parser's own message is deliberately not repeated: it quotes the offending b
 </Callout>
 
 <Callout tone="warning" title="CSRF check is on by default">
-All seven routes (the two GETs included) run `iamDefaultCsrfCheck` **before** `authorize`, refusing a browser request from another origin, a sibling subdomain included, and a `POST`, `PUT` or `PATCH` whose `Content-Type` is not `application/json`. The answer is `c.json({ error: 'Forbidden (CSRF check failed)' }, 403)`, and no audit event fires. That response is fixed and not covered by `onUnauthorized` or `onError`. A predicate that throws is also a 403. Requests with neither `Sec-Fetch-Site` nor `Origin` (curl, Workers-to-Workers) pass and must be gated by bearer or mTLS auth inside `authorize`; their writes must still say `Content-Type: application/json`, a `DELETE` included. Hono's `methodOverride` in query mode replays a no-cors `HEAD` from a page as a `DELETE`, which carries neither header; up to 6.0.0 it passed and revoked a role. Keep `methodOverride` out of the admin router's way all the same. A `csrfCheck` of your own must answer `true`; an admin UI on another subdomain needs one that allows its origin, read with `iamRequestHeader`, as the [generic helpers page](/duck-iam/integrations/server/generic#iamdefaultcsrfcheck) shows. A one-time `console.info` names the change when you did not pass `csrfCheck` explicitly.
+All seven routes, the two GETs included, run the CSRF check before `authorize`. A refusal answers `c.json({ error: 'Forbidden (CSRF check failed)' }, 403)`, fires no audit event, and is not covered by `onUnauthorized` or `onError`. Keep `methodOverride` out of the admin router's way. What the check admits, and how to let an admin UI on another subdomain through, is in [admin surfaces](/duck-iam/server#admin-surfaces).
 </Callout>
 
 <Callout tone="info" title="The plain revoke route is unscoped">
-`POST /subjects/:id/roles` accepts `scope` in the body; `DELETE /subjects/:id/roles/:roleId` does not. It calls `admin.revokeRole(subjectId, roleId)` with no third argument, and the adapter contract for an omitted scope is **remove every assignment for that role, across every scope**. One `DELETE` against a subject holding that role in five tenants removes all five. To drop a single scoped assignment, send `DELETE /subjects/:id/roles/:roleId/scopes/:scope`, which runs the CSRF check, `authorize` and the audit event as the other writes do. Up to 6.0.0 the router had no such route and this page said to add your own, which ran with none of the three; remove such a route. See [scoped roles](/duck-iam/core/roles/scoped).
+`DELETE /subjects/:id/roles/:roleId` revokes the role in every scope. To drop one scoped grant, send `DELETE /subjects/:id/roles/:roleId/scopes/:scope`, and remove any revoke route of your own from before 6.1.0; see [admin surfaces](/duck-iam/server#admin-surfaces).
 </Callout>
 
 ## Edge runtimes
@@ -531,7 +531,7 @@ An isolate is short-lived and may be recycled between requests, so the engine's 
 | `engine.can()` rejects | inside the check | `onError` |
 | the downstream chain (`await next()`) throws | **not caught here** | your `app.onError` |
 
-A blank subject id is refused here, not by the engine: `engine.can` guards `length === 0`, not `trim()`, so `'   '` is a perfectly good cache key to it and any assignment stored under that key would grant its permissions. `iamIsSubjectId` closes that and answers 401.
+A blank subject id is refused here with 401, not by the engine, which would take `'   '` as a subject; see [the overview](/duck-iam/server#how-the-subject-and-resource-are-read).
 
 `engine.can()` does not throw on an authorisation failure: it catches adapter and policy errors, routes them to the engine's `onError` hook, and returns `false`. See [engine methods](/duck-iam/advanced/engine/methods).
 

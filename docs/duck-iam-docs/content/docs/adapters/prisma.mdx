@@ -475,7 +475,7 @@ The adapter has no `onPolicyError` hook: it reports an unreadable row with `cons
 
 A row that does not parse is refused, never skipped. It is `console.warn`'d with the actual validation issues (`` `[@gentleduck/iam:prisma] unreadable policy row "<id>": <issues>` ``, or `unreadable role row`), and the read **throws** `IAM_UNREADABLE_POLICY` (`meta: { adapter: 'prisma', policyId, detail }`) or `IAM_UNREADABLE_ROLE` (`meta: { adapter: 'prisma', roleId, detail }`), so the engine denies until the row is repaired. `getPolicy` and `getRole` throw on a corrupt row rather than returning `null`, so it cannot impersonate a deleted one.
 
-A dropped policy may be the one that says NO. A dropped role looks harmless, because a role only grants, but a deny can select on a role's id, through `targets.roles` or a `subject.roles contains` condition, and dropping the row can take that id, or the ids it inherits, out of what the subject holds. Until 5.11.0 this adapter did drop it.
+A dropped row may be the one that denies, as [row validation](/duck-iam/adapters/custom#row-validation) on the custom adapter page explains. Until 5.11.0 this adapter did drop it.
 
 Reporting is `console.warn` rather than `onPolicyError` for a structural reason: this adapter takes no options object, so there is nowhere to wire a handler without changing its constructor.
 

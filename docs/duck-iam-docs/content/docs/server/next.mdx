@@ -149,7 +149,7 @@ export const DELETE = withIamAccess(engine, 'delete', 'post', deleteOrgPost, {
 ```
 
 <Callout tone="warning" title="A scope the request names is only a claim">
-The client writes the `[orgId]` in the path, as it writes every header, the query and the body. Wherever the scope comes from, the record must belong to it. The wrapper names the record by its id and loads nothing, so on its own a role in one org reaches a post of another. Look the row up inside the scope, in `getResourceAttributes` and in the handler as above, and answer 404 when it is not there or its own org is not the scope exactly. See [Where the scope comes from](/duck-iam/integrations/server#where-the-scope-comes-from).
+The client writes the `[orgId]` in the path, as it writes every header, the query and the body. Wherever the scope comes from, the record must belong to it, and the wrapper loads no record: look the row up inside the scope, in `getResourceAttributes` and in the handler as above. [Where the scope comes from](/duck-iam/server#where-the-scope-comes-from) gives the whole rule.
 </Callout>
 
 <Callout tone="warning" title="GetUserId is required and identity never comes from headers">
@@ -591,7 +591,7 @@ export const DELETE = h.revokeRole
 export const DELETE = h.revokeScopedRole
 ```
 
-`authorize` asks the engine rather than reading a role off the session, so a suspension or a ban on the admin applies. Asked with no scope, it passes only a grant held outside every org. These handlers read and write the whole store, every tenant's roles and policies included, so admit platform admins only, and give an org admin page routes of its own with the scope fixed to the org.
+`authorize` asks the engine rather than reading a role off the session, so a suspension or a ban on the admin applies. These handlers read and write every tenant's data, so admit platform admins only; see [admin surfaces](/duck-iam/server#admin-surfaces).
 
 | Handler | Engine call | Audit `action` / `target` | `targetId` |
 | --- | --- | --- | --- |
@@ -629,18 +629,18 @@ Up to 6.0.0 `authorize` got only the Request, before the params were read. Next 
 </Callout>
 
 <Callout tone="warning" title="CSRF check is on by default">
-All seven handlers (the two reads included) run `iamDefaultCsrfCheck` **before** `authorize`, refusing a browser request from another origin, a sibling subdomain included, and a `POST`, `PUT` or `PATCH` whose `Content-Type` is not `application/json`. A `+json` type is refused too, as on every framework. The answer is `403 { error: 'Forbidden (CSRF check failed)' }`, and no audit event fires. That response is fixed and not covered by `onUnauthorized` or `onError`. A predicate that throws is also a 403. Requests with neither `Sec-Fetch-Site` nor `Origin` (curl, server-to-server) pass and must be gated by bearer or mTLS auth inside `authorize`; their writes must still say `Content-Type: application/json`, a `DELETE` included. A `csrfCheck` of your own must answer `true`; an admin UI on another subdomain needs one that allows its origin, read with `iamRequestHeader`, as the [generic helpers page](/duck-iam/integrations/server/generic#iamdefaultcsrfcheck) shows. A one-time `console.info` names the change when you did not pass `csrfCheck` explicitly.
+All seven handlers, the two reads included, run the CSRF check before `authorize`. A refusal answers `403 { error: 'Forbidden (CSRF check failed)' }`, fires no audit event, and is not covered by `onUnauthorized` or `onError`. What the check admits, and how to let an admin UI on another subdomain through, is in [admin surfaces](/duck-iam/server#admin-surfaces).
 </Callout>
 
 <Callout tone="warning" title="DELETE /subjects/:id/roles/:roleId is unscoped">
-`assignRole` accepts `scope` in the body; `revokeRole` does not. It calls `admin.revokeRole(subjectId, roleId)` with no third argument, and the adapter contract for an omitted scope is **remove every assignment for that role, across every scope**. One `DELETE` against a subject holding that role in five tenants removes all five. To drop a single scoped assignment, export `revokeScopedRole` at `subjects/[id]/roles/[roleId]/scopes/[scope]`, which runs the CSRF check, `authorize` and the audit event as the other writes do. Up to 6.0.0 there was no such handler and this page said to write your own route, which ran with none of the three; remove such a route. See [scoped roles](/duck-iam/core/roles/scoped).
+`revokeRole` revokes the role in every scope. To drop one scoped grant, export `revokeScopedRole` at `subjects/[id]/roles/[roleId]/scopes/[scope]`, and remove any revoke route of your own from before 6.1.0; see [admin surfaces](/duck-iam/server#admin-surfaces).
 </Callout>
 
 <Callout tone="info" title="Malformed JSON is a 400, not a 500">
 Next and Hono are the two adapters that parse the admin body themselves, inside the audited handler, so `iamReadJsonBody` answers `400 { error: 'Invalid request', issues: ['MALFORMED_JSON'] }` for a truncated upload or a form post carrying `Content-Type: application/json`. Before that, the `SyntaxError` escaped into the generic catch and became a 500, telling a client to retry a request that can never succeed. The parser's own message is deliberately not repeated: it quotes the offending bytes, which is caller-controlled content on its way into an operator's log.
 </Callout>
 
-A write the store refuses with an `IamError` whose code the error registry files under a 4xx answers that status with `{ error, code }`, and skips `onError`, as a validation failure does. A grant of a role the store does not hold answers `404 { error: 'Not found', code: 'IAM_ROLE_NOT_FOUND' }`, and the scope `*` on a grant `400 { error: 'Bad request', code: 'IAM_SCOPE_INVALID' }`. Up to 6.0.0 both answered 500. Any other error, one that only claims a 4xx included, is still a 500 through `onError`, and a read keeps `onError` for every error, since it takes nothing from the caller.
+A write the store refuses with a 4xx code answers that status with `{ error, code }` and skips `onError`; [admin surfaces](/duck-iam/server#admin-surfaces) lists the codes.
 
 Rate limiting is out of scope; put it in the proxy in front of `/api/admin/`.
 
@@ -657,7 +657,7 @@ Rate limiting is out of scope; put it in the proxy in front of `/api/admin/`.
 | `onDenied` or `onUnauthorized` throws or rejects | middleware, admin handlers | `onError`, default 500, and a throwing `onError` gets the fixed 500. Up to 6.0.0 the error went on to Next's own error handler, which may echo its message to the client |
 | the wrapped handler throws | wrapper | not caught; Next.js reports it |
 
-A blank subject id is refused by `iamIsSubjectId` at this layer, not by the engine: `engine.can` guards `length === 0`, not `trim()`, so `'   '` is a perfectly good cache key to it and any assignment stored under that key would grant its permissions.
+A blank subject id is refused by `iamIsSubjectId` at this layer, not by the engine, which would take `'   '` as a subject; see [the overview](/duck-iam/server#how-the-subject-and-resource-are-read).
 
 `getUserId` runs **inside** the check in both layers, so a throwing or rejecting one reaches `onError` rather than escaping to Next's own boundary, where it would be reported as an application error rather than an authorization one.
 

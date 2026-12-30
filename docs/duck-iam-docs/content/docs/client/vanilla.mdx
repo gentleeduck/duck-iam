@@ -7,7 +7,7 @@ section: Client
 `@gentleduck/iam/client/vanilla` is the framework-agnostic client. It wraps a permission map in a small class with `can`/`cannot`, a subscription hook for reactive frameworks, and two helpers that walk the map. Use it for Svelte, Solid, Lit, Angular, Web Components, browser extensions, or anywhere React and Vue are not in play.
 
 <Callout tone="warning" title="A client check is advisory, never authorisation">
-This module contains no evaluator. `can()` reads a snapshot of decisions a server already made, serialised over the wire, sitting in a browser the user controls - every value in it can be edited from a devtools console. It decides what to render, nothing more. The request the button fires must be authorized again on the server, by the engine, against the live policy set.
+`can()` reads a map the user can edit, so it decides what to render, nothing more. Authorize the request the button fires on the server; see [the client overview](/duck-iam/client).
 </Callout>
 
 ## When to use it

@@ -103,7 +103,7 @@ const trace = await engine.explain('user-2', 'delete', { type: 'post', attribute
 
 <Step>Batch checks for a UI gate</Step>
 
-`permissions()` resolves the subject and loads the catalog once for the whole batch. Keys are built by `iamBuildPermissionKey(action, resource, resourceId?, scope?)` as `action:resource[:resourceId]`, or `@scope:action:resource[:resourceId]` when a scope is passed - the leading `@` is what keeps a scoped key unambiguous, so it is never dropped.
+`permissions()` resolves the subject and loads the catalog once for the whole batch. Keys are built by `iamBuildPermissionKey`, whose formats the [PermissionMap reference](/duck-iam/client/permission-map#the-four-key-formats) gives.
 
 ```ts
 const map = await engine.permissions('user-2', [

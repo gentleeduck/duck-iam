@@ -42,6 +42,75 @@ The shape most deployments converge on: several stateless engine instances, one 
 
 Each pod holds its own LRU caches, so a write through pod A's admin API is invisible to pods B and C until their TTL expires - unless the Redis bus is wired, which is what makes the topology correct rather than merely working. The store is the single source of truth; the pods are disposable. `/healthz` reflects one pod's view of the adapter, so an orchestrator can pull a pod whose adapter connection has gone bad without touching the others.
 
+## Wiring it all together
+
+One deployment that uses one of each integration: a Drizzle store, the Express guard and admin router, the Redis invalidator and the metrics aggregator. Every symbol below is a real export; each one's page has its full option table, and [the Express page](/duck-iam/server/express#set-up) says why both mounts need a cast in TypeScript.
+
+```ts
+import { and, eq, isNull, or } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/node-postgres'
+import express, { Router } from 'express'
+import { IamEngine } from '@gentleduck/iam/core'
+import { IamDrizzleAdapter } from '@gentleduck/iam/adapters/drizzle'
+import { iamAssignments, iamPolicies, iamRoles, iamSubjectAttrs } from '@gentleduck/iam/adapters/drizzle/pg'
+import { iamAdminRouter, iamGuard } from '@gentleduck/iam/server/express'
+import { createIamRedisInvalidator } from '@gentleduck/iam/invalidators/redis'
+import { iamCreateMetricsAggregator } from '@gentleduck/iam/observability/metrics'
+
+const db = drizzle(pool)
+
+// 1. inbound: where the authorization data lives
+const adapter = new IamDrizzleAdapter({
+  db,
+  tables: { policies: iamPolicies, roles: iamRoles, assignments: iamAssignments, attrs: iamSubjectAttrs },
+  ops: { and, eq, isNull, or }, // or is optional (slower without it); without isNull scope moves do nothing
+})
+
+// 2. sideways: every node drops its caches when any node writes
+const invalidator = createIamRedisInvalidator({
+  client: redisPubSub,
+  secret: process.env.IAM_INVALIDATE_SECRET,
+})
+
+// 3. outbound: rolling latency + allow/deny counters
+const metrics = iamCreateMetricsAggregator({ sampleSize: 2000 })
+
+const engine = new IamEngine({
+  adapter,
+  invalidator,
+  defaultEffect: 'deny',
+  mode: 'production',
+  hooks: { onMetrics: metrics.record },
+})
+
+await engine.preload() // warm the policy and role caches before first request
+
+// 4. request edge (in TypeScript both mounts need a cast, see the Express page)
+// The engine says who is an admin, asked with no scope, so a suspension or a ban applies and an org admin is refused.
+// An impersonated session belongs to the target, so refuse it: support acting as an admin is not an admin.
+const adminIdOf = async (req) =>
+  req.user && !req.user.actingAs && (await engine.can(req.user.id, 'manage', { type: 'access-admin', attributes: {} }))
+    ? req.user.id
+    : undefined
+const requireAdmin = async (req, res, next) => ((await adminIdOf(req)) ? next() : res.status(403).json({ error: 'Forbidden' }))
+
+app.delete('/posts/:id', iamGuard(engine, 'delete', 'post'), handler)
+// The router reads the body express.json() parsed, and `{ id }` names the caller in the audit event.
+const authorize = async (req) => {
+  const id = await adminIdOf(req)
+  return id ? { id } : false
+}
+app.use('/admin/iam', express.json(), iamAdminRouter(engine, { authorize })(Router))
+
+app.get('/healthz', async (_, res) => res.json(await engine.healthCheck()))
+// The snapshot shows the deny ratio and the failOpen count, which tells an attacker when policies are broken.
+app.get('/metrics', requireAdmin, (_, res) => res.json(metrics.snapshot()))
+```
+
+<Callout tone="warning" title="The invalidator needs a secret">
+  `createIamRedisInvalidator` accepts unsigned envelopes when `secret` is omitted, and warns once per channel. In that mode anyone with `PUBLISH` rights on the channel can wipe every node's cache. Set `secret` in production - see [Redis invalidator](/duck-iam/advanced/redis-invalidator).
+</Callout>
+
 ## Engine configuration reference
 
 Every option that matters in production, with its real default.
@@ -128,7 +197,7 @@ process.once('SIGTERM', () =>
 )
 ```
 
-Dispose the engine only once the server has stopped taking requests. A `SIGTERM` handler replaces Node's own exit, so a handler that only calls `engine.dispose()` leaves the process serving checks that hear no revoke and publish none, and each revoke is honored up to `cacheTTL` there and on every peer. Since 6.1.0 `healthCheck()` of a disposed engine reports `invalidator: { subscribed: false }`.
+Dispose the engine only once the server has stopped taking requests, or the process goes on serving checks that hear no revoke; see [the Redis invalidator](/duck-iam/advanced/redis-invalidator) for why. Since 6.1.0 `healthCheck()` of a disposed engine reports `invalidator: { subscribed: false }`.
 
 The Redis helper:
 
@@ -390,7 +459,7 @@ Keep the route behind the gate: the snapshot shows your request volume, your den
 
 `sampleSize` must be a positive integer and defaults to `1000`; anything else throws `IAM_METRICS_SAMPLE_SIZE_INVALID` (`meta: { got }`). The buffer is a fixed-size `Float64Array` ring - memory does not grow with traffic, and percentiles are computed over the most recent `sampleSize` durations. Push the snapshot into your Prometheus or OTel pipeline at your scrape interval.
 
-`failOpen` counts the allows that rest on `defaultEffect: 'allow'` instead of a rule. Chart it to notice policies that are gone - a mass deletion, an empty store, an allow rule whose pattern is refused - which the boolean verdict alone hides. A broken adapter does not show here: those checks are denied, and reach `onError`. Under `defaultEffect: 'deny'` it stays at zero. Detail: [metrics aggregator](/duck-iam/integrations/observability/metrics).
+`failOpen` counts the allows that rest on `defaultEffect: 'allow'` instead of a rule. Chart it to notice policies that are gone - a mass deletion, an empty store, an allow rule whose pattern is refused - which the boolean verdict alone hides. A broken adapter does not show here: those checks are denied, and reach `onError`. Under `defaultEffect: 'deny'` it stays at zero. Each node aggregates its own checks, so scrape every node. Detail: [metrics aggregator](/duck-iam/integrations/observability/metrics).
 
 For per-cache detail, `engine.stats.get()` returns `{ hits, misses, size }` for each of `policies`, `roles`, `rbacPolicy`, `mergedPolicies`, and `subjects`; `engine.stats.reset()` zeroes them.
 
@@ -413,7 +482,7 @@ An engine of its own does not keep a tenant's rows to that tenant. Engines over 
 
 A store of its own does not stop a tenant from replacing the platform's rows in it. A save replaces whatever row has that id, and neither the schema nor the validators look at ids or tenants. So the endpoint a tenant writes through must put the tenant's rows under an id prefix it sets itself and refuse every other id, and the platform's rows need ids no tenant can write.
 
-Tenant engines that do share one store hear only their own channel, in one process too. After a write that changes what another tenant's engine answers, such as an unscoped grant or ban, an edit of a role two tenants share, or any policy, run the matching `cache.invalidateSubject()`, `cache.invalidateRoles()` or `cache.invalidatePolicies()` on every other tenant's engine. Each call also publishes on that tenant's channel, so every node hears it. Otherwise the other tenants keep the old answer, a new ban or a revoked admin included, for up to `cacheTTL`. See [per-tenant channels](/duck-iam/integrations/invalidators/redis#per-tenant-channels).
+Tenant engines that do share one store hear only their own channel, in one process too, so a write that changes what another tenant's engine answers, such as an unscoped ban, must be invalidated on every other tenant's engine as well; see [per-tenant channels](/duck-iam/advanced/redis-invalidator#per-tenant-channels).
 
 There is nothing to flush on a schedule. `iamFlushSharedCaches()` clears two process-wide caches that no check uses, only direct `iamEvaluate()` and `iamEvaluateOperator()` calls and `explain()`. See [utilities](/duck-iam/advanced/utilities).
 

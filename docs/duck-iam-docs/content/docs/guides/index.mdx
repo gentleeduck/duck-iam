@@ -395,7 +395,7 @@ Per-framework detail: [express](/duck-iam/integrations/server/express), [hono](/
 
 ## Step 9: send a permission map to the client
 
-`engine.permissions()` evaluates a batch of checks in one pass and returns a map keyed by `iamBuildPermissionKey`: `action:resource[:resourceId]`, or `@scope:action:resource[:resourceId]` when a scope is passed - the leading `@` is what keeps a scoped key unambiguous, so it is never dropped. Serialize it into your page and the client checks become synchronous object lookups.
+`engine.permissions()` evaluates a batch of checks in one pass and returns a map keyed by `iamBuildPermissionKey`, whose formats the [PermissionMap reference](/duck-iam/client/permission-map#the-four-key-formats) gives. Serialize it into your page and the client checks become synchronous object lookups.
 
 ```tsx title="src/app/layout.tsx"
 import { Suspense } from 'react'
