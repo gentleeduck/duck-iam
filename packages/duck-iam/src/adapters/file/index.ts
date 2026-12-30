@@ -389,7 +389,7 @@ function policyIdsOf(state: IAnyState): readonly string[] {
 
 /**
  * The saved order of `stored`'s ids: those `listed` names, once each and only when stored, then the rest in key order.
- * Without `listed`, as a store written before 6.0.1 has, the key order, which is how such a store was listed.
+ * Without `listed`, as a store written before 6.1.0 has, the key order, which is how such a store was listed.
  */
 function savedOrder(stored: Record<string, unknown>, listed: readonly string[] | undefined): string[] {
   const keys = Object.keys(stored)

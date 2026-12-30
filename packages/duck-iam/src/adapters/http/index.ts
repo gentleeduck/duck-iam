@@ -516,7 +516,7 @@ export namespace IamHttp {
      */
     allowPrivateHosts?: boolean
     /**
-     * `false` tells the engine that the server's store keeps no grant windows. It changes no scope move: since 6.0.1 the
+     * `false` tells the engine that the server's store keeps no grant windows. It changes no scope move: since 6.1.0 the
      * adapter moves a grant itself, in one `PATCH`, where the engine sent a `DELETE` and a `POST`. Under it
      * `getSubjectGrantBoundary` sends no request, and a scoped grant the server answers with a window throws.
      */
@@ -1452,7 +1452,7 @@ export class IamHttpAdapter<
    * Refuses a grant whose revoke URL a server could not take, before anything is sent.
    * SECURITY: a 1024-unit CJK subject and scope make an 18 KB revoke URL, which Node's server answers with 431, so the
    * grant could be given and never taken back by its scope. `revokeRole` measures nothing, so a grant stored before
-   * 6.0.1 can still be tried.
+   * 6.1.0 can still be tried.
    */
   private _assertRevocable(subjectId: string, roleId: string, scope: string | undefined): void {
     if (scope !== undefined && scope.length > MAX_ID_LENGTH) {

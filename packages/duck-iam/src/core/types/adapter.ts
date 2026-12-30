@@ -51,7 +51,7 @@ export namespace IamAdapter {
    * counted as a server failure. The other shipped adapters ignore it, and so may yours: a write already in the store's
    * hands cannot be called back.
    * SECURITY: a write the engine reported as timed out could still be sent, and land after a later revoke of the same
-   * grant. Since 6.0.1.
+   * grant. Since 6.1.0.
    */
   export interface IWriteOptions {
     readonly signal?: AbortSignal

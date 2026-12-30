@@ -1671,7 +1671,7 @@ export class IamEngine<
 
   /**
    * The request `beforeEvaluate` is handed, from `req`, a plain copy: its subject closed over `inherits` when its caller
-   * built it, and its scoped roles merged at its scope, as before 6.0.1. Records in `signals` what the subject held
+   * built it, and its scoped roles merged at its scope, as before 6.1.0. Records in `signals` what the subject held
    * before that and what the hook was handed, for {@link _evaluated}.
    */
   private async _handOver(

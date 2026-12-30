@@ -1,7 +1,7 @@
 /**
  * One registry of the process-wide caches, shared by every copy of this package a process loads: the ESM and the
  * CommonJS build, or two versions. Each copy keeps caches of its own, so a flush from one copy has to reach the rest.
- * NOTE: a copy from before 6.0.1 does not register, and keeps its caches.
+ * NOTE: a copy from before 6.1.0 does not register, and keeps its caches.
  */
 
 /** Clears one copy's cache. */

@@ -179,7 +179,7 @@ function assertKeepableSubjectId(subjectId: string): void {
 /**
  * Redis-backed adapter using hashes and sets.
  * INFO: keys are `${p}policies` (hash), `${p}policy-order` (hash of each policy's place in the order saved, since
- * 6.0.1), `${p}roles` (hash), `${p}assignments:${id}` (set of `roleId\x00scope`) and `${p}attrs:${id}` (JSON string),
+ * 6.1.0), `${p}roles` (hash), `${p}assignments:${id}` (set of `roleId\x00scope`) and `${p}attrs:${id}` (JSON string),
  * where `p` is `keyPrefix`.
  *
  * @template TAction - Constrains valid action strings.

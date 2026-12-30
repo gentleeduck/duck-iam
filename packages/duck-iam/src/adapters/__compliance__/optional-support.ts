@@ -51,7 +51,7 @@ export const OPTIONAL_SUPPORT = {
     updateAssignmentScope: true,
     withClient: false,
   },
-  // http moves a grant in one PATCH since 6.0.1, so the engine no longer revokes and assigns, and refuses a grant it
+  // http moves a grant in one PATCH since 6.1.0, so the engine no longer revokes and assigns, and refuses a grant it
   // could not send the revoke for, which the engine asks `assertWritableGrant` about. http, drizzle and prisma refuse
   // ids the validator takes, and drizzle and prisma rows too (a MySQL name over 191 characters), which `import` asks
   // `assertWritableId` and `assertWritableRow` about before its first write.

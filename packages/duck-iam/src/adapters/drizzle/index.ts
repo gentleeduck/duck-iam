@@ -489,7 +489,7 @@ export class IamDrizzleAdapter<
   private readonly _dialect: 'pg' | 'mysql' | 'sqlite'
   /**
    * Whether the subject id of a row read back is compared again in JavaScript: on MySQL only.
-   * SECURITY: MySQL's default collations fold case and accents, and tables made before 6.0.1 still have one. Postgres
+   * SECURITY: MySQL's default collations fold case and accents, and tables made before 6.1.0 still have one. Postgres
    * and SQLite compare a subject as the column does: the shipped `text` exactly, and a type of your own such as
    * `citext` or `collate nocase` the same way for reads, writes and deletes, so its rows are taken as the database
    * answers them. Policy and role ids and grant scopes are compared again on every dialect: the engine matches a grant's
