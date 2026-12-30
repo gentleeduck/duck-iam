@@ -217,7 +217,7 @@ await engine.admin.setAttributes('user-1', { department: 'engineering', level: '
 const attrs = await engine.admin.getAttributes('user-1')
 ```
 
-Shipped adapters shallow-merge rather than replace, so a partial patch keeps untouched keys. Set a key to `null` to blank it. A key set to `undefined` is refused, as it is with every value a store cannot keep as it is: JSON drops it, so up to 6.0.0 the SQL, file and Redis adapters removed the key, the HTTP adapter kept the old value, and the memory adapter stored `undefined`. The merge is a read-then-write in the SQL and Redis adapters and is **not** transactional - concurrent writers to the same subject can lose an update. Wrap it yourself when that matters:
+Shipped adapters shallow-merge rather than replace, so a partial patch keeps untouched keys. Set a key to `null` to blank it. A key set to `undefined` is refused, as it is with every value a store cannot keep as it is: JSON drops it, so up to 6.0.0 the SQL, file and Redis adapters removed the key, the HTTP adapter kept the old value, and the memory adapter stored `undefined`. The merge is a read-then-write in Prisma, in Drizzle on MySQL and SQLite, and in Redis without `eval`, and is **not** transactional there - concurrent writers to the same subject can lose an update. Drizzle on Postgres with a `jsonb` column and `json: 'native'` merges in the upsert itself, and Redis with `eval` merges by compare-and-set, so neither loses one. Where it matters on Prisma, wrap the write yourself:
 
 ```ts
 await prisma.$transaction(
@@ -237,7 +237,7 @@ engine.cache.invalidateSubject('user-1')
 
 The isolation level is what makes it safe: under the database's default one, two transactions can still read the same row and one write is lost. The loser now fails with `P2034`, so retry it. The last line is needed because this write goes around `engine.admin`.
 
-For Redis, use `WATCH`/`MULTI`/`EXEC` or a Lua script.
+On Redis, `WATCH`/`MULTI`/`EXEC` or a Lua script of your own does not close the race while the adapter merges by `GET` and `SET`. Give the client `eval`, and the adapter's own merge is a compare-and-set; see [Redis](/duck-iam/integrations/adapters/redis).
 
 ### Argument validation
 
@@ -442,7 +442,7 @@ Admin is the right surface for admin UIs, internal scripts, and IdP or SCIM sync
 - **`import` checks everything before it writes anything**, so a malformed snapshot cannot half-apply. It is still not transactional across the adapter: a store that fails partway keeps the rows written before. When at most one write can both add access and take it away, such as a role save that changes what the role grants, what is left allows nothing that neither side allows; with more, it can, as in 6.0.0. Run a failed import again until it succeeds, or run it inside `withTransaction` on Drizzle with node-postgres, postgres-js or mysql2. better-sqlite3 and `bun:sqlite` cannot hold it, since their transactions are synchronous. The import's mutation events are buffered and emitted only after every write lands, in the order of the writes, so an import that throws does not report a history of the rows that happened to go first.
 - **`revokeRole` without a scope removes every scope.** That is not a bug; passing `undefined` is not the same as passing an unscoped grant.
 - **`assignRole` is idempotent on every shipped adapter.** A repeat grant is a no-op, not an error. On Drizzle a repeat that asks for another window or other attributes throws `IAM_ASSIGN_GRANT_HELD`, since the grant would keep its own. Revoke it at its scope, then assign it again; a revoke with no scope takes every scope.
-- **`setAttributes` merges, and the merge is not transactional.** Concurrent writers to the same subject can lose data.
+- **`setAttributes` merges, and on most stores the merge is not transactional.** On Prisma, on Drizzle with MySQL or SQLite, and on Redis without `eval`, concurrent writers to the same subject can lose data.
 - **There is no `listSubjectRoles` on the admin facet.** Use `engine.getEffectiveRoles(subjectId, scope?)` for the resolved role list, or the adapter's own `getSubjectRoles` (unscoped) and `getSubjectScopedRoles` for the grants. All three list only grants active now, so on Drizzle a grant booked to start later is not listed, and revoking what they list leaves it to start after the member is gone. To take a subject out, revoke every role that may be granted to them at that scope, listed or not, or delete their `iam_assignments` rows there and call `engine.cache.invalidateSubject()`.
 - **`'*'` cannot be assigned as a scope, but can be revoked.** The two directions ask different questions.
 - **A batch row that comes back `ok` does not mean this call wrote it.** Read `value.changed`, and treat `undefined` as "the driver could not say".
