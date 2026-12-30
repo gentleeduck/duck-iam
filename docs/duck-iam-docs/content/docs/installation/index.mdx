@@ -89,7 +89,7 @@ export const engine = access.createEngine({
 
 <Step>Ask the engine questions</Step>
 
-```ts check=throws:IAM_ENGINE_EXPLAIN_UNAVAILABLE
+```ts
 // Plain boolean, in both modes.
 await engine.can('user-2', 'create', { type: 'post', attributes: {} }) // true
 await engine.can('user-2', 'delete', { type: 'post', attributes: {} }) // false
@@ -97,8 +97,10 @@ await engine.can('user-2', 'delete', { type: 'post', attributes: {} }) // false
 // Full decision in development mode, plain boolean in production mode.
 const decision = await engine.check('user-2', 'delete', { type: 'post', attributes: {} })
 
-// Development mode only; throws in production mode.
-const trace = await engine.explain('user-2', 'delete', { type: 'post', attributes: {} })
+// explain() traces why, and needs an engine built in development mode: a production one throws
+// IAM_ENGINE_EXPLAIN_UNAVAILABLE. So build one for it, here on the same adapter.
+const devEngine = access.createEngine({ adapter, mode: 'development' })
+const trace = await devEngine.explain('user-2', 'delete', { type: 'post', attributes: {} })
 ```
 
 <Step>Batch checks for a UI gate</Step>
