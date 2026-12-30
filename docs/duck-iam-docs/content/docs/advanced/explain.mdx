@@ -421,6 +421,7 @@ interface ILeafTrace {
   readonly operator: AccessControl.Operator
   readonly expected: IamPrimitives.AttributeValue
   readonly actual: IamPrimitives.AttributeValue
+  readonly actualKind?: string
   readonly result: boolean
 }
 
@@ -820,7 +821,9 @@ subject and scope, or it does not implement `getSubjectScopedRoles()`.
 
 ### My condition points at the wrong field
 
-Compare `expected` and `actual` on the failing leaf. An `actual` of `null` almost always
+Compare `expected` and `actual` on the failing leaf. When the request holds a value there that
+no condition compares, such as a `Date`, a `bigint`, a `Decimal` or a record of records,
+`actual` is `null` and `actualKind` names what it is. Otherwise an `actual` of `null` almost always
 means the dot-path does not resolve: either the root is wrong (only `subject`, `resource`,
 `environment` and the `action` / `scope` shorthands resolve) or the attribute name differs.
 `validatePolicy` warns about the root at authoring time with `UNRESOLVABLE_FIELD`, and
