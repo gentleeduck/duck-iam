@@ -209,7 +209,7 @@ interface IEnvironment {
 | `ip` | `string` | Client IP. The server integrations leave it unset, because a client can write the forwarded headers itself. Behind a proxy you control, fill it in `getEnvironment`, for example with `iamExtractEnvironment(req, { trustProxy: true })`. |
 | `userAgent` | `string` | Client user agent. |
 | `timestamp` | `number` | Request timestamp in epoch milliseconds, set by the caller. |
-| `now` | `number` | Evaluation clock in epoch milliseconds. Injected by the engine as `Date.now()` when absent. |
+| `now` | `number` | Evaluation clock in epoch milliseconds. Injected by the engine as `Date.now()` when absent. A `now` below `1e11`, which no clock in milliseconds reads, is a clock in seconds: the engine warns once and runs the check with it as given, where a date compares as 1970. |
 | any other key | `AttributeValue` | Custom context: `region`, `hour`, `maintenanceMode`, feature flags. |
 
 <Callout tone="info" title="now is injected, timestamp is not">
