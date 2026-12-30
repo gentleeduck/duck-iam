@@ -12,9 +12,9 @@ import { dirname, join } from 'node:path'
  * A page reads like a notebook. A block may use any name an earlier block on the same page imported or declared at
  * its top level, the nearest one winning, and a block whose fence names a file (`title="src/iam.ts"`, or a first line
  * `// lib/engine.ts`) is that file: another block's `import ... from './iam'` reaches the latest version shown before
- * it. The course's chapters are one page in this sense. Past that, only `engine`, `adapter`, `app` and a builder's
- * `r` and `w` are supplied, as stand-ins (see STAND_INS), and a block that starts with `.when(...)` is hung on a builder
- * (see wrapChains): any other name no earlier block gives is an error the page has to fix.
+ * it. The course's chapters are one page in this sense. Past that, only `engine`, `adapter`, `app`, `server` and a
+ * builder's `r` and `w` are supplied, as stand-ins (see STAND_INS), and a block that starts with `.when(...)` is hung
+ * on a builder (see wrapChains): any other name no earlier block gives is an error the page has to fix.
  *
  * tsc runs over all the blocks at once, a few times: until it gets past the syntax phase, leaving out each block it
  * cannot parse (it reports no type error at all while one file has a syntax error), which also tells which names each
@@ -47,6 +47,11 @@ export const REASONS = {
   'shows-error': 'ts-codes',
   /** Needs something outside the process to run (`needs-service:redis`): it must compile, and is not run. */
   'needs-service': 'service',
+  /**
+   * Imports a module the repo does not have (`needs-module:redis`): a package it does not install, or a file of the
+   * reader's app that no page shows. Type-checked with that module as `any`, so the rest must compile; not run.
+   */
+  'needs-module': 'module',
   /** Throws on purpose (`throws:IAM_SCOPE_INVALID`): it must compile and throw an error with this `code` or name. */
   throws: 'error-code',
 } as const
@@ -89,12 +94,14 @@ export interface IBlockResult {
   notRunWhy?: string
   /** The block itself reaches outside the process: a server, a store, the network or a browser. */
   outside?: boolean
+  /** What is wrong with the modules it imports, against its `needs-module` marker or the lack of one. */
+  moduleIssue?: string
   thrown?: { code: string; message: string }
 }
 
 const FENCE_OPEN = /^(\s*)(`{3,}|~{3,})\s*([\w-]*)(.*)$/
 const LANGS: Record<string, 'ts' | 'tsx'> = { ts: 'ts', typescript: 'ts', tsx: 'tsx' }
-const FILE_PATH = /^([\w@~.[\]/-]+\.(?:ts|tsx))$/
+const FILE_PATH = /^([\w@~.[\]/-]+\.(?:ts|tsx))(?:\s+\(.*\))?$/
 const PATH_COMMENT = /^\s*\/\/\s*([\w@~.[\]/-]+\.(?:ts|tsx))\b/
 
 export function parseMarker(meta: string): { marker?: IMarker; error?: string } {
@@ -116,6 +123,8 @@ export function parseMarker(meta: string): { marker?: IMarker; error?: string } 
     return { error: `${reason} takes one of ${SERVICES.join(', ')}` }
   } else if (kind === 'error-code' && !args.every((a) => /^[A-Za-z_][\w]*$/.test(a))) {
     return { error: `${reason} takes an error code or class name` }
+  } else if (kind === 'module' && !args.every((a) => /^(?:@[\w.-]*\/|~\/)?(?!\.)[\w.-]+(?:\/[\w.-]+)*$/.test(a))) {
+    return { error: `${reason} takes a module name such as redis or @/lib/auth, not a relative path` }
   }
   return { marker: { args, reason: reason as TReason } }
 }
@@ -140,7 +149,7 @@ export function extractBlocks(page: string, text: string): IDocBlock[] {
     if (ext) {
       const code = body.join('\n')
       const title = /\btitle=["']([^"']+)["']/.exec(meta)?.[1]
-      const path = title && FILE_PATH.test(title) ? title : PATH_COMMENT.exec(body[0] ?? '')?.[1]
+      const path = (title && FILE_PATH.exec(title)?.[1]) || PATH_COMMENT.exec(body[0] ?? '')?.[1]
       const { marker, error } = parseMarker(meta)
       out.push({
         code,
@@ -173,6 +182,8 @@ interface IImportClause {
 
 interface IBindings {
   declared: Set<string>
+  /** The declared names that are types: interfaces and type aliases. */
+  types: Set<string>
   /** Names exported with `export` at their declaration. */
   exported: Set<string>
   imported: Map<string, IImportClause>
@@ -200,6 +211,7 @@ function bindingNames(pattern: string): string[] {
 
 export function bindingsOf(code: string): IBindings {
   const declared = new Set<string>()
+  const types = new Set<string>()
   const exported = new Set<string>()
   const imported = new Map<string, IImportClause>()
   for (const re of DECL)
@@ -208,6 +220,8 @@ export function bindingsOf(code: string): IBindings {
       declared.add(m[2])
       if (m[1]) exported.add(m[2])
     }
+  for (const m of code.matchAll(/^(?:export\s+)?(?:declare\s+)?(?:type|interface)\s+([A-Za-z_$][\w$]*)/gm))
+    if (m[1]) types.add(m[1])
   for (const m of code.matchAll(DESTRUCTURE))
     for (const n of bindingNames(m[2] ?? '')) {
       declared.add(n)
@@ -235,7 +249,7 @@ export function bindingsOf(code: string): IBindings {
       imported.set(local, { spec, statement: (s) => `import ${typeOnly}{ ${inlineType}${bare} } from '${s}'` })
     }
   }
-  return { declared, exported, imported }
+  return { declared, exported, imported, types }
 }
 
 // --- programs ------------------------------------------------------------------------------------------------------
@@ -256,6 +270,8 @@ interface IUnit {
   standIns: Set<string>
   /** A chain fragment, hung on a builder to be type-checked. */
   chain: boolean
+  /** The names the file's earlier version had and this block leaves alone, and that version's unit. */
+  carried: { from?: IUnit; names: string[] }
 }
 
 const LOCAL_SPEC = /((?:from|import)\s*\(?\s*)(['"])((?:\.{1,2}\/|@\/|~\/|src\/)[^'"]*)\2/g
@@ -310,6 +326,7 @@ function unitsOf(blocks: IDocBlock[]): IUnit[] {
         bindings: bindingsOf(block.code),
         block,
         code: block.code,
+        carried: { names: [] },
         chain: false,
         deps: new Set(),
         index,
@@ -334,7 +351,8 @@ function unitsOf(blocks: IDocBlock[]): IUnit[] {
 }
 
 /**
- * Stand-ins for the objects nearly every page calls "your engine", "your adapter" or "your app" without building one.
+ * Stand-ins for the objects nearly every page calls "your engine", "your adapter", "your app" or "your server" without
+ * building one.
  * A block that uses one is type-checked against it and not run, since what it would do depends on the app's data.
  */
 const STAND_INS: Record<string, string> = {
@@ -346,6 +364,7 @@ const STAND_INS: Record<string, string> = {
   ].join('\n'),
   '__stand-ins/express': ["import express from 'express'", 'export const app = express()'].join('\n'),
   '__stand-ins/hono': ["import { Hono } from 'hono'", 'export const app = new Hono()'].join('\n'),
+  '__stand-ins/server': ["import { createServer } from 'node:http'", 'export const server = createServer()'].join('\n'),
   // The builder a `.rule((r) => ...)` or `.when((w) => ...)` callback is handed, for a block that shows its body.
   '__stand-ins/builders': [
     "import { defineRule, when } from '@gentleduck/iam'",
@@ -358,6 +377,7 @@ const STAND_INS: Record<string, string> = {
 function standInFor(name: string, u: IUnit, seq: IUnit[]): string | undefined {
   if (name === 'engine' || name === 'adapter') return '__stand-ins/engine'
   if (name === 'r' || name === 'w') return '__stand-ins/builders'
+  if (name === 'server') return '__stand-ins/server'
   if (name !== 'app') return undefined
   const imports = (units: IUnit[], pkg: string) =>
     units.some((x) => [...x.bindings.imported.values()].some((i) => i.spec === pkg || i.spec.endsWith(`/server/${pkg}`)))
@@ -400,33 +420,32 @@ function wrapChains(code: string): string | undefined {
 }
 
 /** Marked blocks are no ground for another: an excerpt's declarations are sketches, not code. */
-const PROVIDES = new Set<TReason | undefined>([undefined, 'needs-service', 'throws'])
+const PROVIDES = new Set<TReason | undefined>([undefined, 'needs-service', 'needs-module', 'throws'])
 
 /**
- * For each name a unit is missing, the import that brings it from the nearest earlier unit that has it, else the
- * nearest later one (a reference page may show a type below its first use), else a stand-in.
+ * For each name a unit is missing, the import that brings it from the nearest earlier unit that has it, else, for a
+ * type, the nearest later one (a reference page may show a type below its first use), else a stand-in.
  */
 function contextImports(u: IUnit, missing: Set<string>, seq: IUnit[], inProgram: Set<IUnit>): string[] {
   const out: string[] = []
-  const order = [...seq.slice(0, u.index).reverse(), ...seq.slice(u.index + 1)]
+  const usable = (c: IUnit) => inProgram.has(c) && PROVIDES.has(c.block.marker?.reason)
   for (const name of [...missing].sort()) {
     if (u.bindings.declared.has(name) || u.bindings.imported.has(name)) continue
-    const p = order.find(
-      (c) =>
-        inProgram.has(c) &&
-        PROVIDES.has(c.block.marker?.reason) &&
-        (c.bindings.declared.has(name) || c.bindings.imported.has(name)),
-    )
+    const p =
+      seq
+        .slice(0, u.index)
+        .reverse()
+        .find((c) => usable(c) && (c.bindings.declared.has(name) || c.bindings.imported.has(name))) ??
+      seq.slice(u.index + 1).find((c) => usable(c) && c.bindings.types.has(name))
     const imp = p?.bindings.imported.get(name)
     if (p && !imp) {
       out.push(`import { ${name} } from './${p.module.split('/').pop()}'`)
       u.deps.add(p)
-    } else if (imp) {
-      // A relative specifier in the provider already names a module of the same folder.
-      const local = /^\.\/(.+)$/.exec(imp.spec)?.[1]
-      const dep = local ? seq.find((s) => s.module.split('/').pop() === local) : undefined
-      if (dep) u.deps.add(dep)
-      out.push(imp.statement(imp.spec))
+    } else if (p && imp) {
+      // A local specifier names the file as of the provider, which unitsOf rewrote in the provider's code alone.
+      const target = /^(?:\.{1,2}\/|@\/|~\/|src\/)/.test(imp.spec) ? resolveLocal(imp.spec, seq, p.index) : undefined
+      if (target) u.deps.add(target)
+      out.push(imp.statement(target ? `./${target.module.split('/').pop()}` : imp.spec))
     } else {
       const standIn = standInFor(name, u, seq)
       if (standIn) {
@@ -438,10 +457,32 @@ function contextImports(u: IUnit, missing: Set<string>, seq: IUnit[], inProgram:
   return out
 }
 
+/**
+ * A titled block often shows only the part of a file that changes, such as the course's next step in `src/access.ts`.
+ * The rest of the file stays as it was: the names its earlier version had and this block does not bind stay exported,
+ * from that version. Run in sequence order, so the earlier version's own carried names are known.
+ */
+function carry(u: IUnit, seq: IUnit[], inProgram: Set<IUnit>): void {
+  const path = u.block.path
+  if (!path) return
+  const from = seq
+    .slice(0, u.index)
+    .reverse()
+    .find((c) => c.block.path === path && inProgram.has(c) && PROVIDES.has(c.block.marker?.reason))
+  if (!from) return
+  const names = [...from.bindings.declared, ...from.carried.names].filter(
+    (n) => !u.bindings.declared.has(n) && !u.bindings.imported.has(n),
+  )
+  if (!names.length) return
+  u.carried = { from, names: [...new Set(names)].sort() }
+  u.deps.add(from)
+}
+
 function moduleSource(u: IUnit, extra: string[]): string {
   const exportable = [...u.bindings.declared].filter((n) => !u.bindings.exported.has(n))
   const tail = [...extra, ...(u.chain ? CHAIN_TAIL : [])]
   if (exportable.length) tail.push(`export { ${exportable.sort().join(', ')} }`)
+  if (u.carried.from) tail.push(`export { ${u.carried.names.join(', ')} } from './${u.carried.from.module.split('/').pop()}'`)
   tail.push('export {}')
   return `${u.code}\n${tail.join('\n')}\n`
 }
@@ -605,8 +646,9 @@ export const OUTSIDE = new RegExp(
  * The block's code with its comments dropped and the text of its strings blanked, so `OUTSIDE` reads only code: a
  * `//` inside a string is not a comment, and `'document.read'` is not the DOM. A `${...}` in a template is code. A
  * regex literal is read as code, so a quote inside one can throw the rest of the line off; no page has one.
+ * `keepQuoted` keeps the text of quoted strings, for reading import specifiers.
  */
-export function codeOnly(code: string): string {
+export function codeOnly(code: string, keepQuoted = false): string {
   let out = ''
   let i = 0
   // Each open template literal, and the brace depth its current `${` started at.
@@ -622,10 +664,10 @@ export function codeOnly(code: string): string {
       i = end === -1 ? code.length : end + 2
       out += ' '
     } else if (c === "'" || c === '"') {
-      i++
+      const start = i++
       while (i < code.length && code[i] !== c && code[i] !== '\n') i += code[i] === '\\' ? 2 : 1
-      out += `${c}${c}`
       i++
+      out += keepQuoted ? code.slice(start, i) : `${c}${c}`
     } else if (c === '`' || (c === '}' && templates.length && templates[templates.length - 1] === depth)) {
       // A template's text, from its opening backtick or the end of a `${...}`, to its end or the next `${`.
       if (c === '}') templates.pop()
@@ -653,6 +695,35 @@ export function codeOnly(code: string): string {
     }
   }
   return out
+}
+
+/** Every module a block imports, as written. */
+function importsOf(code: string): Set<string> {
+  return new Set([...codeOnly(code, true).matchAll(/(?:\bfrom|\bimport)\s*\(?\s*(['"])([^'"]+)\1/g)].map((m) => m[2] ?? ''))
+}
+
+/** Whether a module resolves without a marker: the package itself, an installed package, or a file a page shows. */
+function resolves(spec: string, u: IUnit, seq: IUnit[]): boolean {
+  if (spec === '@gentleduck/iam' || spec.startsWith('@gentleduck/iam/')) return true
+  if (/^(?:@\/|~\/|src\/)/.test(spec)) return resolveLocal(spec, seq, u.index) !== undefined
+  const name = spec.startsWith('@') ? spec.split('/').slice(0, 2).join('/') : (spec.split('/')[0] ?? spec)
+  const types = `@types/${name.replace(/^@/, '').replace('/', '__')}`
+  return [PKG, REPO].some((d) => existsSync(join(d, 'node_modules', name)) || existsSync(join(d, 'node_modules', types)))
+}
+
+function moduleIssue(u: IUnit, seq: IUnit[], absent: Set<string>): string | undefined {
+  const m = u.block.marker
+  const imports = importsOf(u.block.code)
+  if (m?.reason === 'needs-module') {
+    for (const spec of m.args) {
+      if (!imports.has(spec)) return `does not import ${spec}, which its check=needs-module marker names`
+      if (resolves(spec, u, seq)) return `${spec} resolves here, so it needs no check=needs-module marker`
+    }
+    return undefined
+  }
+  for (const spec of imports)
+    if (absent.has(spec)) return `imports ${spec}, which the repo does not have; mark it check=needs-module:${spec}`
+  return undefined
 }
 
 export interface ICheckOptions {
@@ -684,7 +755,11 @@ export async function checkDocs(options: ICheckOptions = {}): Promise<{
       mkdirSync(join(work, dirname(file)), { recursive: true })
       writeFileSync(join(work, `${file}.ts`), `${source}\n`)
     }
-    const standInFiles = Object.keys(STAND_INS).map((f) => `${f}.ts`)
+    // The modules a needs-module marker names, as `any`. The declarations are global, so a block that imports one
+    // and is not marked fails below rather than compile against them.
+    const absent = new Set(units.flatMap((u) => (u.block.marker?.reason === 'needs-module' ? u.block.marker.args : [])))
+    writeFileSync(join(work, '__absent.d.ts'), [...absent].map((m) => `declare module '${m}'\n`).join(''))
+    const standInFiles = [...Object.keys(STAND_INS).map((f) => `${f}.ts`), '__absent.d.ts']
     // Pass 1: every block alone, until tsc gets past the syntax phase; a block it cannot parse is left out.
     const all = units.filter((u) => !u.block.markerError)
     writeUnits(work, all, new Map())
@@ -711,8 +786,9 @@ export async function checkDocs(options: ICheckOptions = {}): Promise<{
         if (name) missing.set(u, (missing.get(u) ?? new Set()).add(name))
       }
     for (const [u, names] of missing) extras.set(u, contextImports(u, names, bySeq.get(u.seq) ?? [], inProgram))
+    for (const seq of bySeq.values()) for (const u of seq) carry(u, seq, inProgram)
     writeUnits(work, parsed, extras)
-    raw = extras.size ? await tsc(work, [...standInFiles, ...parsed.map(fileOf)]) : raw
+    raw = extras.size || parsed.some((u) => u.carried.from) ? await tsc(work, [...standInFiles, ...parsed.map(fileOf)]) : raw
     timings.tsc2 = performance.now() - t0
     // An import the harness added cannot fail to parse, so this pass got past the syntax phase as the last did.
     if (raw.length && raw.every((e) => isSyntax(e.code)) && raw.some((e) => !/^TS1\d{3}$/.test(e.code)))
@@ -731,6 +807,7 @@ export async function checkDocs(options: ICheckOptions = {}): Promise<{
         r.compiled = errs.length ? 'errors' : 'clean'
         r.errors = errs.map((e) => toPageError(u, e))
       }
+      r.moduleIssue = moduleIssue(u, bySeq.get(u.seq) ?? [], absent)
       results.set(u, r)
     }
     // Run: blocks that compile and need nothing from outside, a sequence per process, in page order.
@@ -868,6 +945,10 @@ export function failuresOf(results: IBlockResult[]): string[] {
     const firstError = first ? `${first.code} at line ${first.line}: ${first.message}` : 'no error reported'
     if (r.block.markerError) {
       out.push(`${at}: the check= marker is wrong: ${r.block.markerError}`)
+      continue
+    }
+    if (r.moduleIssue) {
+      out.push(`${at}: ${r.moduleIssue}`)
       continue
     }
     if (m?.reason === 'excerpt' || m?.reason === 'fragment') {

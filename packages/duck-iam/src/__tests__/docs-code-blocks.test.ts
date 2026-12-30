@@ -67,6 +67,26 @@ const CANARY = [
   '```ts',
   ".when((w) => w.attr('tier', 'equals', 'pro'))",
   '```',
+  '```ts check=needs-module:canary-absent-package',
+  "import { thing } from 'canary-absent-package'",
+  'const count: number = thing.count',
+  '```',
+  '```ts',
+  "import { other } from 'canary-absent-package'",
+  '```',
+  '```ts check=needs-module:typescript',
+  "import ts from 'typescript'",
+  '```',
+  '```ts title="src/store.ts"',
+  'export const total = 1',
+  '```',
+  '```ts title="src/store.ts"',
+  'export const extra = total + 1',
+  '```',
+  '```ts',
+  "import { extra, total } from './store'",
+  "if (total + extra !== 3) throw new Error('the file lost what it had')",
+  '```',
 ].join('\n')
 /** The opening fence line of each canary block, in order. */
 const at = (n: number) =>
@@ -119,6 +139,9 @@ describe('docs code blocks', () => {
       expect.stringMatching(new RegExp(`^${at(14)}: reaches outside the process when run`)),
       // A chain fragment is type-checked on a builder.
       expect.stringMatching(new RegExp(`^${at(16)}: TS2345 at line ${Number(at(16).split(':')[1]) + 1}: `)),
+      // A module only a marker supplies is supplied to the marked block alone, and a marker must be needed.
+      `${at(18)}: imports canary-absent-package, which the repo does not have; mark it check=needs-module:canary-absent-package`,
+      `${at(19)}: typescript resolves here, so it needs no check=needs-module marker`,
     ])
     const byLine = (n: number) => results.find((r) => `${r.block.page}:${r.block.line}` === at(n))
     // A titled file is what a later block imports, and an earlier block's names reach the next.
@@ -129,6 +152,10 @@ describe('docs code blocks', () => {
     expect(byLine(12)).toMatchObject({ compiled: 'clean', run: 'skipped' })
     // A resource named in a string is not the DOM, and the block runs without the caller's environment.
     expect(byLine(15)).toMatchObject({ compiled: 'clean', run: 'ok' })
+    // The rest of a marked module-user is type-checked; the module is not there to run it.
+    expect(byLine(17)).toMatchObject({ compiled: 'clean', run: 'skipped' })
+    // A titled block that shows part of a file keeps what the file had.
+    expect(byLine(22)).toMatchObject({ compiled: 'clean', run: 'ok' })
   })
 
   it('finishes in reasonable time', () => {
@@ -163,8 +190,10 @@ describe('reading a page', () => {
     ])
   })
 
-  it('names a file from a first-line path comment', () => {
+  it('names a file from a first-line path comment, or a title with a note after it', () => {
     expect(extractBlocks('p.mdx', '```ts\n// lib/engine.ts\nexport {}\n```')[0]?.path).toBe('lib/engine.ts')
+    expect(extractBlocks('p.mdx', '```ts title="src/a.ts (as of chapter 4)"\nexport {}\n```')[0]?.path).toBe('src/a.ts')
+    expect(extractBlocks('p.mdx', '```ts title="Upstash (REST)"\nexport {}\n```')[0]?.path).toBeUndefined()
   })
 
   it('reads the marker reasons it knows and refuses the rest', () => {
@@ -178,6 +207,11 @@ describe('reading a page', () => {
     expect(parseMarker('check=shows-error').error).toContain('needs an argument')
     expect(parseMarker('check=shows-error:2345').error).toContain('TypeScript error codes')
     expect(parseMarker('check=needs-service:coffee').error).toContain('takes one of')
+    expect(parseMarker('check=needs-module:@prisma/client,@/lib/auth').marker?.args).toEqual([
+      '@prisma/client',
+      '@/lib/auth',
+    ])
+    expect(parseMarker('check=needs-module:./roles').error).toContain('not a relative path')
     expect(parseMarker('check=skip').error).toContain('unknown reason')
     expect(parseMarker('check=excerpt check=fragment').error).toContain('more than one')
   })
