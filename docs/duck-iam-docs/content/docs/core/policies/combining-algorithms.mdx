@@ -248,7 +248,7 @@ This is why a deny-only policy can deny more than you intended: a policy whose r
 Under `deny-overrides`, `r.allow().on('*').of('*')` as the last rule turns the policy into "allow unless one of the deny rules fires". Denies still win, because deny-overrides ignores order.
 
 <Callout tone="warning" title="A catch-all allow is a real grant">
-  The roles vote only on an action and resource that at least one role grants. On any other pair the catch-all is the only vote, so it allows everyone, including a subject with no role. Two ways to avoid that: list the actions and resources your roles grant instead of `'*'`, or keep a role that grants everything, such as an `admin` with `grantAll('*')`, so that the roles vote on every pair.
+  The roles vote only on an action and resource that at least one role grants. On any other pair the catch-all is the only vote, so it allows everyone, including a subject with no role. Two ways to avoid that: list the actions and resources your roles grant instead of `'*'`, or keep a role that grants everything, such as an `admin` with `grantAll('*')`, so that the roles vote on every pair. Both hold under `policyCombine: 'and'` only. Under `'first-applicable'` the roles are asked only when none of your policies applies, so the catch-all decides alone on every pair, even for a subject with no role.
 </Callout>
 
 <Step>Narrow the policy with targets</Step>
