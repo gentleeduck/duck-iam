@@ -239,7 +239,12 @@ Loads a map into React state. Signature in `src/client/react/index.ts`.
 ```tsx
 function App({ userId }: { userId: string }) {
   const { can, loading, error, refetch } = usePermissions(
-    () => fetch(`/api/permissions?u=${userId}`).then((r) => r.json()),
+    async () => {
+      const r = await fetch(`/api/permissions?u=${userId}`)
+      // A 401 or a 500 comes back as JSON too; read as the map, it would show as "no permission".
+      if (!r.ok) throw new Error(String(r.status))
+      return r.json()
+    },
     [userId],
   )
 
@@ -419,7 +424,7 @@ a mixed load would have `provide` and `inject` using different keys and report
 
 ### `createAccessState` / `provideAccess` / `createAccessPlugin`
 
-`createAccessState(permissions)` returns `{ permissions, can, cannot, update, allowedActions, hasAnyOn }`
+`createAccessState(permissions)` returns `{ permissions, can, cannot, update, revision, allowedActions, hasAnyOn }`
 where `permissions` is a `Ref`. `provideAccess(source)` builds one and
 registers it via `provide`, returning it. Given a map it reads the map once.
 Given a ref, a getter such as `() => props.permissions`, or a reactive object,
@@ -431,8 +436,14 @@ which during a server render is every read, since Vue does not cache a computed
 there. From then on a key is granted only when both the update and the source
 grant it, until the next `update()`. The same map object, or equal entries, is
 no proof the subject is the same, since a store can hand two subjects one
-record, so a grant made for one subject never reaches the next. To grant,
-change the source. A prop passed as `props.permissions` is read once, so a component Vue
+record. A map that lands late applies to whichever subject the source shows
+when `update()` is called, since `update()` cannot know which subject a map was
+fetched for. Read `revision()` when the fetch starts and pass it as
+`update(map, since)`: a map that lands after the source moved on then only
+narrows the new subject's map, so it grants nothing. Without `since` it applies
+in full to the subject the source shows, until the source runs again.
+`revision()` and `since` are new in 6.0.1; a map read once answers `revision()`
+with 0 and ignores `since`. To grant, change the source. A prop passed as `props.permissions` is read once, so a component Vue
 reuses for another subject would keep the first subject's map. `createAccessPlugin(permissions)`
 returns `{ install(app) }`, which does the same via `app.provide` and also sets
 `app.config.globalProperties.$can` and `$cannot` for direct template use:
@@ -678,7 +689,7 @@ a client hands back, as immutable. Replace it, never edit it.
 | | React `AccessProvider` | React `createIamPermissionChecker` | Vue | Vanilla |
 | --- | --- | --- | --- | --- |
 | copies the map on the way in | yes | no | yes | yes |
-| copies the map on the way out | no — `permissions` is the provider's own frozen snapshot | no — the caller's object, identity and all | no — the `Ref` holds the state's own frozen copy | yes, a fresh copy per read |
+| copies the map on the way out | no — `permissions` is the provider's own frozen snapshot; outside a provider, one frozen empty map | no — the caller's object, identity and all | no — the `Ref` holds the state's own frozen copy | yes, a fresh copy per read |
 | mutating the map you passed in changes `can()` | no | yes | no | no |
 | mutating the map you read back changes `can()` | no — frozen | yes | no — frozen, except the empty map `usePermissions` shows while loading | no |
 | any in-place mutation notifies anything | no | n/a | no | no |
@@ -686,6 +697,9 @@ a client hands back, as immutable. Replace it, never edit it.
 `createIamPermissionChecker` is the only surface that shares a live map, and it
 does so by contract. The other three close both directions by different means:
 vanilla copies on every read, React and Vue hand back one object and freeze it.
+React's map outside a provider, which every server render without one reads,
+is the frozen `NO_PERMISSIONS`; up to 6.0.0 it was a plain `{}`, so a key written
+into it read as granted in every later request.
 The whole matrix is pinned in `src/client/__tests__/client-parity.test.ts`.
 
 ## Feature comparison

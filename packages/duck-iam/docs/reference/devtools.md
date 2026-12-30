@@ -188,9 +188,15 @@ The guard is idempotent and cheap, so running it twice under the shell costs
 nothing; running it zero times cost the whole protection.
 
 `IamFlowPanel` and `IamTraceTree` (and their v2 twins) are the two exceptions.
-They take a recorder and an already-computed result, never an engine, so there is
-nothing for a guard to protect. This is enforced by source sweep rather than by
-name: `panels-render.test.tsx` and `v2-render.test.tsx` read every panel
+They take a recorder and an already-computed result, never an engine, so the
+engine's mode cannot block them. They check `isDevtoolsEnvAllowed()`
+(`src/dt/lib/guard.ts`) instead, and render `null` under `NODE_ENV=production`,
+the one signal such a panel has. Up to 6.0.0 they rendered in any environment,
+so one server-rendered under `NODE_ENV=production` wrote every recorded subject
+id, action and resource id into the HTML: a recorder wired to `afterEvaluate`
+records in any mode. Under `NODE_ENV=test`, under development, and in a browser
+with no `process`, they render. The engine guard is enforced by source sweep
+rather than by name: `panels-render.test.tsx` and `v2-render.test.tsx` read every panel
 module, and any that matches `\bengine\.` or declares
 `engine: IamIDevtoolsEngine` and does not contain `isDevtoolsAllowed(engine)`
 fails the build.
@@ -849,7 +855,9 @@ no prop to override it.
 **If you ship them to production anyway**, the components render `null`. Every
 shell and every engine-touching panel checks `isDevtoolsAllowed` before doing
 anything, so nothing calls `admin.listPolicies()`, nothing calls `explain()`, no
-`assignRole` button reaches the DOM, and no launcher appears. Under
+`assignRole` button reaches the DOM, and no launcher appears. The flow and trace
+panels, which take no engine, render `null` under `NODE_ENV=production` (§2), so
+the subjects and resources a recorder holds stay out of the HTML. Under
 `NODE_ENV=production` — which is what any production bundler sets — that block is
 unconditional regardless of the engine's mode, in a browser as on a server. Before
 6.0.0 a browser bundle did not see the value, and only the engine's mode blocked
