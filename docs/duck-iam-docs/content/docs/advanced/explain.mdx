@@ -10,8 +10,10 @@ instead of stopping at the first answer.
 
 ## When to use
 
-- A `can()` / `check()` / `authorize()` call returns the wrong answer and you need the
-  deciding rule.
+- A `can()` / `check()` call returns the wrong answer and you need the deciding rule.
+  `explain()` loads the subject from the store, so for `authorize()` with a subject you
+  built, read the development decision's `reason`, `policy` and `rule`, or call
+  `explainEvaluation` with that request.
 - You are building an internal support tool that answers "why can't this user do X?".
 - You want to see which conditions failed and what values they actually resolved to.
 
