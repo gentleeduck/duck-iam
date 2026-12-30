@@ -41,7 +41,7 @@ and persists nothing across reloads.
   publish and delete buttons on the posts page check when clicked, with
   `gateAction`, the same way, so a click gets the answer the gates and the
   `Why publish?` trace give.
-- The full [`@gentleduck/iam/dt`](../../../src/dt) devtools panel mounted at
+- The full [`@gentleduck/iam/dt`](../../../packages/duck-iam/src/dt) devtools panel mounted at
   `/iam`, wired to the same engine + metrics aggregator the app uses.
 
 ## Run

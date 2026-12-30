@@ -8,7 +8,7 @@ All six built-in adapters pass the same compliance suite, so under `policyCombin
 
 ## Feature matrix
 
-| | [Memory](/duck-iam/integrations/adapters/memory) | [File](/duck-iam/integrations/adapters/file) | [Prisma](/duck-iam/integrations/adapters/prisma) | [Drizzle](/duck-iam/integrations/adapters/drizzle) | [Redis](/duck-iam/integrations/adapters/redis) | [HTTP](/duck-iam/integrations/adapters/http) |
+| | [Memory](/duck-iam/adapters/memory) | [File](/duck-iam/adapters/file) | [Prisma](/duck-iam/adapters/prisma) | [Drizzle](/duck-iam/adapters/drizzle) | [Redis](/duck-iam/adapters/redis) | [HTTP](/duck-iam/adapters/http) |
 |---|---|---|---|---|---|---|
 | Persistence | none | one JSON file | PG / MySQL / SQLite | PG / MySQL / SQLite | Redis, no TTL | remote service |
 | Peer dependency | none | none, you pass `fs` | none, you pass the client | `drizzle-orm` | none, you pass the client | none, uses `fetch` |
@@ -67,7 +67,7 @@ Notes on the sharp bits:
     G -- "yes" --> RED["IamRedisAdapter"]
     G -- "no" --> CUS["Custom adapter"]`} />
 
-The first branch that matters is **how many processes use the store**. Since 6.1.0 the file adapter stats the file on every call and reads it again when it changed, so a process sees another's write within its `cacheTTL`, and a write starts from the file as it is. But there is no lock: processes that write often meet each other's writes, and a write that keeps meeting them is refused with `IAM_FILE_STORE_CHANGED`. Up to 6.0.0 a process read the file once, so a reader never saw a writer's revoke, invalidator and `engine.cache.invalidate()` included, and this page called many read-only processes fine. In a Next app, keep one engine on `globalThis` whatever the adapter, as the [Next setup](/duck-iam/integrations/server/next#setup) shows. The second is whether you already run an ORM: if you do, the matching adapter is almost always the right answer, because your migrations, backups, and observability already cover that database. Redis earns its place when several instances need the same authorization state with sub-millisecond reads; a custom adapter is the answer when your data already lives somewhere none of the six understand.
+The first branch that matters is **how many processes use the store**. Since 6.1.0 the file adapter stats the file on every call and reads it again when it changed, so a process sees another's write within its `cacheTTL`, and a write starts from the file as it is. But there is no lock: processes that write often meet each other's writes, and a write that keeps meeting them is refused with `IAM_FILE_STORE_CHANGED`. Up to 6.0.0 a process read the file once, so a reader never saw a writer's revoke, invalidator and `engine.cache.invalidate()` included, and this page called many read-only processes fine. In a Next app, keep one engine on `globalThis` whatever the adapter, as the [Next setup](/duck-iam/server/next#set-up) shows. The second is whether you already run an ORM: if you do, the matching adapter is almost always the right answer, because your migrations, backups, and observability already cover that database. Redis earns its place when several instances need the same authorization state with sub-millisecond reads; a custom adapter is the answer when your data already lives somewhere none of the six understand.
 
 ## Migrating between adapters
 
@@ -238,8 +238,8 @@ Engine, builder, server middleware, and client code are unchanged. The construct
     <AccordionContent className="text-muted-foreground">
       When several app instances need the same authorization state with sub-millisecond latency. For tens of thousands
       of policies, or for audit and history requirements, relational adapters scale better. To have both, keep Postgres
-      as the engine adapter and add the <a href="/duck-iam/integrations/invalidators/redis">Redis invalidator</a>, so
-      every instance hears each write at once, as <a href="/duck-iam/integrations#how-the-pieces-sit-in-a-fleet">a
+      as the engine adapter and add the <a href="/duck-iam/advanced/redis-invalidator">Redis invalidator</a>, so
+      every instance hears each write at once, as <a href="/duck-iam/guides/production#a-production-topology">a
       fleet</a> does. A background job that copies Postgres into Redis for the engine is harder than it looks. Each run
       must also remove from Redis every grant, role, policy and attribute key Postgres no longer holds, since saves only
       add and overwrite. It must read Drizzle grants through the adapter's own reads, which answer only the grants live
@@ -296,7 +296,7 @@ Engine, builder, server middleware, and client code are unchanged. The construct
       <code className="rounded bg-muted px-2 py-1">onConflictDoNothing</code> (on MySQL an <code>ON DUPLICATE KEY UPDATE</code> that changes nothing), and Prisma reads first and treats the
       <code className="rounded bg-muted px-2 py-1">P2002</code> a racing writer causes as success. Prisma needs its unique
       index replaced by hand for that to hold under concurrency - see the
-      <a href="/duck-iam/integrations/adapters/prisma">Prisma adapter</a> page.
+      <a href="/duck-iam/adapters/prisma">Prisma adapter</a> page.
     </AccordionContent>
   </AccordionItem>
 
@@ -358,7 +358,7 @@ Engine, builder, server middleware, and client code are unchanged. The construct
       So run it as one: <code>maxmemory-policy noeviction</code>, and <code>appendonly yes</code> with
       <code>appendfsync everysec</code> or <code>always</code>. A Redis that evicts keys can drop a ban role or a
       suspension, and one with RDB snapshots alone loses every write since the last snapshot on a crash, a revoke
-      included. See the <a href="/duck-iam/integrations/adapters/redis">Redis adapter</a> page.
+      included. See the <a href="/duck-iam/adapters/redis">Redis adapter</a> page.
     </AccordionContent>
   </AccordionItem>
 
@@ -367,7 +367,7 @@ Engine, builder, server middleware, and client code are unchanged. The construct
     <AccordionContent className="text-muted-foreground">
       Use <code className="rounded bg-muted px-2 py-1">keyPrefix</code> per tenant. Two adapters with different prefixes
       cannot read each other's keys. Combine with separate Redis logical databases (<code>SELECT n</code>) for stronger
-      isolation, and give the <a href="/duck-iam/integrations/invalidators/redis">Redis invalidator</a> a
+      isolation, and give the <a href="/duck-iam/advanced/redis-invalidator">Redis invalidator</a> a
       <code className="rounded bg-muted px-2 py-1">tenantId</code> so invalidations are isolated too.
     </AccordionContent>
   </AccordionItem>
@@ -426,13 +426,13 @@ Engine, builder, server middleware, and client code are unchanged. The construct
       same two suites every shipped adapter passes; the factory must return a fresh, empty store on each call, and
       <code className="rounded bg-muted px-2 py-1">supports</code> must name the optional methods you actually implement.
       See the
-      <a href="/duck-iam/integrations/adapters/custom">Custom adapter</a> page.
+      <a href="/duck-iam/adapters/custom">Custom adapter</a> page.
     </AccordionContent>
   </AccordionItem>
 </Accordion>
 
 ## See also
 
-- [Adapters overview](/duck-iam/integrations/adapters) - the interface these adapters implement
-- [Custom adapter](/duck-iam/integrations/adapters/custom) - the compliance suite and worked sketches
+- [Adapters overview](/duck-iam/adapters) - the interface these adapters implement
+- [Custom adapter](/duck-iam/adapters/custom) - the compliance suite and worked sketches
 - [Production checklist](/duck-iam/guides/production) - what else to harden before shipping

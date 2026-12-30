@@ -440,7 +440,7 @@ rows.filter((r) => r.scope != null && isActive(r, now)).map((r) => ({ role: r.ro
 ```
 
 <Callout tone="warning" title="SEC-059: `getSubjectRoles` returns unscoped roles only">
-  Before 2.1.0 the SQL adapters collapsed scoped and unscoped assignments into one list while memory and file returned unscoped only, so the same subject decided differently depending on the backend. All six adapters now return unscoped roles from `getSubjectRoles` and scoped ones from `getSubjectScopedRoles`. If you swap in your own assignment table, keep that split: see [Custom adapter](/duck-iam/integrations/adapters/custom#subject-store).
+  Before 2.1.0 the SQL adapters collapsed scoped and unscoped assignments into one list while memory and file returned unscoped only, so the same subject decided differently depending on the backend. All six adapters now return unscoped roles from `getSubjectRoles` and scoped ones from `getSubjectScopedRoles`. If you swap in your own assignment table, keep that split: see [Custom adapter](/duck-iam/adapters/custom#subject-store).
 </Callout>
 
 `revokeRole` is the mirror image and does filter in SQL: with a `scope` it deletes only `(subject, role, scope)`; without one it deletes every row for `(subject, role)`, scoped and unscoped alike.
@@ -773,8 +773,8 @@ SQLite tells you nothing about a MySQL collation or a Postgres `DateStyle`, so r
 
 ## See also
 
-- [Adapters overview](/duck-iam/integrations/adapters) for how the four stores fit together
-- [Prisma adapter](/duck-iam/integrations/adapters/prisma) for the same tables behind Prisma Client
-- [Custom adapter](/duck-iam/integrations/adapters/custom) for the full interface contract and the compliance suite
+- [Adapters overview](/duck-iam/adapters) for how the four stores fit together
+- [Prisma adapter](/duck-iam/adapters/prisma) for the same tables behind Prisma Client
+- [Custom adapter](/duck-iam/adapters/custom) for the full interface contract and the compliance suite
 - [Scoped roles](/duck-iam/core/roles/scoped) for what a scope means at evaluation time
 - [Validation](/duck-iam/advanced/validation) for the `parsePolicyRow` / `parseRoleRow` result shape

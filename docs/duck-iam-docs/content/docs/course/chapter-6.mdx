@@ -438,7 +438,7 @@ iamBindAdminRouter(admin, engine, {
 app.route('/api/iam-admin', admin)
 ```
 
-`iamAccessMiddleware` takes the same options as on Express. Name the parameter in the path you mount it on: `/teams/:team/*` gives `getScope` a team, `/teams/*` does not. Its default `getResource` reads the path below that mount point, as Express's `req.path` is, so `/teams/t1/documents/doc-1` is checked as `documents`. On a route of its own, such as `app.get('/files/*', mw, handler)`, or `app.all('/files/*', mw, handler)` on a request no later route below `/files` matches, it reads below the base path of the app, so `/files/report.pdf` is checked as `files`. `app.use('/teams/:team/*', mw)` followed only by `app.all('/teams/:team/*', proxy)` looks the same to the middleware as `app.all('/teams/:team/*', mw, proxy)`, so it reads as a route of its own too, and is checked as `teams`. Mount it on a sub-app there, as `app.route('/teams/:team', new Hono().use('*', mw))`, which reads below `/teams/:team` whatever follows it, or pass a `getResource` of your own. In it, `c.req.path` is the whole path. The [Hono page](/duck-iam/integrations/server/hono#shapes-hono-registers-alike) lists the shapes Hono registers alike.
+`iamAccessMiddleware` takes the same options as on Express. Name the parameter in the path you mount it on: `/teams/:team/*` gives `getScope` a team, `/teams/*` does not. Its default `getResource` reads the path below that mount point, as Express's `req.path` is, so `/teams/t1/documents/doc-1` is checked as `documents`. On a route of its own, such as `app.get('/files/*', mw, handler)`, or `app.all('/files/*', mw, handler)` on a request no later route below `/files` matches, it reads below the base path of the app, so `/files/report.pdf` is checked as `files`. `app.use('/teams/:team/*', mw)` followed only by `app.all('/teams/:team/*', proxy)` looks the same to the middleware as `app.all('/teams/:team/*', mw, proxy)`, so it reads as a route of its own too, and is checked as `teams`. Mount it on a sub-app there, as `app.route('/teams/:team', new Hono().use('*', mw))`, which reads below `/teams/:team` whatever follows it, or pass a `getResource` of your own. In it, `c.req.path` is the whole path. The [Hono page](/duck-iam/server/hono#shapes-hono-registers-alike) lists the shapes Hono registers alike.
 
 `iamBindAdminRouter(router, engine, opts)` wires the same six routes onto a router you already own and returns it for chaining.
 
@@ -554,11 +554,11 @@ The deny path is uniform: no subject gives 401 and a `false` decision gives 403.
 
 ## See also
 
-- [Express integration](/duck-iam/integrations/server/express) - full options tables for middleware, guard, and admin router
-- [Generic server helpers](/duck-iam/integrations/server/generic) - `iamExtractEnvironment`, `IAM_METHOD_ACTION_MAP`, the audit event shape
-- [Hono](/duck-iam/integrations/server/hono), [Next.js](/duck-iam/integrations/server/next), [NestJS](/duck-iam/integrations/server/nest)
+- [Express integration](/duck-iam/server/express) - full options tables for middleware, guard, and admin router
+- [Generic server helpers](/duck-iam/server/generic) - `iamExtractEnvironment`, `IAM_METHOD_ACTION_MAP`, the audit event shape
+- [Hono](/duck-iam/server/hono), [Next.js](/duck-iam/server/next), [NestJS](/duck-iam/server/nest)
 - [Engine hooks](/duck-iam/advanced/engine/hooks) - `beforeEvaluate` ordering and error semantics
-- [Permission map](/duck-iam/integrations/client/permission-map) - the exact key format
+- [Permission map](/duck-iam/client/permission-map) - the exact key format
 - [Admin API](/duck-iam/advanced/engine/admin) - what each admin method invalidates
 
 ---

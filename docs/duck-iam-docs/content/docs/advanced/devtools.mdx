@@ -483,7 +483,7 @@ const engine = new IamEngine({
 
 `onMetrics` is cheap in both modes, so the same wiring works in production for a real
 telemetry sink even though the panel will not render there. See
-[metrics aggregator](/duck-iam/integrations/observability/metrics).
+[metrics aggregator](/duck-iam/advanced/metrics).
 
 ## Embedding in your own admin UI
 
@@ -599,7 +599,7 @@ stylesheet of its own.
 ## See also
 
 - [Explain traces](/duck-iam/advanced/explain): the trace format the Decision panel renders.
-- [Metrics aggregator](/duck-iam/integrations/observability/metrics): the source for the Metrics tiles.
+- [Metrics aggregator](/duck-iam/advanced/metrics): the source for the Metrics tiles.
 - [Engine hooks](/duck-iam/advanced/engine/hooks): `afterEvaluate` and `onMetrics`, the two the panel depends on.
 - [Engine admin API](/duck-iam/advanced/engine/admin): everything the Policies, Roles, and Subjects panels call.
 - [Engine modes](/duck-iam/advanced/engine/modes): why `development` mode is required.

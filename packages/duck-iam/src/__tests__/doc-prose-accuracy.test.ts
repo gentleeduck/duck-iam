@@ -343,11 +343,11 @@ describe('the docs say which request data is only a claim', () => {
       const prose = fenced(text, false).join('\n')
       if (!/is only a claim/.test(prose) || !/must belong to/.test(prose)) silent.push(doc)
     }
-    expect(shown).toContain('docs/duck-iam-docs/content/docs/integrations/server/express.mdx')
+    expect(shown).toContain('docs/duck-iam-docs/content/docs/server/express.mdx')
     expect(silent).toEqual([])
     // The framework pages send the reader there for the whole rule.
     const overview = sectionOf(
-      read('docs/duck-iam-docs/content/docs/integrations/server/index.mdx'),
+      read('docs/duck-iam-docs/content/docs/server/index.mdx'),
       '### Where the scope comes from',
     )
     expect(overview).toContain('must belong to the scope it is checked in')
@@ -402,7 +402,7 @@ describe('the docs say which request data is only a claim', () => {
   // a post of any org while the comment said a post of another org is not found.
   it('the overview sample looks nothing up when the session has no org', () => {
     const section = sectionOf(
-      read('docs/duck-iam-docs/content/docs/integrations/server/index.mdx'),
+      read('docs/duck-iam-docs/content/docs/server/index.mdx'),
       '### Where the scope comes from',
     )
     const code = fenced(section, true).join('\n')
@@ -413,7 +413,7 @@ describe('the docs say which request data is only a claim', () => {
   // With no rule on the attributes it loads, the guard allowed a post of another org, so only the handler's lookup held.
   it('every nested-route sample looks the post up inside the org in its handler as well', () => {
     for (const page of ['express', 'hono', 'next']) {
-      const text = read(`docs/duck-iam-docs/content/docs/integrations/server/${page}.mdx`)
+      const text = read(`docs/duck-iam-docs/content/docs/server/${page}.mdx`)
       const nested = codeBlocks(text).filter((code) => /orgs\/(:orgId|\[orgId\])\/posts/.test(code))
       expect(nested, `${page}: no nested-route sample`).not.toEqual([])
       for (const code of nested) {
@@ -427,7 +427,7 @@ describe('the docs say which request data is only a claim', () => {
   // On APFS and NTFS `SECRET.txt` opens `secret.txt` under another id, so a deny on the one missed the other.
   it('the whole-path section says where one id per file holds, and keys rules on the real path elsewhere', () => {
     const section = sectionOf(
-      read('docs/duck-iam-docs/content/docs/integrations/server/index.mdx'),
+      read('docs/duck-iam-docs/content/docs/server/index.mdx'),
       '### My route matches a whole path',
     )
     expect(section).not.toContain('One id per file, however the path is written')
@@ -446,7 +446,7 @@ describe('the docs say which request data is only a claim', () => {
   // so on a mount that folds case, such as a folder Docker mounts from a Mac, `SECRET.txt` kept an id of its own.
   it('the real-path remedy says Linux keeps the spelling of the request, and checks each name against its directory', () => {
     const section = sectionOf(
-      read('docs/duck-iam-docs/content/docs/integrations/server/index.mdx'),
+      read('docs/duck-iam-docs/content/docs/server/index.mdx'),
       '### My route matches a whole path',
     )
     const prose = fenced(section, false).join('\n')
@@ -463,7 +463,7 @@ describe('the docs say which request data is only a claim', () => {
   // A hard link is a second real path, so `hard.txt` kept an id of its own and the deny on `/secret.txt` missed it.
   it('the whole-path section does not promise one id for a hard link', () => {
     const section = sectionOf(
-      read('docs/duck-iam-docs/content/docs/integrations/server/index.mdx'),
+      read('docs/duck-iam-docs/content/docs/server/index.mdx'),
       '### My route matches a whole path',
     )
     const prose = fenced(section, false).join('\n')
@@ -474,10 +474,7 @@ describe('the docs say which request data is only a claim', () => {
 
   // Middleware runs before next.config rewrites, so `/dashboard` served the `/admin` page and its server actions.
   it('the Next page says a middleware rule sees the path before next.config rewrites', () => {
-    const section = sectionOf(
-      read('docs/duck-iam-docs/content/docs/integrations/server/next.mdx'),
-      '### Which path a rule sees',
-    )
+    const section = sectionOf(read('docs/duck-iam-docs/content/docs/server/next.mdx'), '### Which path a rule sees')
     expect(section).toMatch(/before the rewrites in `next\.config`/)
     expect(section).toMatch(/server actions/)
     expect(section).toContain('checkIamAccess')
@@ -493,10 +490,7 @@ describe('the docs say which request data is only a claim', () => {
   // The section opened with "the path your app routes on", which under a rewrite is the destination, not what a rule
   // sees. A route handler that a rewrite reaches was as open as the page, and the remedy named pages and actions only.
   it('the Next section says from its first line that a rule sees the path before rewrites, and covers route handlers', () => {
-    const section = sectionOf(
-      read('docs/duck-iam-docs/content/docs/integrations/server/next.mdx'),
-      '### Which path a rule sees',
-    )
+    const section = sectionOf(read('docs/duck-iam-docs/content/docs/server/next.mdx'), '### Which path a rule sees')
     expect(section).not.toContain('the path your app routes on')
     expect(section.split('\n\n')[1]).toMatch(/before any rewrite/)
     expect(section).toMatch(/route handler/)
@@ -514,7 +508,7 @@ describe('the docs say which request data is only a claim', () => {
   // Step 0 named the rewrites in next.config alone, though a NextResponse.rewrite() of the app's own after the check
   // leaves the page it serves as open, and it did not point at the Next page's warning, which gives the examples.
   it("step 0 of the reference says a rule sees the path before the app's own rewrite, and points at the warning", () => {
-    const page = read('docs/duck-iam-docs/content/docs/integrations/server/next.mdx')
+    const page = read('docs/duck-iam-docs/content/docs/server/next.mdx')
     expect(sectionOf(page, '### Which path a rule sees')).toContain('title="A rule sees the path before the rewrites"')
 
     const reference = read('packages/duck-iam/docs/reference/server.md')
@@ -523,7 +517,7 @@ describe('the docs say which request data is only a claim', () => {
     const step = reference.slice(start, reference.indexOf('\n1. ', start))
     expect(step).toMatch(/before a `NextResponse\.rewrite\(\)` of the app's own/)
     expect(step).toContain('"A rule sees the path before the rewrites"')
-    expect(step).toContain('(https://gentleduck.org/duck-iam/duck-iam/integrations/server/next#which-path-a-rule-sees)')
+    expect(step).toContain('(https://gentleduck.org/duck-iam/server/next#which-path-a-rule-sees)')
   })
 })
 
@@ -594,7 +588,7 @@ describe('the server reference states the audit hook timing the code has', () =>
 // proxy.
 describe('the Hono docs name the shapes Hono registers alike wherever they state the mount-point reading', () => {
   const LIMITS = '#shapes-hono-registers-alike'
-  const honoPage = read('docs/duck-iam-docs/content/docs/integrations/server/hono.mdx')
+  const honoPage = read('docs/duck-iam-docs/content/docs/server/hono.mdx')
   const limits = honoPage.slice(honoPage.indexOf('#### Shapes Hono registers alike'))
 
   it('the Setup step names the guard in front of a proxy, the way out and where the shapes are listed', () => {
@@ -616,10 +610,10 @@ describe('the Hono docs name the shapes Hono registers alike wherever they state
   })
 
   it('the server overview links them from the row that states the reading', () => {
-    const row = read('docs/duck-iam-docs/content/docs/integrations/server/index.mdx')
+    const row = read('docs/duck-iam-docs/content/docs/server/index.mdx')
       .split('\n')
       .find((line) => line.startsWith('| resource type |'))
-    expect(row).toContain(`(/duck-iam/integrations/server/hono${LIMITS})`)
+    expect(row).toContain(`(/duck-iam/server/hono${LIMITS})`)
   })
 
   // Which routes follow is read for each request, so a limit reaches every request a later route matches, or misses.
@@ -643,7 +637,7 @@ describe('the Hono docs name the shapes Hono registers alike wherever they state
 // absolute-form target, a `#`, a `;`, an empty prefix parameter, a letter case Fastify ignores, or a route in a plugin
 // of its own had the check name another type or id than the route served, and a deny on `admin` never fired.
 describe('the Fastify hook on the generic page reads the route Fastify matched', () => {
-  const page = read('docs/duck-iam-docs/content/docs/integrations/server/generic.mdx')
+  const page = read('docs/duck-iam-docs/content/docs/server/generic.mdx')
 
   it('takes the type and the id from the registered pattern, below the prefix of the instance it is added on', () => {
     const hook = codeBlocks(page).find((code) => code.includes('function iamFastifyGate'))
@@ -672,7 +666,7 @@ describe('the admin token samples check the token at startup', () => {
       }
     }
     expect(bad).toEqual([])
-    const sample = codeBlocks(read('docs/duck-iam-docs/content/docs/integrations/server/hono.mdx')).find((code) =>
+    const sample = codeBlocks(read('docs/duck-iam-docs/content/docs/server/hono.mdx')).find((code) =>
       code.includes('iamBindAdminRouter(admin, engine, {'),
     )
     expect(sample).toMatch(/if \(ADMIN_TOKEN\.length < \d+\) throw/)
@@ -684,7 +678,7 @@ describe('the admin token samples check the token at startup', () => {
 // function with no metadata, so one that repeats its route decorator and leaves out @IamAuthorize ran unchecked.
 describe('the Nest docs say an override needs its own @IamAuthorize', () => {
   it('no doc says the base class decorator decides an override, and the page says to repeat it', () => {
-    const page = read('docs/duck-iam-docs/content/docs/integrations/server/nest.mdx')
+    const page = read('docs/duck-iam-docs/content/docs/server/nest.mdx')
     const reference = read('packages/duck-iam/docs/reference/server.md')
     for (const text of [page, reference]) {
       expect(text).not.toMatch(/inherited (decorator|`__accessMeta`) (therefore )?decides/)
@@ -699,7 +693,7 @@ describe('the Nest docs say an override needs its own @IamAuthorize', () => {
 // `postId` first then checked a comment on `posts/:postId/comments/:id` as its parent post.
 describe('the Nest guard options read the id every route names', () => {
   it('the options sample reads the innermost id first, and the page says the options apply to every route', () => {
-    const page = read('docs/duck-iam-docs/content/docs/integrations/server/nest.mdx')
+    const page = read('docs/duck-iam-docs/content/docs/server/nest.mdx')
     const sample = codeBlocks(page).find((code) => code.startsWith('const canActivate = iamNestAccessGuard(engine, {'))
     expect(sample).toContain('iamResourceIdOf(req.params?.id ?? req.params?.postId)')
     expect(page).toContain('These options apply to every route the guard checks.')
@@ -710,7 +704,7 @@ describe('the Nest guard options read the id every route names', () => {
 // throttler's 429 with 500, and bound globally also the guard's 403 and every 404.
 describe('the Nest admin exception filter keeps the status of an HttpException', () => {
   it('reads getStatus() before statusCode', () => {
-    const page = read('docs/duck-iam-docs/content/docs/integrations/server/nest.mdx')
+    const page = read('docs/duck-iam-docs/content/docs/server/nest.mdx')
     const filter = codeBlocks(page).find((code) => code.includes('class IamAdminExceptionFilter')) ?? ''
     const httpAt = filter.indexOf('if (err instanceof HttpException) return response.status(err.getStatus())')
     expect(httpAt).toBeGreaterThan(-1)
@@ -775,13 +769,13 @@ describe('a negated condition fires on a missing attribute', () => {
 
   it('no page or server comment says a rule on resource.attributes, scope or resource.id cannot fire', () => {
     const files = [
-      'docs/duck-iam-docs/content/docs/integrations/server/express.mdx',
-      'docs/duck-iam-docs/content/docs/integrations/server/generic.mdx',
-      'docs/duck-iam-docs/content/docs/integrations/server/hono.mdx',
-      'docs/duck-iam-docs/content/docs/integrations/server/index.mdx',
-      'docs/duck-iam-docs/content/docs/integrations/server/nest.mdx',
-      'docs/duck-iam-docs/content/docs/integrations/server/next.mdx',
-      'docs/duck-iam-docs/content/docs/integrations/client/permission-map.mdx',
+      'docs/duck-iam-docs/content/docs/server/express.mdx',
+      'docs/duck-iam-docs/content/docs/server/generic.mdx',
+      'docs/duck-iam-docs/content/docs/server/hono.mdx',
+      'docs/duck-iam-docs/content/docs/server/index.mdx',
+      'docs/duck-iam-docs/content/docs/server/nest.mdx',
+      'docs/duck-iam-docs/content/docs/server/next.mdx',
+      'docs/duck-iam-docs/content/docs/client/permission-map.mdx',
       'docs/duck-iam-docs/content/docs/advanced/engine/methods.mdx',
       'docs/duck-iam-docs/content/docs/course/chapter-4.mdx',
       'packages/duck-iam/docs/reference/server.md',
@@ -794,7 +788,7 @@ describe('a negated condition fires on a missing attribute', () => {
     ]
     const bad = files.filter((f) => /cannot\s+(\*\s+)?fire/.test(read(f)))
     expect(bad).toEqual([])
-    expect(read('docs/duck-iam-docs/content/docs/integrations/server/express.mdx')).toContain(
+    expect(read('docs/duck-iam-docs/content/docs/server/express.mdx')).toContain(
       'A negated one (`neq`, `nin`, `not_contains`, `not_exists`) is true on a missing field',
     )
   })
@@ -804,19 +798,15 @@ describe('a negated condition fires on a missing attribute', () => {
 // choose, and JSON.stringify leaves `</script>` in them, so a map written into a script tag ran script.
 describe('the SSR samples write the permission map escaped for HTML', () => {
   it('shows an escaping serialiser and drops the no-serialiser claim', () => {
-    const vanilla = read('docs/duck-iam-docs/content/docs/integrations/client/vanilla.mdx')
+    const vanilla = read('docs/duck-iam-docs/content/docs/client/vanilla.mdx')
     const writer = codeBlocks(vanilla).find((code) => code.includes('const htmlSafeJson')) ?? ''
     for (const escape of ["replace(/</g, '\\\\u003c')", "replace(/>/g, '\\\\u003e')", "replace(/&/g, '\\\\u0026')"]) {
       expect(writer).toContain(escape)
     }
     expect(writer).toContain('${htmlSafeJson(map)}</script>')
     expect(vanilla).not.toContain('needs no special transport')
-    expect(read('docs/duck-iam-docs/content/docs/integrations/client/vue.mdx')).not.toContain(
-      'needs no custom serialiser',
-    )
-    expect(read('docs/duck-iam-docs/content/docs/integrations/client/index.mdx')).toContain(
-      'JSON-safe is not HTML-safe.',
-    )
+    expect(read('docs/duck-iam-docs/content/docs/client/vue.mdx')).not.toContain('needs no custom serialiser')
+    expect(read('docs/duck-iam-docs/content/docs/client/index.mdx')).toContain('JSON-safe is not HTML-safe.')
   })
 })
 
@@ -859,7 +849,7 @@ describe('impersonation samples name the target and refuse an acting session at 
   it('every role-checking admin authorize refuses a session with actingAs', () => {
     const bad: string[] = []
     for (const page of ['express', 'nest', 'next']) {
-      const text = read(`docs/duck-iam-docs/content/docs/integrations/server/${page}.mdx`)
+      const text = read(`docs/duck-iam-docs/content/docs/server/${page}.mdx`)
       for (const line of text.split('\n')) {
         if (line.includes("role === 'platform-admin'") && !line.includes('actingAs'))
           bad.push(`${page}: ${line.trim()}`)
@@ -921,7 +911,7 @@ describe("server.md's Next billing rule checks the method and the org the path n
 // to an outside Express server let /api/Admin/1 past an /api/admin rule.
 describe('a gate in front of another server says the server behind must read the path the same way', () => {
   it('the Hono page refuses a type or id the upstream could read apart', () => {
-    const page = read('docs/duck-iam-docs/content/docs/integrations/server/hono.mdx')
+    const page = read('docs/duck-iam-docs/content/docs/server/hono.mdx')
     expect(page).toContain('**The server behind the proxy.**')
     const sample = codeBlocks(page).find((code) => code.includes('The server behind may ignore case')) ?? ''
     // Refusing upper case and `;` alone let the Kelvin sign through, which a server that folds Unicode reads as `k`.
@@ -931,7 +921,7 @@ describe('a gate in front of another server says the server behind must read the
   })
 
   it('the Next page says a rewrite to an outside server needs the check there', () => {
-    const page = read('docs/duck-iam-docs/content/docs/integrations/server/next.mdx')
+    const page = read('docs/duck-iam-docs/content/docs/server/next.mdx')
     expect(page).toContain('A rewrite to an outside server')
     expect(page).toContain('Guard the route where the backend serves it.')
   })
@@ -942,14 +932,14 @@ describe('a gate in front of another server says the server behind must read the
 describe('a row looked up inside a claimed scope must have that org exactly', () => {
   it('the nested samples compare post.orgId with the scope, in getResourceAttributes and in the handler', () => {
     for (const page of ['express', 'hono', 'next']) {
-      const text = read(`docs/duck-iam-docs/content/docs/integrations/server/${page}.mdx`)
+      const text = read(`docs/duck-iam-docs/content/docs/server/${page}.mdx`)
       expect(text, page).toContain('const post = found?.orgId === scope ? found : null')
       expect(text, page).toMatch(/if \(!post \|\| post\.orgId !== /)
     }
   })
 
   it('the advice says the lookup alone proves nothing, and the auth bridge checks in the row org', () => {
-    expect(read('docs/duck-iam-docs/content/docs/integrations/server/index.mdx')).toContain(
+    expect(read('docs/duck-iam-docs/content/docs/server/index.mdx')).toContain(
       'The lookup alone proves nothing: a column can find the row for another spelling of the org.',
     )
     expect(read('packages/duck-iam/SECURITY.md')).toContain('The lookup alone is not enough')
@@ -1026,7 +1016,7 @@ describe("the production guide's hook set sends ids only", () => {
 // Behind a gate that takes the type from the path, the Prometheus sample added a label set per requested path.
 describe("the metrics page's Prometheus sample labels only declared values", () => {
   it('maps actions and resources outside the declared lists to other, and says why', () => {
-    const text = read('docs/duck-iam-docs/content/docs/integrations/observability/metrics.mdx')
+    const text = read('docs/duck-iam-docs/content/docs/advanced/metrics.mdx')
     expect(text).not.toContain('action: event.action, resource: event.resource')
     expect(text).toContain('resource: label(knownResources, event.resource),')
     expect(text).toContain("(known.has(value) ? value : 'other')")
@@ -1300,7 +1290,7 @@ describe('the scoped roles page calls a scope the request names only a claim', (
     expect(gotcha).not.toContain('verified path parameter')
     expect(gotcha).toContain('the path, the query or the body, is only a claim')
     expect(gotcha).toContain('the record must belong to it')
-    expect(gotcha).toContain('(/duck-iam/integrations/server#where-the-scope-comes-from)')
+    expect(gotcha).toContain('(/duck-iam/server#where-the-scope-comes-from)')
   })
 })
 
@@ -1544,7 +1534,7 @@ describe('the course index lists only what each chapter teaches', () => {
 // read, a grant that should end became permanent, and one that had not started was lost.
 describe('the adapter migration recipe keeps each grant window and attributes', () => {
   it('reads Drizzle grants from iam_assignments and replays them with their terms', () => {
-    const page = read('docs/duck-iam-docs/content/docs/integrations/adapters/comparison.mdx')
+    const page = read('docs/duck-iam-docs/content/docs/adapters/comparison.mdx')
     const recipe = sectionOf(page, '## Migrating between adapters')
     expect(recipe).not.toContain('When you leave Drizzle')
     expect(recipe).not.toContain('only the constructor line and the data move')
@@ -1598,7 +1588,7 @@ describe("the skill's weekend policy denies only the weekend", () => {
 // package's, and the handler's req.params had no orgId or postId.
 describe("the Express nested route types its handler's parameters", () => {
   it('casts the guard with the route parameters, and the callout says so', () => {
-    const page = read('docs/duck-iam-docs/content/docs/integrations/server/express.mdx')
+    const page = read('docs/duck-iam-docs/content/docs/server/express.mdx')
     const code = codeBlocks(page).find((c) => c.includes("'/orgs/:orgId/posts/:postId'")) ?? ''
     expect(code).toContain('}) as unknown as RequestHandler<{ orgId: string; postId: string }>,')
     expect(page).not.toContain('The examples on this page leave the cast out. It changes nothing at runtime.')

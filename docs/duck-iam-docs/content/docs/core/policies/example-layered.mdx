@@ -204,7 +204,7 @@ const engine = access.createEngine({
 })
 ```
 
-`IamMemoryAdapter` is for tests and prototypes; swap in a persistent adapter for anything real. To load the same objects into a running engine instead of seeding the adapter, use `engine.admin.saveRole(role)` and `engine.admin.savePolicy(policy)`, which also invalidate the relevant caches. See [adapters](/duck-iam/integrations/adapters) and [admin API](/duck-iam/advanced/engine/admin).
+`IamMemoryAdapter` is for tests and prototypes; swap in a persistent adapter for anything real. To load the same objects into a running engine instead of seeding the adapter, use `engine.admin.saveRole(role)` and `engine.admin.savePolicy(policy)`, which also invalidate the relevant caches. See [adapters](/duck-iam/adapters) and [admin API](/duck-iam/advanced/engine/admin).
 
 ## Decisions
 
@@ -313,7 +313,7 @@ Field-by-field breakdown of `Explain.IResult` on [explain and debug](/duck-iam/a
 
 <Step>Swap the adapter</Step>
 
-Replace `IamMemoryAdapter` with a persistent one and keep the role and policy objects exactly as they are - they are plain data. See [adapters](/duck-iam/integrations/adapters).
+Replace `IamMemoryAdapter` with a persistent one and keep the role and policy objects exactly as they are - they are plain data. See [adapters](/duck-iam/adapters).
 
 <Step>Switch the mode</Step>
 

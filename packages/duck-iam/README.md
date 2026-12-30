@@ -391,7 +391,7 @@ The invalidator's `client` needs two Redis connections, not one - a subscribed
 connection cannot issue other commands - and takes a `secret` for HMAC-SHA256
 envelope signing, which should be set in production.
 
-See the [production deployment guide](https://gentleduck.org/duck-iam/duck-iam/guides/production) for cache TTL trade-offs, multi-node invalidation patterns, fail-closed defaults, and SLO targets.
+See the [production deployment guide](https://gentleduck.org/duck-iam/guides/production) for cache TTL trade-offs, multi-node invalidation patterns, fail-closed defaults, and SLO targets.
 
 ## Module sizes (gzipped)
 
@@ -408,7 +408,7 @@ framework and database driver.
 | `core/builder`, on its own (config-time only) | ~9 KB |
 | Everything the root exports | ~34 KB |
 
-The [benchmarks page](https://gentleduck.org/duck-iam/duck-iam/benchmarks) has
+The [benchmarks page](https://gentleduck.org/duck-iam/benchmarks) has
 the sizes of whole apps.
 
 ## Docs

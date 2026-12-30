@@ -214,7 +214,7 @@ const perms = await engine.permissions('user-1', uiChecks)
 
 The second entry needs its `attributes`: `ownerPolicy` asks who owns the post, and without them nobody does.
 
-The returned map holds only the keys that were in the batch, and a missing key reads as `false` at every consumer. It is an `IamClient.PermissionMap` in development and a `Record<string, boolean>` in production. Key layout is on [permission map](/duck-iam/integrations/client/permission-map).
+The returned map holds only the keys that were in the batch, and a missing key reads as `false` at every consumer. It is an `IamClient.PermissionMap` in development and a `Record<string, boolean>` in production. Key layout is on [permission map](/duck-iam/client/permission-map).
 
 ### `access.validateRoles()`
 

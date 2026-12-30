@@ -125,7 +125,7 @@ const engine = new IamEngine({
 })
 ```
 
-Hot reads never leave the process. After the TTL expires, or after an explicit invalidation, the next read hits Redis. In a multi-node deploy the piece you still need is a way to tell the *other* nodes that a policy changed: that is the [Redis invalidator](/duck-iam/integrations/invalidators/redis), which is a separate export from this adapter. Its `publish` can share this connection; its `subscribe` needs one of its own.
+Hot reads never leave the process. After the TTL expires, or after an explicit invalidation, the next read hits Redis. In a multi-node deploy the piece you still need is a way to tell the *other* nodes that a policy changed: that is the [Redis invalidator](/duck-iam/advanced/redis-invalidator), which is a separate export from this adapter. Its `publish` can share this connection; its `subscribe` needs one of its own.
 
 ## What it stores
 
@@ -427,14 +427,14 @@ await adapter.getSubjectScopedRoles('alice')  // [{ role: 'admin', scope: 'org-1
 ```
 
 <Callout tone="warning" title="SEC-059: `getSubjectRoles` returns unscoped roles only">
-  Until 2.1.0 this adapter collapsed scoped and unscoped assignments into one list, so a role granted only for `org-1` was visible in every scope and the same subject decided differently here than under the memory or file adapter. It now skips any member with a non-empty scope tail. If you build your own Redis layout, keep that split: see [Custom adapter](/duck-iam/integrations/adapters/custom#subject-store).
+  Until 2.1.0 this adapter collapsed scoped and unscoped assignments into one list, so a role granted only for `org-1` was visible in every scope and the same subject decided differently here than under the memory or file adapter. It now skips any member with a non-empty scope tail. If you build your own Redis layout, keep that split: see [Custom adapter](/duck-iam/adapters/custom#subject-store).
 </Callout>
 
 `revokeRole` without a scope removes every member whose decoded role matches, at any scope. With a scope it removes only that pair.
 
 **`updateAssignmentScope` needs `eval`, and moves exactly the grant it names in one Lua script.** The script runs on the master of the key, so it is atomic across processes. It adds the moved grant, then removes the old one, and returns `false` with nothing written for a grant that is not held. A move to the scope the grant already has writes nothing. A client without `eval`, such as the node-redis and Upstash wrappers above, or a server that refuses `EVAL`, gets `IAM_ENGINE_SCOPE_MOVE_FAILED` with `reason: 'no-eval'` and nothing written. Give the wrapper an `eval` and the Redis user `+eval`. Failing that, revoke the grant with its scope named, never with none, which takes the role at every scope, a scoped ban included, and then grant it at the new scope. The moved grant then comes last in `getSubjectScopedRoles`. An unscoped grant has no scope to name, so without `eval` it has no safe move: its revoke takes the role at every scope. A reply other than 0 or 1 throws the same code with `reason: 'unread'`; the script ran whole or not at all, so read the subject's grants to see which. Separate commands are not safe in any order: removed first, a failed add lifts a ban with nothing to say so, and added first, taking the add back when the old grant went meanwhile can remove the same grant another process just made. It checks the role is stored before and after, as `assignRole` does. Before 6.1.0 the adapter had no such method, and the engine moved a grant as `revokeRole` + `assignRole` after reads of its own, which follow `scaleReads`. A revoke with no scope removes the role at every scope, so moving an unscoped grant also took a scoped grant of that role, a ban a replica had not seen yet included. The adapter also declares `storesGrantWindows: false`, as a member holds a role and a scope only.
 
-`IamAdapter.IAssignOptions` (`startsAt` / `expiresAt` / per-grant `attributes`) is likewise not implemented, and `assignRole` **throws** on those options rather than accepting the grant and dropping them: a break-glass grant issued with a one-hour expiry against an adapter that discards it is permanent. Grants in Redis never expire on their own and scoped roles from this adapter carry no `attributes`. Use the [Drizzle adapter](/duck-iam/integrations/adapters/drizzle#temporal-grants-and-per-grant-attributes) if you need either.
+`IamAdapter.IAssignOptions` (`startsAt` / `expiresAt` / per-grant `attributes`) is likewise not implemented, and `assignRole` **throws** on those options rather than accepting the grant and dropping them: a break-glass grant issued with a one-hour expiry against an adapter that discards it is permanent. Grants in Redis never expire on their own and scoped roles from this adapter carry no `attributes`. Use the [Drizzle adapter](/duck-iam/adapters/drizzle#temporal-grants-and-per-grant-attributes) if you need either.
 
 `assignRole` also refuses a role the hash does not hold, and refuses `scope: ''` and `scope: '*'` on a grant. The empty string is exactly how this encoding spells "no scope", so an empty scope would decode as a global grant; `'*'` is matched literally, so a grant stored there would answer only a request whose own scope is the string `"*"`. A lookup such as `revokeRole` still accepts `'*'`, so an operator can delete rows written before the guard existed; `''` is refused there too.
 
@@ -455,7 +455,7 @@ await tenant2.getPolicy('p1') // null
 </Callout>
 
 <Callout tone="warning" title="CAVEAT-1: prefix the invalidator channel too">
-  Sharing a Redis instance across tenants means sharing its pub/sub keyspace. The [Redis invalidator](/duck-iam/integrations/invalidators/redis) publishes on a single default channel, so tenant A's invalidate wipes tenant B's caches unless you pass `tenantId`, which prefixes the channel as `duck-iam:invalidate:tenant:${tenantId}`. Pair it with `secret`; unsigned, anyone with PUBLISH rights can flush the fleet.
+  Sharing a Redis instance across tenants means sharing its pub/sub keyspace. The [Redis invalidator](/duck-iam/advanced/redis-invalidator) publishes on a single default channel, so tenant A's invalidate wipes tenant B's caches unless you pass `tenantId`, which prefixes the channel as `duck-iam:invalidate:tenant:${tenantId}`. Pair it with `secret`; unsigned, anyone with PUBLISH rights can flush the fleet.
 </Callout>
 
 ## Errors
@@ -569,8 +569,8 @@ Give the tests a Redis of their own, or a `keyPrefix` per test run on a shared o
 
 ## See also
 
-- [Adapters overview](/duck-iam/integrations/adapters) for how the four stores fit together
-- [Redis invalidator](/duck-iam/integrations/invalidators/redis) for the cross-node cache invalidation channel
-- [Custom adapter](/duck-iam/integrations/adapters/custom) for the full interface contract and the compliance suite
+- [Adapters overview](/duck-iam/adapters) for how the four stores fit together
+- [Redis invalidator](/duck-iam/advanced/redis-invalidator) for the cross-node cache invalidation channel
+- [Custom adapter](/duck-iam/adapters/custom) for the full interface contract and the compliance suite
 - [Caching](/duck-iam/advanced/engine/caching) for what the engine keeps in process on top of this adapter
-- [Memory adapter](/duck-iam/integrations/adapters/memory) for the single-instance alternative
+- [Memory adapter](/duck-iam/adapters/memory) for the single-instance alternative

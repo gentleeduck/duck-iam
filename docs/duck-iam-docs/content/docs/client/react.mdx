@@ -180,7 +180,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
 }
 ```
 
-Under Cache Components (`cacheComponents: true`), a layout that reads the session outside `<Suspense>` fails to build. Next's error also offers `"use cache"`: do not take it for the map. `"use cache"` and `unstable_cache` keep one user's map, a revoked grant included, for their cache life. See [getIamPermissions](/duck-iam/integrations/server/next#getiampermissions). Up to 6.0.0 this sample read the session outside `<Suspense>`, and `lib/access.tsx` had no `'use client'`.
+Under Cache Components (`cacheComponents: true`), a layout that reads the session outside `<Suspense>` fails to build. Next's error also offers `"use cache"`: do not take it for the map. `"use cache"` and `unstable_cache` keep one user's map, a revoked grant included, for their cache life. See [getIamPermissions](/duck-iam/server/next#getiampermissions). Up to 6.0.0 this sample read the session outside `<Suspense>`, and `lib/access.tsx` had no `'use client'`.
 
 The provider builds its context value inside a `useMemo` keyed on the `permissions` reference. `can` closes over the map, builds the key with `iamBuildPermissionKey`, and reads it through `iamPermissionGranted`, which requires the literal boolean `true`; `cannot` is `!can(...)`.
 
@@ -230,7 +230,7 @@ The context default is not a permissive stub, and it is not a uniform deny eithe
 | `'development'` | throws | throws | throws | throws |
 | anything else, or no `process` | `false` | `true` | `[]` | `false` |
 
-It throws the coded `IamError` `IAM_CLIENT_PROVIDER_MISSING`, and `meta.detail` names the fix: wrap the tree in `<AccessProvider permissions={...}>`, or use `createIamPermissionChecker()`. A silent deny looks exactly like a correctly-configured user with no permissions, which is why development is loud - Vue [always throws](/duck-iam/integrations/client/vue#useaccess) for the same wiring bug, and React was aligned to it.
+It throws the coded `IamError` `IAM_CLIENT_PROVIDER_MISSING`, and `meta.detail` names the fix: wrap the tree in `<AccessProvider permissions={...}>`, or use `createIamPermissionChecker()`. A silent deny looks exactly like a correctly-configured user with no permissions, which is why development is loud - Vue [always throws](/duck-iam/client/vue#useaccess) for the same wiring bug, and React was aligned to it.
 
 Only the literal string `'development'` throws. `isDevelopment` walks `process` with checked `Reflect.get` steps rather than asserting a shape, because `process` in a browser bundle is whatever the bundler shimmed - possibly an object with no `env`. A raw-browser bundle that never shimmed it denies rather than throwing out of a render.
 
@@ -404,7 +404,7 @@ A map that never arrived, such as a JSON `null` body or an `undefined` prop, rea
 
 ### iamBuildPermissionKey, iamAllowedActions, iamHasAnyOn
 
-Re-exported from this entry point so a React-only app needs no second import. Same functions, same escaping - see the [PermissionMap reference](/duck-iam/integrations/client/permission-map#iambuildpermissionkey).
+Re-exported from this entry point so a React-only app needs no second import. Same functions, same escaping - see the [PermissionMap reference](/duck-iam/client/permission-map#iambuildpermissionkey).
 
 ```ts
 import { iamBuildPermissionKey } from '@gentleduck/iam/client/react'
@@ -476,7 +476,7 @@ In the App Router, `router.refresh()` re-runs the layout and produces a new map.
 </Steps>
 
 <Callout tone="warning" title="Server-side checks do not go through this client">
-For a check inside a Server Component, Server Action, or route handler, call the engine - `checkIamAccessWith` or `createIamSubjectCan` - rather than reading a client map, and pass the record: `checkIamAccessWith(engine, userId, 'delete', 'post', { resourceId: post.id, attributes: { status: post.status } })`. A check with the id alone skips a deny on the record's attributes, so an admin deletes a locked post. If a server path must read a map, batch that row's `resourceId` and `attributes` in it. See the [Next.js integration](/duck-iam/integrations/server/next).
+For a check inside a Server Component, Server Action, or route handler, call the engine - `checkIamAccessWith` or `createIamSubjectCan` - rather than reading a client map, and pass the record: `checkIamAccessWith(engine, userId, 'delete', 'post', { resourceId: post.id, attributes: { status: post.status } })`. A check with the id alone skips a deny on the record's attributes, so an admin deletes a locked post. If a server path must read a map, batch that row's `resourceId` and `attributes` in it. See the [Next.js integration](/duck-iam/server/next).
 </Callout>
 
 ## Errors and fail-closed
@@ -536,8 +536,8 @@ Build test maps with [`iamBuildPermissionKey`](#iambuildpermissionkey-iamallowed
 
 ## See also
 
-- [PermissionMap reference](/duck-iam/integrations/client/permission-map) - key formats and partial maps
-- [Client overview](/duck-iam/integrations/client) - server-to-client sync and refresh
-- [Next.js integration](/duck-iam/integrations/server/next) - `getIamPermissions` and server-side checks
-- [Vue client](/duck-iam/integrations/client/vue) - the same model, different reactivity
-- [Vanilla JS client](/duck-iam/integrations/client/vanilla) - for non-React subtrees
+- [PermissionMap reference](/duck-iam/client/permission-map) - key formats and partial maps
+- [Client overview](/duck-iam/client) - server-to-client sync and refresh
+- [Next.js integration](/duck-iam/server/next) - `getIamPermissions` and server-side checks
+- [Vue client](/duck-iam/client/vue) - the same model, different reactivity
+- [Vanilla JS client](/duck-iam/client/vanilla) - for non-React subtrees

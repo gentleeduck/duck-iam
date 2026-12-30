@@ -154,7 +154,7 @@ describe("the invalidator page's ioredis wrapper", () => {
 
   it('is the one this file runs, line for line', () => {
     const repo = join(import.meta.dirname, '../../../../../..')
-    const page = readFileSync(join(repo, 'docs/duck-iam-docs/content/docs/integrations/invalidators/redis.mdx'), 'utf8')
+    const page = readFileSync(join(repo, 'docs/duck-iam-docs/content/docs/advanced/redis-invalidator.mdx'), 'utf8')
     const copy = readFileSync(join(import.meta.dirname, 'redis-invalidator-shared-connection.test.ts'), 'utf8')
     expect(logicOf(page).length).toBeGreaterThan(500)
     expect(logicOf(copy)).toBe(logicOf(page))

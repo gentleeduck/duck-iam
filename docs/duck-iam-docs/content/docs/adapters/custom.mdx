@@ -527,7 +527,7 @@ The suites assert the contracts above with a real sequence of calls:
 - attributes: `{}` by default, merge keeps existing keys, overwriting a key replaces it, a list or a record is replaced whole, subjects are isolated from one another
 - a failing store, when you pass `failingStore`: each write rejects
 
-The HTTP adapter's compliance test is worth reading if you are building a remote store: it wires a reference REST server that the adapter is held against, which is also the clearest specification of the [HTTP wire protocol](/duck-iam/integrations/adapters/http#wire-protocol).
+The HTTP adapter's compliance test is worth reading if you are building a remote store: it wires a reference REST server that the adapter is held against, which is also the clearest specification of the [HTTP wire protocol](/duck-iam/adapters/http#wire-protocol).
 
 ## Checklist
 
@@ -567,7 +567,7 @@ If you ship the adapter as a package, name it `@your-scope/iam-adapter-<backend>
 
 ## See also
 
-- [Adapters overview](/duck-iam/integrations/adapters) for how the stores fit together
-- [Memory adapter](/duck-iam/integrations/adapters/memory) as the reference implementation to diff against
-- [HTTP adapter](/duck-iam/integrations/adapters/http) for the remote-store wire protocol
+- [Adapters overview](/duck-iam/adapters) for how the stores fit together
+- [Memory adapter](/duck-iam/adapters/memory) as the reference implementation to diff against
+- [HTTP adapter](/duck-iam/adapters/http) for the remote-store wire protocol
 - [Caching](/duck-iam/advanced/engine/caching) for what the engine caches on top of your adapter

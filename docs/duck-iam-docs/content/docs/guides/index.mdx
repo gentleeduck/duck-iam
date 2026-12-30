@@ -391,7 +391,7 @@ export const DELETE = withIamAccess(
 Since 2.1.0 `withIamAccess` throws at construction when `getUserId` is omitted, and the Hono helpers read only `c.get('userId')` - there is no `x-user-id` header fallback on any framework. A raw request header is spoofable with one `curl`. Derive identity from a cookie session, a JWT your middleware verified, or mTLS. See [production hardening](/duck-iam/guides/production).
 </Callout>
 
-Per-framework detail: [express](/duck-iam/integrations/server/express), [hono](/duck-iam/integrations/server/hono), [nest](/duck-iam/integrations/server/nest), [next](/duck-iam/integrations/server/next).
+Per-framework detail: [express](/duck-iam/server/express), [hono](/duck-iam/server/hono), [nest](/duck-iam/server/nest), [next](/duck-iam/server/next).
 
 ## Step 9: send a permission map to the client
 
@@ -428,7 +428,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
 }
 ```
 
-Under Cache Components (`cacheComponents: true`), a layout that reads the session outside `<Suspense>` fails to build. Next's error also offers `"use cache"`: do not take it for the map, which would then keep one user's map, a revoked grant included, for its cache life. See [getIamPermissions](/duck-iam/integrations/server/next#getiampermissions).
+Under Cache Components (`cacheComponents: true`), a layout that reads the session outside `<Suspense>` fails to build. Next's error also offers `"use cache"`: do not take it for the map, which would then keep one user's map, a revoked grant included, for its cache life. See [getIamPermissions](/duck-iam/server/next#getiampermissions).
 
 ```ts title="src/lib/access-client.tsx"
 'use client'
@@ -463,7 +463,7 @@ export function PostActions() {
 }
 ```
 
-`createIamAccessControl(React)` takes the host React module as an argument so the package never bundles its own copy. `permissions()` refuses batches over 1024 checks - that is a caller bug, and it throws rather than failing closed. See [permission map](/duck-iam/integrations/client/permission-map) and [React client](/duck-iam/integrations/client/react).
+`createIamAccessControl(React)` takes the host React module as an argument so the package never bundles its own copy. `permissions()` refuses batches over 1024 checks - that is a caller bug, and it throws rather than failing closed. See [permission map](/duck-iam/client/permission-map) and [React client](/duck-iam/client/react).
 
 ## Debugging with explain
 

@@ -471,7 +471,7 @@ async function operatorMayAct(session: Sessions.Me, targetId: string, scope: str
 
 Pass `identity.id` from `resolveSession` as `targetId`. It is the ID the store holds, while `session.identityId` keeps whatever spelling the start was given. When the check refuses, the handler revokes the session with `auth.sessions.revokeByHash(session.id)` and answers 401, so the impersonation stays ended even if the ban is lifted later. Up to duck-auth 5.18.0 signing the operator out everywhere did not end an impersonation they held.
 
-A gate that is not a rule sees none of this. The admin router's `authorize`, or any check of the session's role, reads the role of the target, so an operator acting as an admin passes it. Refuse a session with `actingAs` set in such a gate yourself, as the [admin router samples](/duck-iam/integrations/server/express#admin-router) do.
+A gate that is not a rule sees none of this. The admin router's `authorize`, or any check of the session's role, reads the role of the target, so an operator acting as an admin passes it. Refuse a session with `actingAs` set in such a gate yourself, as the [admin router samples](/duck-iam/server/express#admin-router) do.
 
 `impersonate()` also takes an `iamDecisionId`: your own id for the decision, kept on the `identity.impersonated` event so an audit can find it. duck-iam's hooks see only the projected subject, which is the customer, so log `subject.attributes.operatorId` beside `subject.id`, as the [production hook set](/duck-iam/guides/production#recommended-hook-set) does.
 

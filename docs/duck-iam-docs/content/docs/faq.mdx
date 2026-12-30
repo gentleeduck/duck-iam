@@ -57,7 +57,7 @@ No. A client reads a map of answers the server already gave, in a browser the us
 
 ## Where should the subject id come from?
 
-From a session or a token your server verified, never from a header such as `x-user-id`. No wrapper reads one. See [identity sourcing](/duck-iam/guides/production#identity-sourcing).
+From a session or a token your server verified, never from a header such as `x-user-id`. No wrapper reads one. See [identity sourcing](/duck-iam/guides/production#identity-sourcing-never-trust-client-headers).
 
 ## Does every check hit my database?
 

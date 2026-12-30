@@ -278,7 +278,7 @@ Five caches sit in front of the adapter. Four of them hold a single entry; only 
 
 `engine.admin.*` writes invalidate the right caches automatically. Manual control is on the `engine.cache` facet: `invalidate()`, `invalidatePolicies()`, `invalidateRoles(roleId?)`, `invalidateSubject(subjectId)`, each taking an optional `{ broadcast?: boolean }`. `engine.stats.get()` reports hits, misses, and size per cache.
 
-In a multi-instance deployment, wire an `invalidator` so every node drops its caches when any node writes. Without one, a node can serve a decision from a stale policy set for up to `cacheTTL`. See [caching](/duck-iam/advanced/engine/caching) and the [Redis invalidator](/duck-iam/integrations/invalidators/redis).
+In a multi-instance deployment, wire an `invalidator` so every node drops its caches when any node writes. Without one, a node can serve a decision from a stale policy set for up to `cacheTTL`. See [caching](/duck-iam/advanced/engine/caching) and the [Redis invalidator](/duck-iam/advanced/redis-invalidator).
 
 ## Tracing with explain()
 

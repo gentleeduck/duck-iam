@@ -200,7 +200,7 @@ So an invalidation always wins over the build it raced. `invalidate-roles-inflig
 
 ## Multi-instance deployments
 
-Every cache is per engine. Two engines in one process keep their own, and a write through one leaves the other serving stale decisions until its TTL expires. A Next app makes that easy to miss: it bundles the module that builds the engine once for each of the proxy, the Pages Router and the App Router, and under Turbopack again for server components and actions, so each gets an engine of its own. Keep one engine per process on `globalThis`, as the [Next setup](/duck-iam/integrations/server/next#setup) shows. In a multi-node deployment, one node's `engine.admin` write leaves the other nodes serving stale decisions until their TTL expires. Three ways out, in increasing order of effort.
+Every cache is per engine. Two engines in one process keep their own, and a write through one leaves the other serving stale decisions until its TTL expires. A Next app makes that easy to miss: it bundles the module that builds the engine once for each of the proxy, the Pages Router and the App Router, and under Turbopack again for server components and actions, so each gets an engine of its own. Keep one engine per process on `globalThis`, as the [Next setup](/duck-iam/server/next#set-up) shows. In a multi-node deployment, one node's `engine.admin` write leaves the other nodes serving stale decisions until their TTL expires. Three ways out, in increasing order of effort.
 
 <Callout tone="info" title="Short TTL is the zero-configuration answer">
   `cacheTTL: 5` bounds staleness to five seconds at the cost of more adapter
@@ -229,7 +229,7 @@ process.once('SIGTERM', () => {
 })
 ```
 
-The Redis helper filters an instance's own events back out by instance ID, so a node never re-applies what it just published. See [the Redis invalidator](/duck-iam/integrations/invalidators/redis) for the channel, envelope format and signing.
+The Redis helper filters an instance's own events back out by instance ID, so a node never re-applies what it just published. See [the Redis invalidator](/duck-iam/advanced/redis-invalidator) for the channel, envelope format and signing.
 
 The contract is small enough to implement over any bus:
 
@@ -306,4 +306,4 @@ If memory is tight, lower `maxCacheSize` and let LRU eviction keep the hot subje
 - [Engine methods](/duck-iam/advanced/engine/methods)
 - [Admin API](/duck-iam/advanced/engine/admin)
 - [Compiled table](/duck-iam/advanced/engine/compiled)
-- [Redis invalidator](/duck-iam/integrations/invalidators/redis)
+- [Redis invalidator](/duck-iam/advanced/redis-invalidator)

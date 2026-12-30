@@ -4,7 +4,7 @@ description: Exact shape of the permission map, its four key formats, escaping r
 section: Client
 ---
 
-The permission map is the contract between the server and every duck-iam client: the types, the four key formats, the escaping rules, why the map you actually get is *partial*, and how a lookup fails closed. Read [client overview](/duck-iam/integrations/client) first for the surrounding flow.
+The permission map is the contract between the server and every duck-iam client: the types, the four key formats, the escaping rules, why the map you actually get is *partial*, and how a lookup fails closed. Read [client overview](/duck-iam/client) first for the surrounding flow.
 
 <Callout tone="warning" title="A client check is advisory, never authorisation">
 `can()` reads a map the user can edit, so it decides what to render, nothing more. Authorize the request the button fires on the server; see [the client overview](/duck-iam/client).
@@ -232,7 +232,7 @@ client.can('update', 'post', 'post-42', 'org-1') // matches '@org-1:update:post:
 
 ## Staleness
 
-The map is a snapshot. It carries no timestamp, no version, and no subject id, so nothing in it can tell a client that it is out of date. Refresh it after a role grant or revoke, a scope change, a policy or role edit, or an attribute change a condition reads. Each client's refresh path is listed under [staleness and refresh](/duck-iam/integrations/client#staleness-and-refresh).
+The map is a snapshot. It carries no timestamp, no version, and no subject id, so nothing in it can tell a client that it is out of date. Refresh it after a role grant or revoke, a scope change, a policy or role edit, or an attribute change a condition reads. Each client's refresh path is listed under [staleness and refresh](/duck-iam/client#staleness-and-refresh).
 
 If you need staleness to be detectable, wrap the map in your own envelope on your endpoint - `{ issuedAt, subjectId, permissions }` - and compare `subjectId` on hydration. The clients take the bare map, so unwrap before handing it over.
 
@@ -247,9 +247,9 @@ If you need staleness to be detectable, wrap the map in your own envelope on you
 
 ## See also
 
-- [Client overview](/duck-iam/integrations/client) - how the map reaches the browser
-- [Vanilla JS client](/duck-iam/integrations/client/vanilla)
-- [React client](/duck-iam/integrations/client/react)
-- [Vue client](/duck-iam/integrations/client/vue)
+- [Client overview](/duck-iam/client) - how the map reaches the browser
+- [Vanilla JS client](/duck-iam/client/vanilla)
+- [React client](/duck-iam/client/react)
+- [Vue client](/duck-iam/client/vue)
 - [Engine modes](/duck-iam/advanced/engine/modes) - why the return type differs by mode
 - [Types reference](/duck-iam/types) - the full namespace map

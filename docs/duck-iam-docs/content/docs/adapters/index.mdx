@@ -10,13 +10,13 @@ An adapter is the only thing `IamEngine` requires. It is a plain object implemen
 
 | Adapter | Subpath | Use case | Persistence | Peer dependency |
 |---|---|---|---|---|
-| [Memory](/duck-iam/integrations/adapters/memory) | `@gentleduck/iam/adapters/memory` | tests, prototypes | none, in-process | none |
-| [File](/duck-iam/integrations/adapters/file) | `@gentleduck/iam/adapters/file` | CLIs, dev fixtures, single-process apps | one JSON file | none, you pass the `fs` driver |
-| [Prisma](/duck-iam/integrations/adapters/prisma) | `@gentleduck/iam/adapters/prisma` | production on Prisma | Postgres, MySQL or SQLite | none, you pass the client |
-| [Drizzle](/duck-iam/integrations/adapters/drizzle) | `@gentleduck/iam/adapters/drizzle` | production on Drizzle | Postgres, MySQL, SQLite | `drizzle-orm` |
-| [Redis](/duck-iam/integrations/adapters/redis) | `@gentleduck/iam/adapters/redis` | distributed deployments | Redis hashes and sets | none, you pass the client |
-| [HTTP](/duck-iam/integrations/adapters/http) | `@gentleduck/iam/adapters/http` | a central authorization service | remote, whatever it fronts | none, uses `fetch` |
-| [Custom](/duck-iam/integrations/adapters/custom) | your package | anything else | your choice | your choice |
+| [Memory](/duck-iam/adapters/memory) | `@gentleduck/iam/adapters/memory` | tests, prototypes | none, in-process | none |
+| [File](/duck-iam/adapters/file) | `@gentleduck/iam/adapters/file` | CLIs, dev fixtures, single-process apps | one JSON file | none, you pass the `fs` driver |
+| [Prisma](/duck-iam/adapters/prisma) | `@gentleduck/iam/adapters/prisma` | production on Prisma | Postgres, MySQL or SQLite | none, you pass the client |
+| [Drizzle](/duck-iam/adapters/drizzle) | `@gentleduck/iam/adapters/drizzle` | production on Drizzle | Postgres, MySQL, SQLite | `drizzle-orm` |
+| [Redis](/duck-iam/adapters/redis) | `@gentleduck/iam/adapters/redis` | distributed deployments | Redis hashes and sets | none, you pass the client |
+| [HTTP](/duck-iam/adapters/http) | `@gentleduck/iam/adapters/http` | a central authorization service | remote, whatever it fronts | none, uses `fetch` |
+| [Custom](/duck-iam/adapters/custom) | your package | anything else | your choice | your choice |
 
 Every one of them also exports a lowercase factory (`iamMemoryAdapter`, `iamFileAdapter`, `iamPrismaAdapter`, `iamDrizzleAdapter`, `iamRedisAdapter`, `iamHttpAdapter`) for callers who prefer functions to `new`. The factories take the same arguments as the constructors.
 
@@ -123,7 +123,7 @@ What the engine does when an optional method is missing:
 - **`getSubjectGrantBoundary` absent** - the engine caches the subject for the full `cacheTTL` instead of capping the entry at the next grant transition.
 - **`withClient` absent** - `engine.withTransaction(tx)` **throws** the coded `IAM_ENGINE_ADAPTER_NOT_TRANSACTIONAL`, rather than silently writing outside the caller's transaction.
 
-Which adapter implements what is declared once, in `src/adapters/__compliance__/optional-support.ts`, and checked against the real prototypes by `optional-method-matrix.test.ts` - so a method that disappears turns a row red instead of turning asserting tests into skipped ones. [Choosing an adapter](/duck-iam/integrations/adapters/comparison) reproduces the table.
+Which adapter implements what is declared once, in `src/adapters/__compliance__/optional-support.ts`, and checked against the real prototypes by `optional-method-matrix.test.ts` - so a method that disappears turns a row red instead of turning asserting tests into skipped ones. [Choosing an adapter](/duck-iam/adapters/comparison) reproduces the table.
 
 ### Thrown errors
 
@@ -180,7 +180,7 @@ Adapters are behind two cache layers, which is why a warm process barely touches
     LIST --> EVAL
     EVAL --> DEC["Decision"]`} />
 
-Both the subject LRU (`maxCacheSize`, default `1000` entries) and the policy/role caches expire after `cacheTTL` seconds (default `60`; `0` disables caching entirely and makes every call hit the adapter). Writes through `engine.admin` invalidate the matching cache immediately, so an adapter never has to publish anything itself - unless you run more than one process, in which case wire the [Redis invalidator](/duck-iam/integrations/invalidators/redis).
+Both the subject LRU (`maxCacheSize`, default `1000` entries) and the policy/role caches expire after `cacheTTL` seconds (default `60`; `0` disables caching entirely and makes every call hit the adapter). Writes through `engine.admin` invalidate the matching cache immediately, so an adapter never has to publish anything itself - unless you run more than one process, in which case wire the [Redis invalidator](/duck-iam/advanced/redis-invalidator).
 
 That reaches only the engine's own caches. No admin write, invalidator or `engine.cache.*` call reaches a cache inside the adapter or in front of it, such as a read cache in a custom adapter or a proxy before an HTTP store. Such a cache must be cleared on every node by every write, a write outside `engine.admin` included, or a revoke keeps granting for its TTL plus `cacheTTL`. A write made outside `engine.admin` also reaches the engine's caches only through an `engine.cache` call, such as `engine.cache.invalidate()`, or when `cacheTTL` runs out.
 
@@ -199,15 +199,15 @@ const engine = new IamEngine({ adapter, defaultEffect: 'deny' })
 const allowed = await engine.can('user-1', 'read', { type: 'post', attributes: {} })
 ```
 
-Swapping `IamMemoryAdapter` for `IamDrizzleAdapter` changes those two lines and nothing else. [Choosing an adapter](/duck-iam/integrations/adapters/comparison) walks the trade-offs.
+Swapping `IamMemoryAdapter` for `IamDrizzleAdapter` changes those two lines and nothing else. [Choosing an adapter](/duck-iam/adapters/comparison) walks the trade-offs.
 
 ## Verifying an adapter
 
-Every shipped adapter runs the same vitest matrix, `runAdapterCompliance(name, factory, { supports })`, which pins the cross-backend contract: empty stores return `[]` and `null`, saves upsert, deletes are idempotent, `deleteRole` cascades, `getSubjectRoles` returns only unscoped roles, `getSubjectScopedRoles` returns only scoped ones, revoke with a scope removes just that grant while revoke without one removes them all, and `setSubjectAttributes` merges rather than replaces. `supports` declares which optional methods you implement; clauses for the rest are skipped. A second suite, `runEngineCapabilityCompliance`, runs the same behaviour one rung up through `engine.admin`, where the fallbacks live. See [Custom adapter](/duck-iam/integrations/adapters/custom).
+Every shipped adapter runs the same vitest matrix, `runAdapterCompliance(name, factory, { supports })`, which pins the cross-backend contract: empty stores return `[]` and `null`, saves upsert, deletes are idempotent, `deleteRole` cascades, `getSubjectRoles` returns only unscoped roles, `getSubjectScopedRoles` returns only scoped ones, revoke with a scope removes just that grant while revoke without one removes them all, and `setSubjectAttributes` merges rather than replaces. `supports` declares which optional methods you implement; clauses for the rest are skipped. A second suite, `runEngineCapabilityCompliance`, runs the same behaviour one rung up through `engine.admin`, where the fallbacks live. See [Custom adapter](/duck-iam/adapters/custom).
 
 ## See also
 
-- [Choosing an adapter](/duck-iam/integrations/adapters/comparison) - feature matrix, decision tree, FAQ
-- [Custom adapter](/duck-iam/integrations/adapters/custom) - implement the interface for any backend
+- [Choosing an adapter](/duck-iam/adapters/comparison) - feature matrix, decision tree, FAQ
+- [Custom adapter](/duck-iam/adapters/custom) - implement the interface for any backend
 - [Caching](/duck-iam/advanced/engine/caching) - what the engine keeps in front of your adapter
 - [Admin API](/duck-iam/advanced/engine/admin) - the write path that calls these methods

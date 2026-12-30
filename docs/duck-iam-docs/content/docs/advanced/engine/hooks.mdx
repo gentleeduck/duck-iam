@@ -301,7 +301,7 @@ new IamEngine({
 })
 ```
 
-`failOpen` is the alert to build first. A rising fail-open rate means the policy set stopped covering requests it used to cover - a broken adapter, a mass deletion, rules dropped for throwing - and the boolean verdict alone hides that completely. Available since 2.1.0, alongside the matching counter in [the metrics aggregator](/duck-iam/integrations/observability/metrics).
+`failOpen` is the alert to build first. A rising fail-open rate means the policy set stopped covering requests it used to cover - a broken adapter, a mass deletion, rules dropped for throwing - and the boolean verdict alone hides that completely. Available since 2.1.0, alongside the matching counter in [the metrics aggregator](/duck-iam/advanced/metrics).
 
 The hook is genuinely free when unwired: the engine only captures `performance.now()` at the start of an evaluation if `onMetrics`, `afterEvaluate` or `onDeny` is set, so the cost of leaving them off is three property checks.
 
@@ -356,5 +356,5 @@ Under `withTransaction` events buffer alongside the invalidations and drain on `
 
 - [Engine methods](/duck-iam/advanced/engine/methods)
 - [Development vs production mode](/duck-iam/advanced/engine/modes)
-- [Metrics aggregator](/duck-iam/integrations/observability/metrics)
+- [Metrics aggregator](/duck-iam/advanced/metrics)
 - [Explain and debug](/duck-iam/advanced/explain)

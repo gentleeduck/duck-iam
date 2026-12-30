@@ -7,7 +7,7 @@ section: Client
 duck-iam ships three browser clients that all consume the same artefact: a flat permission map produced on the server by `engine.permissions()`. This page covers the shared model - how the map is produced, sent, read, and refreshed - and points at the per-framework pages for the exact exports.
 
 <Callout tone="warning" title="A client check is advisory, never authorisation">
-None of these clients contains an evaluator. They read a snapshot of decisions a server already made, serialised over the wire, held in a browser the user controls - every value in it can be edited from a devtools console. `can()` decides what to render. The request the button fires must be authorized again on the server, by the engine, against the live policy set. See [server integrations](/duck-iam/integrations/server).
+None of these clients contains an evaluator. They read a snapshot of decisions a server already made, serialised over the wire, held in a browser the user controls - every value in it can be edited from a devtools console. `can()` decides what to render. The request the button fires must be authorized again on the server, by the engine, against the live policy set. See [server integrations](/duck-iam/server).
 </Callout>
 
 ## When to use it
@@ -18,7 +18,7 @@ None of these clients contains an evaluator. They read a snapshot of decisions a
 
 ### When not to use it
 
-- Authorising a mutation. That belongs to a [server integration](/duck-iam/integrations/server).
+- Authorising a mutation. That belongs to a [server integration](/duck-iam/server).
 - Decisions that depend on live resource attributes the server did not see when it built the map. A flattened boolean cannot answer "can I edit *this* draft" unless you batched a check with that `resourceId` and the draft's `attributes`.
 - Decisions over an unbounded key space. Do not pre-generate every `(action, resource, id)` triple; batch only what the current view renders.
 
@@ -34,9 +34,9 @@ The React and Vue clients take your framework's own module as an argument, so th
 
 | Framework | Page | Subpath | Entry export |
 | --- | --- | --- | --- |
-| React | [React client](/duck-iam/integrations/client/react) | `@gentleduck/iam/client/react` | `createIamAccessControl(React)` |
-| Vue 3 | [Vue client](/duck-iam/integrations/client/vue) | `@gentleduck/iam/client/vue` | `createIamVueAccess(vue)` |
-| Anything else | [Vanilla JS client](/duck-iam/integrations/client/vanilla) | `@gentleduck/iam/client/vanilla` | `IamAccessClient` |
+| React | [React client](/duck-iam/client/react) | `@gentleduck/iam/client/react` | `createIamAccessControl(React)` |
+| Vue 3 | [Vue client](/duck-iam/client/vue) | `@gentleduck/iam/client/vue` | `createIamVueAccess(vue)` |
+| Anything else | [Vanilla JS client](/duck-iam/client/vanilla) | `@gentleduck/iam/client/vanilla` | `IamAccessClient` |
 
 All three are factories or classes over the same map, not three implementations of a check.
 
@@ -124,7 +124,7 @@ See [engine methods](/duck-iam/advanced/engine/methods) for the full signature, 
 
 ## Serialisation across the wire
 
-The map is JSON-safe by construction: string keys, boolean values, no nesting. A route that serves it sends the map itself as the body, not wrapped as `{ permissions }`, since every client reads the body as the map: wrapped, every check denies with no error. Send it with `Cache-Control: private, no-store` and `Vary: Cookie, Authorization`, as the [generic helpers page](/duck-iam/integrations/server/generic#generate-a-permission-map) does: it is one user's map at a URL every user fetches, and a shared cache would hand it to the next.
+The map is JSON-safe by construction: string keys, boolean values, no nesting. A route that serves it sends the map itself as the body, not wrapped as `{ permissions }`, since every client reads the body as the map: wrapped, every check denies with no error. Send it with `Cache-Control: private, no-store` and `Vary: Cookie, Authorization`, as the [generic helpers page](/duck-iam/server/generic#generate-a-permission-map) does: it is one user's map at a URL every user fetches, and a shared cache would hand it to the next.
 
 ```json
 {
@@ -137,8 +137,8 @@ The map is JSON-safe by construction: string keys, boolean values, no nesting. A
 Three consequences worth knowing:
 
 - **Key order and identity are irrelevant.** The client never iterates for a `can` check, so re-serialising through a framework payload changes nothing.
-- **Escapes survive JSON.** A segment containing `:` is stored escaped (`read:doc\:42`), which appears in a JSON document as `"read:doc\\:42"`. Both `JSON.stringify` and `JSON.parse` round-trip it, and `can('read', 'doc:42')` rebuilds the same escaped key. The full rules are on the [PermissionMap reference](/duck-iam/integrations/client/permission-map).
-- **JSON-safe is not HTML-safe.** Keys carry ids and scopes, which can be text your users choose. `JSON.stringify` leaves a `</script>` in a key as it is, so a map written into a `<script>` tag with it can run script in another user's page. Write it with a serialiser that escapes `<`, as on the [vanilla page](/duck-iam/integrations/client/vanilla#ssr-and-non-browser-runtimes).
+- **Escapes survive JSON.** A segment containing `:` is stored escaped (`read:doc\:42`), which appears in a JSON document as `"read:doc\\:42"`. Both `JSON.stringify` and `JSON.parse` round-trip it, and `can('read', 'doc:42')` rebuilds the same escaped key. The full rules are on the [PermissionMap reference](/duck-iam/client/permission-map).
+- **JSON-safe is not HTML-safe.** Keys carry ids and scopes, which can be text your users choose. `JSON.stringify` leaves a `</script>` in a key as it is, so a map written into a `<script>` tag with it can run script in another user's page. Write it with a serialiser that escapes `<`, as on the [vanilla page](/duck-iam/client/vanilla#ssr-and-non-browser-runtimes).
 
 Do not hand-write map keys in application code. Build them with `iamBuildPermissionKey` or, better, let `can()` build them.
 
@@ -192,7 +192,7 @@ type Resource = 'post' | 'comment' | 'team' | 'billing'
 type Scope = 'org-1' | 'admin'
 ```
 
-All three clients accept a **partial** map (`IamClient.PartialPermissionMap`), which is what `engine.permissions()` returns: only the keys you batched. No cast is needed to hand a three-key map to a client typed over a large union. See [partial maps](/duck-iam/integrations/client/permission-map#partial-maps-are-the-normal-case).
+All three clients accept a **partial** map (`IamClient.PartialPermissionMap`), which is what `engine.permissions()` returns: only the keys you batched. No cast is needed to hand a three-key map to a client typed over a large union. See [partial maps](/duck-iam/client/permission-map#partial-maps-are-the-normal-case).
 
 The unions constrain the call sites, not the data. `allowedActions()` returns `string[]` on every client rather than `TAction[]`, because the keys it parses come from unvalidated server JSON and re-asserting the union there would hide a malformed map.
 
@@ -206,7 +206,7 @@ The rules are the same for all three clients; the mechanics differ per framework
 4. **Treat the empty map as the pre-hydration state.** Before hydration, everything denies. If that flashes, render a skeleton while `loading` is true rather than rendering the denied branch.
 5. **A client gate only hides.** It decides in the browser, so whatever reaches the browser for it to hide has reached every visitor: the content of an `<access-gate>` element is in the HTML, and the children a React Server Component passes to `<Can>` are in its payload, since it renders them before the gate runs. Put only controls inside a gate. Leave out on the server anything a user may not read, and in a Server Component decide there, with `checkIamAccess`.
 
-Framework specifics: [React SSR and hydration](/duck-iam/integrations/client/react#ssr-and-hydration), [Vue SSR](/duck-iam/integrations/client/vue#ssr-and-hydration), [vanilla in non-browser runtimes](/duck-iam/integrations/client/vanilla#ssr-and-non-browser-runtimes).
+Framework specifics: [React SSR and hydration](/duck-iam/client/react#ssr-and-hydration), [Vue SSR](/duck-iam/client/vue#ssr-and-hydration), [vanilla in non-browser runtimes](/duck-iam/client/vanilla#ssr-and-non-browser-runtimes).
 
 ## Errors and fail-closed
 
@@ -282,9 +282,9 @@ In the browser code, build the client with a map written in the test and check w
 
 ## See also
 
-- [PermissionMap reference](/duck-iam/integrations/client/permission-map) - key formats, escaping, partial maps
-- [React client](/duck-iam/integrations/client/react)
-- [Vue client](/duck-iam/integrations/client/vue)
-- [Vanilla JS client](/duck-iam/integrations/client/vanilla)
-- [Server integrations](/duck-iam/integrations/server) - where the map is produced
+- [PermissionMap reference](/duck-iam/client/permission-map) - key formats, escaping, partial maps
+- [React client](/duck-iam/client/react)
+- [Vue client](/duck-iam/client/vue)
+- [Vanilla JS client](/duck-iam/client/vanilla)
+- [Server integrations](/duck-iam/server) - where the map is produced
 - [Engine methods](/duck-iam/advanced/engine/methods) - `engine.permissions()` in full

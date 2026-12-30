@@ -22,7 +22,7 @@ Bad fits:
 - Any multi-process or multi-instance deployment, including serverless
 - Anywhere authorization state must survive a restart or be audited
 
-For production, move to [Prisma](/duck-iam/integrations/adapters/prisma), [Drizzle](/duck-iam/integrations/adapters/drizzle), or [Redis](/duck-iam/integrations/adapters/redis). If you only need state to survive a restart in a single process, the [File adapter](/duck-iam/integrations/adapters/file) is the smallest step up. In a Next app keep one engine on `globalThis` either way, as the [Next setup](/duck-iam/integrations/server/next#setup) shows: each bundle builds its own engine otherwise, and with this adapter each would have its own store.
+For production, move to [Prisma](/duck-iam/adapters/prisma), [Drizzle](/duck-iam/adapters/drizzle), or [Redis](/duck-iam/adapters/redis). If you only need state to survive a restart in a single process, the [File adapter](/duck-iam/adapters/file) is the smallest step up. In a Next app keep one engine on `globalThis` either way, as the [Next setup](/duck-iam/server/next#set-up) shows: each bundle builds its own engine otherwise, and with this adapter each would have its own store.
 
 ### Why it is test-only
 
@@ -33,7 +33,7 @@ For production, move to [Prisma](/duck-iam/integrations/adapters/prisma), [Drizz
 Three concrete reasons, beyond "it does not persist":
 
 1. **Restarts silently revert authorization state.** Nothing errors. The engine loads a seed that is months out of date and answers confidently. A revoked admin comes back.
-2. **Every instance diverges.** Two nodes behind a load balancer hold different stores, so the same request gets different answers depending on which one serves it. Neither the [Redis invalidator](/duck-iam/integrations/invalidators/redis) nor any cache setting helps - the *data* differs, not the cache.
+2. **Every instance diverges.** Two nodes behind a load balancer hold different stores, so the same request gets different answers depending on which one serves it. Neither the [Redis invalidator](/duck-iam/advanced/redis-invalidator) nor any cache setting helps - the *data* differs, not the cache.
 3. **There is no audit trail.** Admin writes leave no row, no timestamp, and no actor. When someone asks who granted a role, there is nothing to read.
 
 ## Install
@@ -253,7 +253,7 @@ The adapter implements the thirteen required methods plus two of the ten optiona
 | `getSubjectAttributes` on an unknown subject | Returns `{}`. |
 | `savePolicy` / `saveRole` | Upsert on `id`. |
 | `deletePolicy` / `deleteRole` | Idempotent; an unknown id resolves. `deleteRole` also removes every grant naming the role, and its id from every other role's `inherits`. |
-| `IAssignOptions` | `startsAt`, `expiresAt` and per-grant `attributes` are **refused**, not ignored: `assignRole` throws and names the option. Use the [Drizzle adapter](/duck-iam/integrations/adapters/drizzle) for temporal grants. |
+| `IAssignOptions` | `startsAt`, `expiresAt` and per-grant `attributes` are **refused**, not ignored: `assignRole` throws and names the option. Use the [Drizzle adapter](/duck-iam/adapters/drizzle) for temporal grants. |
 | Grant scopes | `scope: ''` is refused on assign and on revoke; `scope: '*'` is refused on a grant and accepted on a lookup. A scoped grant matches literally, so a row stored at `'*'` would answer only a request whose own scope is the string `"*"`. |
 | Unstored roles | `assignRole` refuses a role the store does not hold, with the same message every adapter uses. |
 | Attribute reads are copies | `getSubjectAttributes` returns a fresh object. It used to hand back the live internal bag, so a caller who read attributes and then edited what they were given rewrote the store - no write call, no validation, and nothing to invalidate a cache from. Arrays and flat records inside the bag are copied too. |
@@ -316,7 +316,7 @@ Test the denies as well as the allows: a ban that never fires passes every allow
 
 ## See also
 
-- [Adapters overview](/duck-iam/integrations/adapters) - the interface this adapter implements in full
-- [File adapter](/duck-iam/integrations/adapters/file) - the same shape with JSON persistence
-- [Custom adapter](/duck-iam/integrations/adapters/custom) - use this adapter as the reference to diff against
-- [Choosing an adapter](/duck-iam/integrations/adapters/comparison) - the feature matrix
+- [Adapters overview](/duck-iam/adapters) - the interface this adapter implements in full
+- [File adapter](/duck-iam/adapters/file) - the same shape with JSON persistence
+- [Custom adapter](/duck-iam/adapters/custom) - use this adapter as the reference to diff against
+- [Choosing an adapter](/duck-iam/adapters/comparison) - the feature matrix

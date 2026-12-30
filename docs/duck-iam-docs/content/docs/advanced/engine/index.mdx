@@ -23,7 +23,7 @@ The engine is one class with three facets hanging off it.
     ENG --> HOOKS["hooks: beforeEvaluate, afterEvaluate, onDeny, onError, onPolicyError, onMetrics, onMutation"]
     CACHEF --> INV["IInvalidator - cross-instance pub/sub"]`} />
 
-`EVAL` and `LIFE` stay flat on the instance because they are the hot path. `CACHEF`, `STATSF` and `ADMINF` are grouped nouns: `engine.cache.*`, `engine.stats.*`, `engine.admin.*`. `LOAD` is the five-cache loader layer described on [caching](/duck-iam/advanced/engine/caching); `AD` is whichever [adapter](/duck-iam/integrations/adapters) you passed in.
+`EVAL` and `LIFE` stay flat on the instance because they are the hot path. `CACHEF`, `STATSF` and `ADMINF` are grouped nouns: `engine.cache.*`, `engine.stats.*`, `engine.admin.*`. `LOAD` is the five-cache loader layer described on [caching](/duck-iam/advanced/engine/caching); `AD` is whichever [adapter](/duck-iam/adapters) you passed in.
 
 ```ts
 import { IamEngine } from '@gentleduck/iam'

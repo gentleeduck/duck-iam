@@ -83,7 +83,7 @@ const access = await IamAccessClient.fromServer('/api/me/permissions', {
 })
 ```
 
-The route answers with the map itself as the body, not wrapped as `{ permissions }`, and with `Cache-Control: private, no-store`: it is one user's map at a URL every user fetches. The [generic helpers page](/duck-iam/integrations/server/generic#generate-a-permission-map) shows such a route.
+The route answers with the map itself as the body, not wrapped as `{ permissions }`, and with `Cache-Control: private, no-store`: it is one user's map at a URL every user fetches. The [generic helpers page](/duck-iam/server/generic#generate-a-permission-map) shows such a route.
 
 `fromServer` issues one `fetch`, parses the JSON body as a permission map, and returns a populated client. Its behaviour is precise:
 
@@ -413,8 +413,8 @@ access.can('read', 'post') // true
 
 ## See also
 
-- [PermissionMap reference](/duck-iam/integrations/client/permission-map) - key formats and escaping
-- [Client overview](/duck-iam/integrations/client) - server-to-client sync and refresh
-- [React client](/duck-iam/integrations/client/react)
-- [Vue client](/duck-iam/integrations/client/vue)
-- [Server integrations](/duck-iam/integrations/server) - producing the map
+- [PermissionMap reference](/duck-iam/client/permission-map) - key formats and escaping
+- [Client overview](/duck-iam/client) - server-to-client sync and refresh
+- [React client](/duck-iam/client/react)
+- [Vue client](/duck-iam/client/vue)
+- [Server integrations](/duck-iam/server) - producing the map

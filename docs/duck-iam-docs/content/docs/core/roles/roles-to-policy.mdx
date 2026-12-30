@@ -229,7 +229,7 @@ Only the interpreter reads the converted policy, so the engine builds it in deve
 
 `Q` is the empty-role-set shortcut, `FIRST` is why `__rbac__` appears at the head of an [explain trace](/duck-iam/advanced/explain), and `INV` rebuilds the conversion at once. Otherwise it is rebuilt when `cacheTTL` passes.
 
-Invalidation is driven by `engine.cache.invalidateRoles(roleId?)`, which `engine.admin.saveRole()` and `deleteRole()` call for you. It clears the role cache, the converted RBAC policy cache, the merged-policy cache and the compiled table; then it evicts either every cached subject (when no `roleId` is given, or the role list is not cached at that moment) or just the subjects holding that role, or one that inherits it, in `roles` or in `scopedRoles`. When an [invalidator](/duck-iam/integrations/invalidators/redis) is configured the event is broadcast so every other engine instance does the same. Entries also expire on the configured `cacheTTL`. See [engine caching](/duck-iam/advanced/engine/caching).
+Invalidation is driven by `engine.cache.invalidateRoles(roleId?)`, which `engine.admin.saveRole()` and `deleteRole()` call for you. It clears the role cache, the converted RBAC policy cache, the merged-policy cache and the compiled table; then it evicts either every cached subject (when no `roleId` is given, or the role list is not cached at that moment) or just the subjects holding that role, or one that inherits it, in `roles` or in `scopedRoles`. When an [invalidator](/duck-iam/advanced/redis-invalidator) is configured the event is broadcast so every other engine instance does the same. Entries also expire on the configured `cacheTTL`. See [engine caching](/duck-iam/advanced/engine/caching).
 
 ## Calling it yourself
 

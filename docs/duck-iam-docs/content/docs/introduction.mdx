@@ -151,13 +151,13 @@ Adapters, server middleware, and clients live behind subpath imports; the root b
     B --> B2["/duck-iam/core/policies"]
     B --> B3["/duck-iam/core/evaluation"]
 
-    C --> C1["/duck-iam/integrations/server"]
-    C --> C2["/duck-iam/integrations/client"]
-    C --> C3["/duck-iam/integrations/adapters"]
+    C --> C1["/duck-iam/server"]
+    C --> C2["/duck-iam/client"]
+    C --> C3["/duck-iam/adapters"]
 
     D --> D1["/duck-iam/guides/production"]
     D --> D2["/duck-iam/advanced/engine/caching"]
-    D --> D3["/duck-iam/integrations/observability/metrics"]
+    D --> D3["/duck-iam/advanced/metrics"]
 
     E --> E1["/duck-iam/advanced/explain"]
     E --> E2["/duck-iam/guides/troubleshooting"]
@@ -167,7 +167,9 @@ Adapters, server middleware, and clients live behind subpath imports; the root b
 | Area | Page | What it covers |
 | --- | --- | --- |
 | Getting started | [Installation](/duck-iam/installation) | Every export path, its peer dependencies, and your first check. |
+| Getting started | [Concepts & glossary](/duck-iam/concepts) | Every term the docs use, defined once, with the page that covers it. |
 | Getting started | [How it compares](/duck-iam/comparison) | Where duck-iam sits against Casbin, CASL, Oso, OPA, Cedar, and AccessControl.js, and when to pick something else. |
+| Getting started | [FAQ](/duck-iam/faq) | Short answers to the questions asked first, each with its page. |
 | Getting started | [Types and namespaces](/duck-iam/types) | The complete namespace and type map, one line per member. |
 | Core | [Core concepts](/duck-iam/core) | The model: subjects, roles, policies, rules, decisions. |
 | Core | [Primitives](/duck-iam/core/primitives) | Attribute values, resources, environments, and their type constraints. |
@@ -176,6 +178,9 @@ Adapters, server middleware, and clients live behind subpath imports; the root b
 | Core | [Cross-policy combination](/duck-iam/core/cross-policy) | `and`, `allow-overrides`, `first-applicable`, and NotApplicable handling. |
 | Core | [Policies](/duck-iam/core/policies) | Building policies, rules, targets, conditions, nesting, algorithms, `$`-variables. |
 | Core | [Roles](/duck-iam/core/roles) | Defining roles, inheritance, type-safe roles, scoped roles, conditional permissions, `rolesToPolicy`. |
+| Adapters | [Adapters](/duck-iam/adapters) | Memory, file, Drizzle, Prisma, Redis, HTTP, and writing your own. |
+| Server | [Server](/duck-iam/server) | Express, Hono, NestJS, Next.js, and the generic helpers underneath them. |
+| Client | [Client](/duck-iam/client) | `PermissionMap`, and the vanilla, React, and Vue consumers. |
 | Guides | [Quick start](/duck-iam/guides) | End to end: roles, policies, middleware, client hooks. |
 | Guides | [Real-world examples](/duck-iam/guides/examples) | Four framework backends, one shared Postgres database, real auth. |
 | Guides | [Production hardening](/duck-iam/guides/production) | TTL trade-offs, multi-node invalidation, fail-closed defaults, SLO targets. |
@@ -190,11 +195,8 @@ Adapters, server middleware, and clients live behind subpath imports; the root b
 | Advanced | [JSON schema](/duck-iam/advanced/json-schema) | `POLICY_JSON_SCHEMA` and its consumers. |
 | Advanced | [Utilities](/duck-iam/advanced/utilities) | Exported helpers: caches, permission keys, shared-cache flushing. |
 | Advanced | [Devtools panel](/duck-iam/advanced/devtools) | Mounting `IamDevtools`, its panels, and why it must not ship to production. |
-| Integrations | [Adapters](/duck-iam/integrations/adapters) | Memory, file, Drizzle, Prisma, Redis, HTTP, and writing your own. |
-| Integrations | [Server](/duck-iam/integrations/server) | Express, Hono, NestJS, Next.js, and the generic helpers underneath them. |
-| Integrations | [Client](/duck-iam/integrations/client) | `PermissionMap`, and the vanilla, React, and Vue consumers. |
-| Integrations | [Metrics aggregator](/duck-iam/integrations/observability/metrics) | p50, p95, p99 over `onMetrics` events. |
-| Integrations | [Redis invalidator](/duck-iam/integrations/invalidators/redis) | Cross-instance cache invalidation over pub/sub. |
+| Advanced | [Metrics aggregator](/duck-iam/advanced/metrics) | p50, p95, p99 over `onMetrics` events. |
+| Advanced | [Redis invalidator](/duck-iam/advanced/redis-invalidator) | Cross-instance cache invalidation over pub/sub. |
 | Benchmarks | [Benchmarks](/duck-iam/benchmarks) | Measured numbers, the methodology behind them, and where the time goes. |
 | Changelog | [Changelog](/duck-iam/changelog) | Every release from 1.0.0 to 6.0.0. |
 

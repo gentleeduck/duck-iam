@@ -260,7 +260,7 @@ return new Response(JSON.stringify(permissions), {
 
 Send the map itself as the body. The client libraries read the body as the map, so a body that wraps it, as `{ permissions }`, gives every check a deny with no error, and an admin sees a page with no rights. The map belongs to one user and sits at a URL every user fetches, so send `Cache-Control: private, no-store`, and `Vary` on what names the user, or a shared cache may hand one user's map to the next.
 
-The result is keyed `[@scope:]action:resource[:resourceId]`; the exact rules, including the leading `@` on the scope segment, the escaping, and the partial-map type, are on the [PermissionMap reference](/duck-iam/integrations/client/permission-map). Hydrate it with the [client libraries](/duck-iam/integrations/client). `engine.permissions()` throws when `subjectId` is empty or longer than 1024 characters or when the batch exceeds 1024 checks. It throws `IAM_VALIDATION_FAILED` when a check holds a value that is not text, such as a numeric SQL id, so pass `String(row.id)`, and when a check's action, resource, resource id or scope is longer than 1,024 characters. Up to 6.0.0 such a long check was taken, and one request could cost seconds of CPU. Each throw propagates through this helper and fails the whole map.
+The result is keyed `[@scope:]action:resource[:resourceId]`; the exact rules, including the leading `@` on the scope segment, the escaping, and the partial-map type, are on the [PermissionMap reference](/duck-iam/client/permission-map). Hydrate it with the [client libraries](/duck-iam/client). `engine.permissions()` throws when `subjectId` is empty or longer than 1024 characters or when the batch exceeds 1024 checks. It throws `IAM_VALIDATION_FAILED` when a check holds a value that is not text, such as a numeric SQL id, so pass `String(row.id)`, and when a check's action, resource, resource id or scope is longer than 1,024 characters. Up to 6.0.0 such a long check was taken, and one request could cost seconds of CPU. Each throw propagates through this helper and fails the whole map.
 
 ## How the subject and resource are read
 
@@ -745,9 +745,9 @@ it('answers each phase of the gate', async () => {
 
 ## See also
 
-- [Server integrations overview](/duck-iam/integrations/server)
-- [Express](/duck-iam/integrations/server/express), [Hono](/duck-iam/integrations/server/hono), [Next.js](/duck-iam/integrations/server/next), [NestJS](/duck-iam/integrations/server/nest)
-- [PermissionMap reference](/duck-iam/integrations/client/permission-map)
+- [Server integrations overview](/duck-iam/server)
+- [Express](/duck-iam/server/express), [Hono](/duck-iam/server/hono), [Next.js](/duck-iam/server/next), [NestJS](/duck-iam/server/nest)
+- [PermissionMap reference](/duck-iam/client/permission-map)
 - [Engine methods](/duck-iam/advanced/engine/methods) for `can`, `check`, and `permissions`
 - [Admin API](/duck-iam/advanced/engine/admin) for what the admin endpoints call
 - [Production checklist](/duck-iam/guides/production)

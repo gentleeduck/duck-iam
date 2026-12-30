@@ -56,7 +56,7 @@ import { prisma } from './db'
 const adapter = new IamPrismaAdapter(prisma)
 ```
 
-The Prisma adapter expects four models - `accessPolicy`, `accessRole`, `accessAssignment`, `accessSubjectAttr`. The [Prisma page](/duck-iam/integrations/adapters/prisma#setup) has the schema, and an index you write by hand; `IamDrizzleAdapter`, `IamRedisAdapter`, `IamFileAdapter` and `IamHttpAdapter` cover the other shapes, and `IamAdapter.IAdapter` is the contract if you write your own.
+The Prisma adapter expects four models - `accessPolicy`, `accessRole`, `accessAssignment`, `accessSubjectAttr`. The [Prisma page](/duck-iam/adapters/prisma#set-up) has the schema, and an index you write by hand; `IamDrizzleAdapter`, `IamRedisAdapter`, `IamFileAdapter` and `IamHttpAdapter` cover the other shapes, and `IamAdapter.IAdapter` is the contract if you write your own.
 
 Two things follow from persistence:
 
@@ -325,8 +325,8 @@ The failure direction is consistent throughout. An adapter timeout, a shed subje
 - [Production guide](/duck-iam/guides/production) - the operational reference this chapter condenses
 - [Engine modes](/duck-iam/advanced/engine/modes) - what production mode compiles and what it gives up
 - [Caching](/duck-iam/advanced/engine/caching) - the five caches, TTLs, and invalidation semantics
-- [Redis invalidator](/duck-iam/integrations/invalidators/redis) - envelope format, signing, replay window
-- [Metrics](/duck-iam/integrations/observability/metrics) - snapshot fields and exporter wiring
-- [Adapters](/duck-iam/integrations/adapters) and [Prisma adapter](/duck-iam/integrations/adapters/prisma) - schemas and trade-offs
+- [Redis invalidator](/duck-iam/advanced/redis-invalidator) - envelope format, signing, replay window
+- [Metrics](/duck-iam/advanced/metrics) - snapshot fields and exporter wiring
+- [Adapters](/duck-iam/adapters) and [Prisma adapter](/duck-iam/adapters/prisma) - schemas and trade-offs
 - [Validation](/duck-iam/advanced/validation) - every issue code
 - [Troubleshooting](/duck-iam/guides/troubleshooting) - symptoms to causes

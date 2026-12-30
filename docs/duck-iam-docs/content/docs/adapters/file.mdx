@@ -317,7 +317,7 @@ A write queued behind a failing one starts from the file as it is and lands norm
 
 ## Concurrency
 
-**Readers in other processes see a write at their next adapter call.** Every adapter call stats the file, and the adapter reads it again when its inode, size or modification time changed. Every write renames a new file into place, so its inode changes each time. A reader's next adapter call comes when its engine's cache entry expires after `cacheTTL`, when an [invalidator](/duck-iam/integrations/invalidators/redis) message arrives, or after `engine.cache.invalidate()`. Up to 6.0.0 the adapter read the file once and answered from that copy until the process ended, so a revoke made by another process was honored there with no time limit, invalidator and `engine.cache.invalidate()` included.
+**Readers in other processes see a write at their next adapter call.** Every adapter call stats the file, and the adapter reads it again when its inode, size or modification time changed. Every write renames a new file into place, so its inode changes each time. A reader's next adapter call comes when its engine's cache entry expires after `cacheTTL`, when an [invalidator](/duck-iam/advanced/redis-invalidator) message arrives, or after `engine.cache.invalidate()`. Up to 6.0.0 the adapter read the file once and answered from that copy until the process ended, so a revoke made by another process was honored there with no time limit, invalidator and `engine.cache.invalidate()` included.
 
 **A write starts from the file as it is.** The adapter applies its one change to the store as it is on disk, and checks again just before it renames its temp file into place. When another write landed meanwhile, it removes its temp file and starts over, up to five times, and then refuses with `IAM_FILE_STORE_CHANGED` (`meta: { path, attempts }`) and writes nothing. So a write from a process that read the file before another process's revoke no longer puts the grant back. There is still no lock: another process's write that lands in the instant between that last check and the rename is lost, a revoke included, so the grant is back on disk. A driver without `unlink` checks only before it writes its temp file. So keep writes to one process. Other processes may read the file, and see each write at their next adapter call; several processes that write belong on a database adapter.
 
@@ -332,12 +332,12 @@ Within one process:
 - **Reads of the file and writes wait for each other.** That is the cost of the queue: a write waits for a read of the file that came before it, and such a read waits for a write in progress. In return the file only gets newer from one to the next, so no read can put back a state from before a revoke. Up to the queue, a read that began before a revoke and finished after it could hand that state to a write, which put the grant back.
 - **The engine adds its own coalescing on top.** Cold subject loads for the same subject collapse into one adapter call. Each adapter call costs one `stat`, and a read of the file only when it changed.
 
-**Next.js.** The file adapter fits a Next app only when the app keeps one engine on `globalThis`, as the [Next setup](/duck-iam/integrations/server/next#setup) shows. The adapters in the bundles share one state, but each bundle's engine has its own caches, so without it a revoke stays granted in the other bundles until their `cacheTTL` runs out. The adapter cannot run in Edge middleware at all, since it needs `node:fs`.
+**Next.js.** The file adapter fits a Next app only when the app keeps one engine on `globalThis`, as the [Next setup](/duck-iam/server/next#set-up) shows. The adapters in the bundles share one state, but each bundle's engine has its own caches, so without it a revoke stays granted in the other bundles until their `cacheTTL` runs out. The adapter cannot run in Edge middleware at all, since it needs `node:fs`.
 
 If you need concurrent writers, the answer is a different adapter, not a lock file:
 
-- Several processes that write, on one machine or on several instances - [Redis](/duck-iam/integrations/adapters/redis), [Prisma](/duck-iam/integrations/adapters/prisma), or [Drizzle](/duck-iam/integrations/adapters/drizzle).
-- Hand-editable JSON *and* horizontal scale - keep the JSON in version control as the source, and write a [custom adapter](/duck-iam/integrations/adapters/custom) that reads a deployed artefact while writes go through your CI pipeline.
+- Several processes that write, on one machine or on several instances - [Redis](/duck-iam/adapters/redis), [Prisma](/duck-iam/adapters/prisma), or [Drizzle](/duck-iam/adapters/drizzle).
+- Hand-editable JSON *and* horizontal scale - keep the JSON in version control as the source, and write a [custom adapter](/duck-iam/adapters/custom) that reads a deployed artefact while writes go through your CI pipeline.
 
 ## Path hardening
 
@@ -484,12 +484,12 @@ Pass the real `node:fs/promises`: a fake without `realpath`, `stat` or `rename` 
 - **`assignRole` refuses a role that is not stored,** and refuses `scope: ''` and `scope: '*'` on a grant.
 - **`deleteRole` takes the subject grants with it,** and its id out of every other role's `inherits`.
 - **`revokeRole` without a scope removes every grant of that role**, scoped and unscoped, matching the cross-adapter contract.
-- **`IamAdapter.IAssignOptions` is refused, not ignored.** `startsAt` / `expiresAt` / `attributes` throw and name the option rather than being dropped. Use [Drizzle](/duck-iam/integrations/adapters/drizzle) for temporal grants.
+- **`IamAdapter.IAssignOptions` is refused, not ignored.** `startsAt` / `expiresAt` / `attributes` throw and name the option rather than being dropped. Use [Drizzle](/duck-iam/adapters/drizzle) for temporal grants.
 - **`IReadOptions.signal` is ignored.** There is nothing to cancel; the engine still enforces `adapterTimeoutMs`.
 
 ## See also
 
-- [Memory adapter](/duck-iam/integrations/adapters/memory) - the same shape without persistence
-- [Custom adapter](/duck-iam/integrations/adapters/custom) - implement `IamAdapter.IAdapter` for any backend
-- [Choosing an adapter](/duck-iam/integrations/adapters/comparison) - the feature matrix across all six
+- [Memory adapter](/duck-iam/adapters/memory) - the same shape without persistence
+- [Custom adapter](/duck-iam/adapters/custom) - implement `IamAdapter.IAdapter` for any backend
+- [Choosing an adapter](/duck-iam/adapters/comparison) - the feature matrix across all six
 - [Validation](/duck-iam/advanced/validation) - the `parsePolicyRow` / `parseRoleRow` helpers behind the row checks

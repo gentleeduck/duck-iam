@@ -97,7 +97,7 @@ duck-iam lets you keep both:
 
 ## When to use / When not to use
 
-Use the core engine directly when you need a decision inside your own code path: a resolver, a job runner, a service-to-service call. Use it through a [server integration](/duck-iam/integrations/server) when the decision guards an HTTP route, so subject and scope extraction is done for you.
+Use the core engine directly when you need a decision inside your own code path: a resolver, a job runner, a service-to-service call. Use it through a [server integration](/duck-iam/server) when the decision guards an HTTP route, so subject and scope extraction is done for you.
 
 Do not reach for a policy when a role would do. A policy exists to say something a role cannot: a condition on request context, a deny, or a restriction that must apply regardless of who is asking. A policy set of three to five well-named concerns is far easier to audit than twenty overlapping ones.
 

@@ -272,7 +272,7 @@ async function refresh() {
 ```
 
 <Callout tone="warning" title="useAccess throws when nothing is provided">
-With no plugin and no `provideAccess` above it, `useAccess` throws the coded `IamError` `IAM_CLIENT_PROVIDER_MISSING` (`meta: { framework: 'vue', detail }`, where `detail` says to use `provideAccess()` or install the plugin). That is deliberate: a missing provider is a wiring bug, and a loud failure beats a silently locked-down screen. There is no environment gate here - Vue throws in production builds too. React throws only under `NODE_ENV=development` and denies otherwise; see [behaviour outside the provider](/duck-iam/integrations/client/react#behaviour-outside-the-provider).
+With no plugin and no `provideAccess` above it, `useAccess` throws the coded `IamError` `IAM_CLIENT_PROVIDER_MISSING` (`meta: { framework: 'vue', detail }`, where `detail` says to use `provideAccess()` or install the plugin). That is deliberate: a missing provider is a wiring bug, and a loud failure beats a silently locked-down screen. There is no environment gate here - Vue throws in production builds too. React throws only under `NODE_ENV=development` and denies otherwise; see [behaviour outside the provider](/duck-iam/client/react#behaviour-outside-the-provider).
 </Callout>
 
 ### usePermissions
@@ -415,7 +415,7 @@ Call `generateIamPermissionMap(engine, subjectId, checks, environment)` from `@g
 
 <Step>Serialise it into the page payload</Step>
 
-The map is a flat `Record` of strings to booleans. Put it in your app's state payload alongside everything else you hydrate, through a serialiser that escapes `<`, such as devalue or the `htmlSafeJson` on the [vanilla page](/duck-iam/integrations/client/vanilla#ssr-and-non-browser-runtimes). The keys carry ids and scopes your users may choose, and with a bare `JSON.stringify` a key holding `</script>` ends the tag and runs script in another user's page.
+The map is a flat `Record` of strings to booleans. Put it in your app's state payload alongside everything else you hydrate, through a serialiser that escapes `<`, such as devalue or the `htmlSafeJson` on the [vanilla page](/duck-iam/client/vanilla#ssr-and-non-browser-runtimes). The keys carry ids and scopes your users may choose, and with a bare `JSON.stringify` a key holding `</script>` ends the tag and runs script in another user's page.
 
 <Step>Provide it inside setup, not at module scope</Step>
 
@@ -488,8 +488,8 @@ Build test maps with `iamBuildPermissionKey` when a key holds a scope or an id. 
 
 ## See also
 
-- [PermissionMap reference](/duck-iam/integrations/client/permission-map) - key formats and partial maps
-- [Client overview](/duck-iam/integrations/client) - server-to-client sync and refresh
-- [React client](/duck-iam/integrations/client/react) - the same model, throwing only in development
-- [Vanilla JS client](/duck-iam/integrations/client/vanilla) - outside a Vue app
-- [Server integrations](/duck-iam/integrations/server) - producing the map
+- [PermissionMap reference](/duck-iam/client/permission-map) - key formats and partial maps
+- [Client overview](/duck-iam/client) - server-to-client sync and refresh
+- [React client](/duck-iam/client/react) - the same model, throwing only in development
+- [Vanilla JS client](/duck-iam/client/vanilla) - outside a Vue app
+- [Server integrations](/duck-iam/server) - producing the map
