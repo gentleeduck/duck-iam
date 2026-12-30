@@ -1028,7 +1028,7 @@ export class IamDrizzleAdapter<
    * - `IAM_ASSIGN_OPTIONS_UNSUPPORTED` for a bound or a bag whose column the table lacks, and for a bag on a grant with
    *   no scope.
    * - `IAM_ASSIGN_WINDOW_INVALID_DATE` for a bound outside years 1 to 9999, or between two instants a column of your own
-   *   keeps, as whole seconds: see {@link boundUnitMs}.
+   *   keeps, as whole seconds, with that step as `unitMs`: see {@link boundUnitMs}.
    * SECURITY: drizzle leaves out a value for a column the table lacks, so on a table made before 5.6.0 "admin for one
    * hour" was stored as admin for good. A column that keeps whole seconds moved a ban's end up to 999 ms earlier. A
    * grant's bag reaches conditions through `scopedRoles` only, so on a grant with no scope no read ever returned it.
@@ -1044,9 +1044,12 @@ export class IamDrizzleAdapter<
     for (const field of ['startsAt', 'expiresAt'] as const) {
       const at = opts[field]?.getTime()
       if (at === undefined) continue
-      if (at < FIRST_BOUND_MS || at >= PAST_LAST_BOUND_MS || at % boundUnitMs(t[field], this._dialect) !== 0) {
+      if (at < FIRST_BOUND_MS || at >= PAST_LAST_BOUND_MS) {
         throwIamError('IAM_ASSIGN_WINDOW_INVALID_DATE', { adapter: 'drizzle', field })
       }
+      // The step the column keeps, named in the refusal, so the caller can round the bound to it.
+      const unitMs = boundUnitMs(t[field], this._dialect)
+      if (at % unitMs !== 0) throwIamError('IAM_ASSIGN_WINDOW_INVALID_DATE', { adapter: 'drizzle', field, unitMs })
     }
   }
 

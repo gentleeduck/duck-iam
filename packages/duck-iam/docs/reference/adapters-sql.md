@@ -563,7 +563,11 @@ A write refuses a bound before the year 1 or from the year 10000 with
 `IAM_ASSIGN_WINDOW_INVALID_DATE`, since no dialect keeps one, and so a bound with
 milliseconds on a window column of your own that keeps whole seconds, such as
 drizzle's `integer({ mode: 'timestamp' })`, a Postgres `timestamp(0)` or a MySQL
-`datetime` with no fraction, which would move it by up to 999 ms.
+`datetime` with no fraction, which would move it by up to 999 ms. That refusal
+names the step the column keeps in `meta.unitMs`: `1000` for whole seconds, `100`
+for `datetime(1)`, `10` for `datetime(2)`. The adapter reads it from the column:
+drizzle's `timestamp` mode, or a fraction in its SQL type, and on MySQL a
+`datetime` or `timestamp` with none.
 
 On MySQL `created_at` and `updated_at` default to `UTC_TIMESTAMP(3)`, since
 drizzle writes and reads a `datetime` as UTC. Up to 6.0.0 they defaulted to

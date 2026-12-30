@@ -32,7 +32,13 @@ export const IAM_ERRORS = {
   IAM_INHERITANCE_TOO_DEEP: detail<{ roleId: string; inherited: string; limit: number }>(500),
   IAM_ASSIGN_OPTIONS_UNSUPPORTED: detail<{ adapter: string; fields: readonly string[] }>(400),
   IAM_ASSIGN_WINDOW_EMPTY: detail<{ adapter: string }>(400),
-  IAM_ASSIGN_WINDOW_INVALID_DATE: detail<{ adapter: string; field: 'startsAt' | 'expiresAt' }>(400),
+  /**
+   * A grant's `startsAt` or `expiresAt` is no valid `Date`, or one the store cannot keep as given: outside years 1 to
+   * 9999, or, on Drizzle, between two instants a window column of your own keeps, such as a millisecond past a whole
+   * second in a column that keeps whole seconds, which would move the bound. `unitMs` is given only then: the step the
+   * column keeps, as `1000` for whole seconds. Round the bound to it, or give the column milliseconds.
+   */
+  IAM_ASSIGN_WINDOW_INVALID_DATE: detail<{ adapter: string; field: 'startsAt' | 'expiresAt'; unitMs?: number }>(400),
   /**
    * The subject holds the grant already, with another window or other attributes than the call asks for. Nothing of
    * the call is written: revoke the grant, then assign it again, in one `withTransaction` where the driver has one.

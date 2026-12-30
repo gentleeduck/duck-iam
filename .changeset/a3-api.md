@@ -9,3 +9,10 @@ the transaction's snapshot, so the call threw a misleading `IAM_ENGINE_PARAM_INV
 Postgres it failed with a raw "current transaction is aborted". It now throws the new code `IAM_ASSIGN_GRANT_RACED`
 (status 409, `meta: { adapter: 'prisma' }`) with Prisma's `P2002` as `cause`, and writes nothing. An app that runs
 `assignRole` inside `engine.withTransaction` should catch the code and run the transaction again.
+
+**A Drizzle bound refused for a column that keeps whole seconds names the step the column keeps.** This is a weakness
+that 6.0.0 has, closed in two parts. 6.0.0 let such a column move a ban's end up to 999 ms early; this release refuses
+a `startsAt` or `expiresAt` with milliseconds there, and the refusal said nothing about why. `IAM_ASSIGN_WINDOW_INVALID_DATE`
+now carries `meta.unitMs`, the step the column keeps (`1000` for drizzle's `integer({ mode: 'timestamp' })`, a
+Postgres `timestamp(0)` or a MySQL `datetime` with no fraction, `100` for `datetime(1)`). The field is optional and
+given only for that refusal. An app that sees it should round the bound to `unitMs`, or give the column milliseconds.

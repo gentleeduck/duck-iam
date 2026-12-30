@@ -310,11 +310,30 @@ describe('IamDrizzleAdapter refuses grant options it cannot keep, before any wri
     const whole = Math.floor(Date.now() / 1000) * 1000 + HOUR
     expect(await refusal(adapter.assignRole('sub-1', 'editor', 'org-1', { expiresAt: new Date(whole + 1) }))).toEqual({
       code: 'IAM_ASSIGN_WINDOW_INVALID_DATE',
-      meta: { adapter: 'drizzle', field: 'expiresAt' },
+      meta: { adapter: 'drizzle', field: 'expiresAt', unitMs: 1000 },
     })
     expect(mock.assignments).toEqual([])
     await adapter.assignRole('sub-1', 'editor', 'org-1', { expiresAt: new Date(whole) })
     expect(mock.assignments).toHaveLength(1)
+  })
+
+  // The refusal names the step the column keeps, so the caller can round the bound to it rather than guess.
+  it.each([
+    ['an integer column in timestamp mode', { mode: 'timestamp' }, 1000, 999],
+    ['a datetime(0) column', { getSQLType: () => 'datetime(0)' }, 1000, 1],
+    ['a datetime(1) column', { getSQLType: () => 'datetime(1)' }, 100, 50],
+    ['a timestamp(2) column', { getSQLType: () => 'timestamp(2)' }, 10, 5],
+  ])('names the step %s keeps a startsAt to, in unitMs', async (_name, column, unitMs, off) => {
+    const mock = makeMock()
+    const t = mock.config.tables.assignments as unknown as Record<string, unknown>
+    t.startsAt = { __col: 'startsAt', ...column }
+    const adapter = new IamDrizzleAdapter<A, R, Ro, S>(mock.config)
+    const whole = Math.floor(Date.now() / 1000) * 1000 + HOUR
+    expect(await refusal(adapter.assignRole('sub-1', 'editor', 'org-1', { startsAt: new Date(whole + off) }))).toEqual({
+      code: 'IAM_ASSIGN_WINDOW_INVALID_DATE',
+      meta: { adapter: 'drizzle', field: 'startsAt', unitMs },
+    })
+    expect(mock.assignments).toEqual([])
   })
 
   // A JSON body or plain JS caller can send `attributes: null`. It wrote the grant, then threw, and every retry threw.
