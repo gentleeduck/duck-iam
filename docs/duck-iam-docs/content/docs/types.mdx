@@ -278,7 +278,7 @@ Each integration subpath publishes its own option-bag namespace. All are type-on
 | `IamHttp` | `@gentleduck/iam/adapters/http` | `IConfig` - endpoint, allowed hosts, fetch override, retry, circuit-breaker tuning |
 | `IamRedisInvalidator` | `@gentleduck/iam/invalidators/redis` | `IPubSubLike`, `IConfig` |
 | `IamMetrics` | `@gentleduck/iam/observability/metrics` | `IAggregator`, `ISnapshot`, `IConfig` |
-| `IamExpress` | `@gentleduck/iam/server/express` | `IOptions`, `IAdminAuthorize`, `IAdminRouterOptions`, `OnRequestHandler`, `OnErrorHandler` |
+| `IamExpress` | `@gentleduck/iam/server/express` | `IOptions`, `IGuardOptions`, `IAdminAuthorize`, `IAdminRouterOptions`, `OnRequestHandler`, `OnErrorHandler` |
 | `IamHono` | `@gentleduck/iam/server/hono` | `IOptions`, `IAdminAuthorize`, `IAdminOptions`, `IRouterLike`, `OnRequestHandler`, `OnErrorHandler` |
 | `IamNest` | `@gentleduck/iam/server/nest` | `IAuthorizeMeta`, `IGuardOptions`, `IAdminAuthorize`, `IAdminOptions`, `RequestErrorBuilder` |
 | `IamNext` | `@gentleduck/iam/server/next` | `IWithAccessOptions`, `IMiddlewareOptions`, `IAdminAuthorize`, `IAdminOptions`, `OnRequestHandler`, `OnErrorHandler` |
@@ -387,7 +387,7 @@ The condition engine throws the coded `IamError` for a condition it cannot answe
 | `iamCreateMetricsAggregator` | `observability/metrics` | function |
 | `iamAccessMiddleware` / `iamGuard` / `iamAdminRouter` | `server/express` | functions |
 | `iamAccessMiddleware` / `iamGuard` / `iamBindAdminRouter` | `server/hono` | functions |
-| `Req` / `Res` / `Next` / `Middleware` / `ExpressRouterLike` | `server/express` | types, the part of Express it uses |
+| `Req` / `ExpressRequestLike` / `Res` / `Next` / `Middleware` / `ExpressRouterLike` | `server/express` | types, the part of Express it uses |
 | `HonoContext` / `HonoNext` / `HonoMiddleware` / `HonoAdminContext` | `server/hono` | types, the part of Hono it uses |
 | `IamAuthorize` / `iamNestAccessGuard` / `createIamEngineProvider` / `createIamAdminOperations` | `server/nest` | decorator, guard, providers |
 | `NestRequest` / `NestExecutionContext` | `server/nest` | types, the part of Nest it uses |
