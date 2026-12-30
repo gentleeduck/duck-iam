@@ -176,17 +176,37 @@ The engine is about 31 KB gzipped, and each adapter or server integration adds
 import express, { type RequestHandler, type Router } from 'express'
 import { type ExpressRouterLike, iamGuard, iamAdminRouter } from '@gentleduck/iam/server/express'
 app.delete('/posts/:id', iamGuard(engine, 'delete', 'post') as unknown as RequestHandler, handler)
-const adminRouter = iamAdminRouter(engine, { authorize: (req) => isAdmin(req) })
-app.use('/admin', adminRouter(() => express.Router() as unknown as ExpressRouterLike) as unknown as Router)
+// The admin router reads and writes the whole store: platform admins only. Ask the engine, with no scope, so a ban
+// on the admin applies, and refuse a session acting as someone else.
+const adminRouter = iamAdminRouter(engine, {
+  authorize: async (req) =>
+    req.user && !req.user.actingAs && (await engine.can(req.user.id, 'manage', { type: 'access-admin', attributes: {} }))
+      ? { id: req.user.id }
+      : false,
+})
+app.use('/admin', express.json(), adminRouter(() => express.Router() as unknown as ExpressRouterLike) as unknown as Router)
 
 // Hono
 import { iamGuard, iamBindAdminRouter } from '@gentleduck/iam/server/hono'
 app.delete('/posts/:id', iamGuard(engine, 'delete', 'post'), handler)
-iamBindAdminRouter(adminApp, engine, { authorize: (c) => isAdmin(c) })
+iamBindAdminRouter(adminApp, engine, {
+  authorize: async (c) => {
+    const userId = c.get('userId')
+    if (typeof userId !== 'string' || c.get('actingAs')) return false
+    return (await engine.can(userId, 'manage', { type: 'access-admin', attributes: {} })) ? { id: userId } : false
+  },
+})
 
-// NestJS
+// NestJS - @IamAuthorize checks nothing until the guard is bound, with @UseGuards or as APP_GUARD
+import { Controller, Delete, Param, UseGuards } from '@nestjs/common'
 import { iamNestAccessGuard, IamAuthorize, createIamAdminOperations } from '@gentleduck/iam/server/nest'
-@IamAuthorize({ action: 'delete', resource: 'post' })
+@UseGuards(iamNestAccessGuard(engine))
+@Controller('posts')
+class PostsController {
+  @Delete(':id')
+  @IamAuthorize({ action: 'delete', resource: 'post' })
+  remove(@Param('id') id: string) {}
+}
 
 // Next.js
 import { withIamAccess, createIamAdminHandlers } from '@gentleduck/iam/server/next'
@@ -208,6 +228,7 @@ const { useAccess, Can, Cannot } = createIamVueAccess(vue)
 
 // Vanilla JS
 import { IamAccessClient } from '@gentleduck/iam/client/vanilla'
+// The endpoint answers each user's own map at one URL, so it sends Cache-Control: private, no-store.
 const client = await IamAccessClient.fromServer('/api/permissions')
 client.can('read', 'post') // boolean
 ```
@@ -332,7 +353,8 @@ const engine = new IamEngine({
 
 await engine.preload()
 app.get('/healthz', async (_, res) => res.json(await engine.healthCheck()))
-app.get('/metrics', (_, res) => res.json(metrics.snapshot()))
+// Behind the gate in front of your admin surface: the snapshot shows your deny ratio and how many checks failed open.
+app.get('/metrics', requireAdmin, (_, res) => res.json(metrics.snapshot()))
 ```
 
 The invalidator's `client` needs two Redis connections, not one - a subscribed
