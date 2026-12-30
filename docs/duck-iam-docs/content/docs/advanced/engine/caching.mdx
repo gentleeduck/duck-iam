@@ -258,7 +258,7 @@ Delivery only needs to be at-least-once: every invalidate is idempotent, so re-a
 
 ### Versioned policies
 
-Tag policies with `version`, increment on write, and refetch when the stored version outranks the cached one. duck-iam does not ship this - build it into your adapter if you need read-your-writes consistency without pub/sub.
+Tag policies with `version`, increment on write, and refetch when the stored version outranks the cached one. duck-iam does not ship this. A check inside the adapter is not enough on its own: a warm engine does not call `listPolicies` again within `cacheTTL`, so the adapter is not asked. Run the check outside the adapter, as on a timer or before a request that must see the last write, and call `engine.cache.invalidatePolicies()` when the stored version outranks the one you saw.
 
 ## Tuning
 
