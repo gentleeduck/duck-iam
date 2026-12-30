@@ -261,7 +261,7 @@ import type { IamEngineTypes } from '@gentleduck/iam'
 | `iamBuildPermissionKey(action, resource, resourceId?, scope?)` | Builds the exact key format `engine.permissions()` returns: `[@scope:]action:resource[:resourceId]`. |
 | `iamSplitPermissionKey(key)` | Tokenises a key into unescaped segments, honouring the `\:`, `\\` and `\@` escapes. |
 | `iamScopeAncestors(scope)` | A scope and every scope above it, most specific first. |
-| `iamScopeCovers(declared, requestScope, scopeMode)` | Whether a declared scope reaches a request's scope. |
+| `iamScopeCovers(declared, requestScope, scopeMode)` | Whether a scope a role or a permission declares reaches a request's scope. Not where a grant reaches: the engine holds a grant at `'*'` at the scope `'*'` alone, and one at `''` nowhere. An unknown `scopeMode` throws `IAM_ENGINE_INVALID_CONFIG`. |
 | `iamParsePermissionKey(key)` | The inverse of the builder: `{ scope, action, resource, resourceId }`, or `null` for anything not in the builder's image. |
 | `IamEngineTypes` | Namespace holding `IConfig`, `IHooks`, `IAdmin`, `IHealth`, `IMetricsEvent`, `IInvalidator`, `IInvalidateEvent`, `IMutationEvent`, `ISnapshot`, `IImportOptions`, `IImportResult`, the batch row types `IAssignRow`, `IRevokeRow` and `IMoveRow`, the per-write options `IAssignOptions`, `IRevokeOptions` and `IActorOptions`, and one type per event. |
 
