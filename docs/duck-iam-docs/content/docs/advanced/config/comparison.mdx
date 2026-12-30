@@ -17,6 +17,7 @@ duck-iam exports the same builders twice: as bare factories (`defineRole`, `defi
 | Wrong field path in a condition | Resolves to `null`; comparison quietly wrong | Compile error, but only with a closed `context` |
 | Wrong value type for a field | The condition throws when its operator cannot use the value; an `eq` is otherwise just never true | Compile error with a closed `context`, except for a string, which may be a `$`-reference |
 | `engine.can()` argument checking | None | Constrained to the declared unions |
+| Server helper strings (`iamGuard`, middleware rules, a permission map row) | None | Constrained to the declared unions on a typed engine |
 | `engine.permissions()` batch checking | None | Constrained through `access.checks()` |
 | Wrong `$`-reference path | The condition throws, so its policy denies if it holds a deny rule and votes `defaultEffect` otherwise | Autocompleted, but not checked |
 | Setup cost | One import | One config object, plus `as const` on an array you declare in its own variable |
