@@ -46,7 +46,7 @@ Each pod holds its own LRU caches, so a write through pod A's admin API is invis
 
 One deployment that uses one of each integration: a Drizzle store, the Express guard and admin router, the Redis invalidator and the metrics aggregator. Every symbol below is a real export; each one's page has its full option table, and [the Express page](/duck-iam/server/express#set-up) says why both mounts need a cast in TypeScript.
 
-```ts
+```ts check=fragment
 import { and, eq, isNull, or } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import express, { Router } from 'express'
@@ -140,7 +140,7 @@ Every option that matters in production, with its real default.
 
 `mode` defaults to `'production'` since 5.8.1, so this only makes the choice visible. Both modes answer from the same compiled table. Production returns a bare boolean; development also runs the interpreter, and returns a full `AccessControl.IDecision` with a reason string, a duration, and a timestamp.
 
-```ts
+```ts check=fragment
 const engine = access.createEngine({ adapter, mode: 'production' })
 ```
 
@@ -171,7 +171,7 @@ For most deployments `cacheTTL: 30` plus a cross-instance invalidator is the rig
 
 Without a broadcaster, `engine.admin.savePolicy()` on pod A leaves pods B and C serving stale grants for up to `cacheTTL`. Wire `IConfig.invalidator` so every node drops its local caches the moment any node mutates state.
 
-```ts
+```ts check=fragment
 import { IamEngine } from '@gentleduck/iam'
 import { createIamRedisInvalidator } from '@gentleduck/iam/invalidators/redis'
 
@@ -302,7 +302,7 @@ not by a rule.
 
 `maxConcurrentSubjectLoads` (default `512`; `0` restores unbounded) caps how many distinct subjects can be loading from the adapter at once. A burst of never-before-cached subjects arriving faster than the adapter resolves them grows the in-flight map and the promise closures it holds without limit. Setting a cap makes a *new* subject load reject immediately once the cap is reached, before touching the adapter:
 
-```ts
+```ts check=fragment
 const engine = access.createEngine({ adapter, mode: 'production', maxConcurrentSubjectLoads: 256 })
 ```
 
@@ -312,7 +312,7 @@ The rejection is `IAM_ENGINE_SUBJECT_LOAD_SHED` and surfaces through the same fa
 
 Wire the hooks you need once at startup; an unwired hook costs nothing, and the mutation sink is not even allocated when `onMutation` is unset.
 
-```ts
+```ts check=fragment
 const engine = new IamEngine({
   adapter,
   mode: 'production',
@@ -383,7 +383,7 @@ deliberately if policy/rule attribution is required.
 
 For `IamHttpAdapter`:
 
-```ts
+```ts check=needs-service:network
 import { IamHttpAdapter } from '@gentleduck/iam/adapters/http'
 
 new IamHttpAdapter({
@@ -423,7 +423,7 @@ app.get('/healthz', async (_, res) => {
 
 Returns `IamEngineTypes.IHealth`:
 
-```ts
+```ts check=excerpt
 {
   ok: boolean,            // false -> the orchestrator should pull this instance
   adapter: 'ok' | 'fail',
@@ -467,7 +467,7 @@ For per-cache detail, `engine.stats.get()` returns `{ hits, misses, size }` for 
 
 Boot-time `engine.preload()` loads the policies and roles and builds the permission table, so the first request after a deploy does not wait for any of it.
 
-```ts
+```ts check=fragment
 await engine.preload()
 server.listen(PORT)
 ```
@@ -490,7 +490,7 @@ There is nothing to flush on a schedule. `iamFlushSharedCaches()` clears two pro
 
 `engine.admin.export()` and `import()` round-trip schema-versioned configuration snapshots. Use them for staging-to-production promotion, GitOps-style policy review, disaster recovery, or git-tracked policy bundles. An import writes the snapshot's copy of every row it holds, so importing an older snapshot undoes every change made since to those rows: a permission revoked since comes back, and so does a policy as it was before a ban was added to it.
 
-```ts
+```ts check=fragment
 // Export from staging
 const snapshot = await stagingEngine.admin.export()
 writeFileSync('iam-snapshot.json', JSON.stringify(snapshot, null, 2))

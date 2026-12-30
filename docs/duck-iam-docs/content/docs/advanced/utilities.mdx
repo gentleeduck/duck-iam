@@ -97,7 +97,7 @@ diagram: it is exported for your own code, and nothing in the engine calls it.
 
 ### `matchesAction`
 
-```ts
+```ts check=excerpt
 function matchesAction(pattern: string, action: string): boolean
 ```
 
@@ -115,7 +115,7 @@ matchesAction('posts:*', 'users:read')  // false
 
 ### `matchesResource`
 
-```ts
+```ts check=excerpt
 function matchesResource(pattern: string, resourceType: string): boolean
 ```
 
@@ -143,7 +143,7 @@ bare parent and expecting children to match is a silent under-grant.
 
 ### `matchesResourceHierarchical`
 
-```ts
+```ts check=excerpt
 function matchesResourceHierarchical(pattern: string, resourceType: string): boolean
 ```
 
@@ -162,7 +162,7 @@ matchesResourceHierarchical('dashboard.*', 'dashboard')         // false - paren
 
 ### `matchesScope`
 
-```ts
+```ts check=excerpt
 function matchesScope(
   pattern: string | undefined | null,
   scope: string | undefined | null,
@@ -195,7 +195,7 @@ matchesScope('', 'org-1')         // false - '' is a scope, not "global"
 
 ### `resolve`
 
-```ts
+```ts check=excerpt
 function resolve(
   request: IamRequest.IAccessRequest,
   path: string,
@@ -249,7 +249,7 @@ still `null`.
 
 ### `PATH_CACHE_MAX` and `clearPathCache`
 
-```ts
+```ts check=excerpt
 const PATH_CACHE_MAX: number   // 10_000
 function clearPathCache(): void
 ```
@@ -273,7 +273,7 @@ Indeterminate on every request: its policy votes deny if it carries a deny rule.
 
 ### `iamEvaluateOperator`
 
-```ts
+```ts check=excerpt
 function iamEvaluateOperator(
   op: AccessControl.Operator,
   fieldValue: IamPrimitives.AttributeValue,
@@ -323,7 +323,7 @@ both evaluation modes.
 
 ### `iamResolveConditionValue` and `iamResolveValue`
 
-```ts
+```ts check=excerpt
 function iamResolveConditionValue(
   req: IamRequest.IAccessRequest,
   value: IamPrimitives.AttributeValue,
@@ -371,7 +371,7 @@ compile-time version.
 
 ### `iamIsUserSourcedValue`
 
-```ts
+```ts check=excerpt
 function iamIsUserSourcedValue(value: IamPrimitives.AttributeValue): boolean
 ```
 
@@ -397,7 +397,7 @@ iamIsUserSourcedValue(42)             // false
 
 ### `iamIsCondition`
 
-```ts
+```ts check=excerpt
 function iamIsCondition(
   item: AccessControl.ICondition | AccessControl.IConditionGroup,
 ): item is AccessControl.ICondition
@@ -408,7 +408,7 @@ walking a condition tree you built yourself.
 
 ### `iamEvalCondition` and `iamEvalConditionGroup`
 
-```ts
+```ts check=excerpt
 function iamEvalCondition(
   req: IamRequest.IAccessRequest,
   cond: AccessControl.ICondition,
@@ -477,7 +477,7 @@ refuses a stored policy under it, and `validatePolicy` answers `RESERVED_ID`.
 
 ### `iamMatchesUnconditionally`
 
-```ts
+```ts check=excerpt
 function iamMatchesUnconditionally(group: AccessControl.IConditionGroup | undefined): boolean
 ```
 
@@ -488,7 +488,7 @@ so a fast path never answers it from a precomputed cell.
 
 ### `iamDetectCatastrophicRegex`, `iamGetCachedRegex`, `iamClearRegexCache`, and the regex constants
 
-```ts
+```ts check=excerpt
 function iamDetectCatastrophicRegex(pattern: string): { safe: boolean; reason?: string }
 function iamGetCachedRegex(pattern: string, cache?: Map<string, RegExp>): RegExp | null
 function iamClearRegexCache(): void
@@ -534,7 +534,7 @@ rule relies on is a one-line bypass.
 
 ### `iamEscapeHtml`
 
-```ts
+```ts check=excerpt
 function iamEscapeHtml(s: string): string
 ```
 
@@ -544,7 +544,7 @@ condition `actual` / `expected` strings carry operator-supplied policy ids and
 request-derived attribute values verbatim, and the explain pipeline never escapes for any
 rendering target.
 
-```ts
+```ts check=fragment
 import { iamEscapeHtml } from '@gentleduck/iam/core/explain'
 
 const trace = await engine.explain('u-1', 'read', { type: 'post', attributes: {} })
@@ -557,7 +557,7 @@ These five are exported from the package root only.
 
 ### `IamLRUCache` and `iamLRUCache`
 
-```ts
+```ts check=excerpt
 class IamLRUCache<V> {
   constructor(maxSize: number, ttlMs: number)
   get(key: string): V | undefined
@@ -600,7 +600,7 @@ cache.stats           // { hits: 1, misses: 0, size: 1 }
 
 ### `iamBuildPermissionKey`, `iamParsePermissionKey`, `iamSplitPermissionKey`
 
-```ts
+```ts check=excerpt
 function iamBuildPermissionKey(
   action: string,
   resource: string,
@@ -659,7 +659,7 @@ the client.
 Writing a custom adapter means crossing from `unknown` (JSON, a SQL column, a Redis blob)
 into the typed domain. Do it through the parsers, never through a cast:
 
-```ts
+```ts check=fragment
 import { parsePolicyRow, parseRoleRow } from '@gentleduck/iam/core/validate'
 import { throwIamError } from '@gentleduck/iam'
 import type { AccessControl, IamAdapter } from '@gentleduck/iam'

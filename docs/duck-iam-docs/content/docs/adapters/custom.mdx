@@ -24,7 +24,7 @@ Write a class that implements `IamAdapter.IAdapter`, and pass an instance as the
 
 `IamAdapter.IAdapter` is the union of three stores, each generic over the same `TAction`, `TResource`, `TRole`, `TScope` parameters your engine is typed with.
 
-```ts
+```ts check=excerpt
 import type { AccessControl, IamAdapter, IamPrimitives, IamRequest } from '@gentleduck/iam'
 
 export namespace IamAdapter {
@@ -232,7 +232,7 @@ Whatever your backend holds, in the shape that suits it. The two sketches below 
 
 ### DynamoDB
 
-```ts
+```ts check=fragment
 import type { AccessControl, IamAdapter, IamPrimitives, IamRequest } from '@gentleduck/iam'
 import { type DynamoDBDocument, paginateQuery } from '@aws-sdk/lib-dynamodb'
 
@@ -360,7 +360,7 @@ DynamoDB reads are eventually consistent unless the request sets `ConsistentRead
 
 ### MongoDB
 
-```ts
+```ts check=fragment
 import type { AccessControl, IamAdapter, IamPrimitives, IamRequest } from '@gentleduck/iam'
 import type { Db } from 'mongodb'
 
@@ -447,7 +447,7 @@ Storage can hold rows that no longer match the current policy schema (an old dep
 
 What happens next is the single most important rule on the page: the row is reported, and then the read **throws**, for a policy and for a role, so the engine denies until the row is repaired. A skipped **policy** may be the one that says NO, and under `policyCombine: 'and'` even an allow-only policy votes deny when none of its rules match, so there is no subset of policies an adapter can safely drop without knowing a combine mode it cannot see. A skipped **role** looks harmless, because a role only grants. It is not: a deny can select on a role's id, through `targets.roles` or a `subject.roles contains` condition, and skipping the row can take that id, or the ids it inherits, out of what the subject holds. A corrupt attribute bag throws for the same reason - `{}` silently retires every deny rule that tests an attribute.
 
-```ts
+```ts check=fragment
 import { throwIamError } from '@gentleduck/iam'
 import { parsePolicyRow, parseRoleRow } from '@gentleduck/iam/core/validate'
 
@@ -484,7 +484,7 @@ The limits are your backend's. The engine's own still apply: it refuses more tha
 
 Every built-in adapter runs two vitest suites, both under `src/adapters/__compliance__/` in the package repository. They are not in the npm package, so copy `compliance.ts`, `engine-capability.ts` and `optional-support.ts` from the repository into one folder of your test tree. Keep the imports between the three files as they are (`./compliance`, `./optional-support`), and point the others, which reach into the package's `src`, at `@gentleduck/iam`. Copy them from the release you install, and again on each upgrade: a copy never gets a later release's clauses.
 
-```ts title="src/adapters/dynamo.compliance.test.ts"
+```ts title="src/adapters/dynamo.compliance.test.ts" check=fragment
 import { runAdapterCompliance } from './compliance'
 import { runEngineCapabilityCompliance } from './engine-capability'
 import { DynamoAdapter } from './dynamo'

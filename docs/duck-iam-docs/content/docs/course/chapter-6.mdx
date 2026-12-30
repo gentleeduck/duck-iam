@@ -72,7 +72,7 @@ An unlisted method becomes the action `unknown`, which the engine always refuses
 
 Opt in explicitly, one of two ways:
 
-```ts
+```ts check=fragment
 // The framework already knows about your proxies:
 getEnvironment: (req) => iamExtractEnvironment(req, { trustProxy: true })
 
@@ -98,7 +98,7 @@ Write `deny when environment.ip in BLOCKLIST` on a default wiring and it never f
 
     <PackageManagerTabs bun="bun add express" npm="npm i express" pnpm="pnpm add express" yarn="yarn add express" />
 
-    ```ts title="src/server.ts"
+    ```ts title="src/server.ts" check=fragment
     import express, { type RequestHandler, type Router } from 'express'
     import { engine, seeded } from './access'
 
@@ -125,7 +125,7 @@ Write `deny when environment.ip in BLOCKLIST` on a default wiring and it never f
 
     `getScope` hands it the team. Since chapter 5 Bob is an editor only inside `acme.design`, so a guard without a scope would refuse every write he makes.
 
-    ```ts title="src/server.ts"
+    ```ts title="src/server.ts" check=fragment
     import { iamGuard } from '@gentleduck/iam/server/express'
 
     const documentGuard = (action: 'read' | 'update' | 'delete') =>
@@ -301,7 +301,7 @@ Bob may update his own `doc-1`, so the guard lets his PATCH through, and the han
 
 The browser cannot run the engine, so the server hands it a **permission map**: one boolean per `(scope, action, resource, resourceId)` combination the UI needs. Chapter 7 consumes it.
 
-```ts title="src/server.ts"
+```ts title="src/server.ts" check=needs-service:server
 import type { IamClient } from '@gentleduck/iam'
 
 // What the page itself needs to know.
@@ -366,7 +366,7 @@ If the subject or the policies fail to load, the whole map comes back all-`false
 
 `engine.admin` writes policies, roles and assignments straight to the adapter. Exposing it over HTTP is exactly as dangerous as it sounds, so the router refuses to be constructed without an `authorize` callback.
 
-```ts title="src/server.ts"
+```ts title="src/server.ts" check=fragment
 import { type ExpressRouterLike, iamAdminRouter } from '@gentleduck/iam/server/express'
 
 const createAdmin = iamAdminRouter(engine, {
@@ -406,7 +406,7 @@ Every wrapper is built on the same generic helpers, so the concepts above transf
 
 ### Hono
 
-```ts title="src/server.ts"
+```ts title="src/server.ts" check=fragment
 import { Hono } from 'hono'
 import { createIamSubjectCan } from '@gentleduck/iam/server/generic'
 import { iamBindAdminRouter, iamGuard } from '@gentleduck/iam/server/hono'
@@ -458,7 +458,7 @@ app.route('/api/iam-admin', admin)
 
 ### Next.js App Router
 
-```ts title="app/api/teams/[team]/documents/[id]/route.ts"
+```ts title="app/api/teams/[team]/documents/[id]/route.ts" check=fragment
 import { checkIamAccessWith, withIamAccess } from '@gentleduck/iam/server/next'
 import { engine } from '@/lib/access'
 import { bodyStatus } from '@/lib/documents'

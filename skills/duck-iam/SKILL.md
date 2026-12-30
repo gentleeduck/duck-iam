@@ -247,7 +247,7 @@ const engine = access.createEngine({
 
 **More than one process.** `IamMemoryAdapter` keeps its store inside the process, so it fits tests and one-process prototypes only. With several processes, give them one store they all read (Drizzle, Prisma, Redis or HTTP) and wire an `invalidator`. An `engine.admin` write clears the caches of the engine that made it, and no other: without an invalidator, every other process keeps a revoke, a ban or a removed admin granted until its `cacheTTL` ends, 60 seconds by default.
 
-```ts
+```ts check=fragment
 import { createIamRedisInvalidator } from '@gentleduck/iam/invalidators/redis'
 
 const engine = access.createEngine({
@@ -272,7 +272,7 @@ Without Redis, keep `cacheTTL` short instead. In a Next app, keep one engine per
 
 #### Express
 
-```ts
+```ts check=fragment
 import express, { type RequestHandler, type Router } from 'express'
 import { type ExpressRouterLike, iamAccessMiddleware, iamAdminRouter, iamGuard } from '@gentleduck/iam/server/express'
 
@@ -315,7 +315,7 @@ app.use('/access-admin', express.json(), createAdmin(() => express.Router() as u
 
 #### Hono
 
-```ts
+```ts check=fragment
 import { iamAccessMiddleware, iamGuard } from '@gentleduck/iam/server/hono'
 
 // Identity comes from what your auth middleware set on the context. The
@@ -339,7 +339,7 @@ const shared = globalThis as typeof globalThis & { duckIamEngine?: ReturnType<ty
 export const engine = (shared.duckIamEngine ??= buildEngine())
 ```
 
-```ts
+```ts check=fragment
 import { checkIamAccess, checkIamAccessWith, getIamPermissions, withIamAccess } from '@gentleduck/iam/server/next'
 
 // Route handler wrapper
@@ -361,7 +361,7 @@ const perms = await getIamPermissions(engine, userId, [
 
 Every server action checks for itself. Next runs an action posted to any page that imports it, so neither the page's own check nor a proxy rule covers it. Check the row the action acts on, in the row's own org:
 
-```ts
+```ts check=fragment
 // app/posts/actions.ts
 'use server'
 
@@ -379,7 +379,7 @@ export async function deletePost(postId: string) {
 }
 ```
 
-```ts
+```ts check=fragment
 // proxy.ts in Next 16. Before 16, name it middleware.ts, export the function as `middleware`, and add
 // `runtime: 'nodejs'` to its config, so it runs on nodejs with the one engine above. A gate on the Edge
 // runtime is a second engine: it sees a revoke made on nodejs only through a store both runtimes read (the
@@ -403,7 +403,7 @@ export const config = { matcher: ['/api/:path*'] }
 
 ### 8. React Client Integration
 
-```tsx
+```tsx check=fragment
 import React from 'react'
 import { createIamAccessControl } from '@gentleduck/iam/client/react'
 
@@ -436,7 +436,7 @@ if (can('delete', 'post')) { /* show delete button: the route or server action b
 
 Use `IamMemoryAdapter` for unit tests. Seed it with roles, policies, and assignments, then assert with `engine.can()` or `engine.check()`:
 
-```ts
+```ts check=needs-service:test-runner
 import { createIam } from '@gentleduck/iam'
 import { IamMemoryAdapter } from '@gentleduck/iam/adapters/memory'
 import { describe, expect, it } from 'vitest'

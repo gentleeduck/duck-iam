@@ -171,7 +171,7 @@ The engine is about 31 KB gzipped, and each adapter or server integration adds
 
 ### Server middleware
 
-```typescript
+```typescript check=fragment
 // Express - the casts are for TypeScript: the package does not depend on Express's types
 import express, { type RequestHandler, type Router } from 'express'
 import { type ExpressRouterLike, iamGuard, iamAdminRouter } from '@gentleduck/iam/server/express'
@@ -217,7 +217,7 @@ export const DELETE = withIamAccess(engine, 'delete', 'post', handler, {
 
 ### Client libraries
 
-```typescript
+```typescript check=fragment
 // React
 import { createIamAccessControl } from '@gentleduck/iam/client/react'
 const { AccessProvider, useAccess, Can, Cannot } = createIamAccessControl(React)
@@ -250,7 +250,7 @@ Writes and reads can run on a transaction you own. `withTransaction(tx)` returns
 the engine bound to your transaction handle; the handle is opaque to duck-iam and is handed
 straight back to your adapter.
 
-```typescript
+```typescript check=fragment
 try {
   const pending = await db.transaction(async (tx) => {
     const perms = engine.withTransaction(tx)
@@ -334,7 +334,7 @@ run it in a transaction, or make one call per role, a ban before the grant besid
 Each outcome carries the row it answers, so nothing has to parse an id back into a triple,
 and two structurally identical rows stay separate entries:
 
-```typescript
+```typescript check=fragment
 const result = await engine.admin.assignRoles(rows)
 result.outcomes.map((o) => o.row) // the rows you passed in, same objects, same order
 ```
@@ -370,7 +370,7 @@ answered honestly.
 
 ### Operability
 
-```typescript
+```typescript check=fragment
 import { createIamRedisInvalidator } from '@gentleduck/iam/invalidators/redis'
 import { iamCreateMetricsAggregator } from '@gentleduck/iam/observability/metrics'
 

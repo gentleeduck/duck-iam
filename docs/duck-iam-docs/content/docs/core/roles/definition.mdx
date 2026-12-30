@@ -39,7 +39,7 @@ Each call sets one field of the built role. The diagram maps builder methods to 
 
 ### defineRole()
 
-```ts
+```ts check=excerpt
 const defineRole: <
   const TRole extends string,
   const TAction extends string = string,
@@ -76,7 +76,7 @@ Metadata round-trips through every shipped adapter - memory, file, Redis, Prisma
 
 ### inherits()
 
-```ts
+```ts check=excerpt
 inherits(...roleIds: (TRole | (string & {}))[]): this
 ```
 
@@ -90,7 +90,7 @@ Semantics, cycles, and the depth cap are on [role inheritance](/duck-iam/core/ro
 
 ### scope()
 
-```ts
+```ts check=excerpt
 scope(s: TScope): this
 ```
 
@@ -100,7 +100,7 @@ Sets a default scope for **every** permission in the role. At conversion time ea
 
 ### grant()
 
-```ts
+```ts check=excerpt
 grant(action: TAction | '*', resource: TResource | '*', scope?: TScope): this
 ```
 
@@ -116,7 +116,7 @@ The `scope` key is omitted from the permission object entirely when no scope is 
 
 ### grantScoped()
 
-```ts
+```ts check=excerpt
 grantScoped(scope: TScope, action: TAction | '*', resource: TResource | '*'): this
 ```
 
@@ -132,7 +132,7 @@ const hybrid = defineRole('hybrid')
 
 ### grantWhen()
 
-```ts
+```ts check=excerpt
 grantWhen<R extends TResource | '*'>(
   action: TAction | '*',
   resource: R,
@@ -181,7 +181,7 @@ Both emit the literal strings `'read'`, `'create'`, `'update'`, `'delete'`, so t
 
 ### build()
 
-```ts
+```ts check=excerpt
 build(): AccessControl.IRole<TAction, TResource, TRole, TScope>
 ```
 

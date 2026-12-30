@@ -49,7 +49,7 @@ That covers everything on the nodejs runtime: the proxy (`proxy.ts` in Next 16, 
 
 It is required by two of the five exports and it is the only place identity is decided.
 
-```ts
+```ts check=needs-module:@/lib/auth
 // lib/subject.ts
 import { auth } from '@/lib/auth'
 
@@ -61,14 +61,14 @@ export async function getUserId(_req: Request): Promise<string | null> {
 
 <Step>Gate the routes that need it</Step>
 
-```ts
+```ts check=fragment
 // app/api/posts/[id]/route.ts
 export const DELETE = withIamAccess(engine, 'delete', 'post', handler, { getUserId })
 ```
 
 <Step>Hydrate the client from a layout</Step>
 
-```tsx
+```tsx check=fragment
 const permissions = userId ? await getIamPermissions(engine, userId, checks) : {}
 ```
 </Steps>
@@ -99,7 +99,7 @@ All four call `engine.can()` or `engine.permissions()`, so all four resolve the 
 
 Wraps one app-router route handler.
 
-```ts
+```ts check=fragment
 // app/api/posts/[id]/route.ts
 import { type RouteContext, withIamAccess } from '@gentleduck/iam/server/next'
 import { engine } from '@/lib/engine'
@@ -122,7 +122,7 @@ export const DELETE = withIamAccess(engine, 'delete', 'post', handler, {
 
 On a nested route, name the parameter that holds the row, and the tenant, or the check runs on the wrong one:
 
-```ts
+```ts check=fragment
 // app/api/orgs/[orgId]/posts/[postId]/route.ts
 async function deleteOrgPost(_req: Request, ctx: RouteContext) {
   const { orgId, postId } = await ctx.params
@@ -164,7 +164,7 @@ The wrapper calls `handler(req, ctx)` after its check is over, so an error from 
 
 Wrappers over `engine.can()` for server components and server actions. `checkIamAccess` takes the id by place; `checkIamAccessWith` takes everything past the resource type by name.
 
-```ts
+```ts check=excerpt
 export async function checkIamAccess<TAction, TResource, TRole, TScope>(
   engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
   subjectId: string,
@@ -184,7 +184,7 @@ export async function checkIamAccessWith<TAction, TResource, TRole, TScope>(
 
 A server component has no `Request` to derive an environment from, so the last two arguments are yours to fill. Leave out `environment` and any rule keyed on `environment.userAgent`, `environment.ip` or a custom key reads as a non-match, a deny included; only `environment.now`, which the engine injects, is available. Leave out `attributes` and the same holds for a rule on `resource.attributes.*`.
 
-```tsx
+```tsx check=fragment
 // app/posts/[id]/page.tsx
 import { Suspense } from 'react'
 import { checkIamAccess } from '@gentleduck/iam/server/next'
@@ -221,7 +221,7 @@ export default function PostPage({ params }: { params: Promise<{ id: string }> }
 
 When a rule reads the request or the record, pass both:
 
-```ts
+```ts check=fragment
 import { headers } from 'next/headers'
 import { checkIamAccessWith } from '@gentleduck/iam/server/next'
 
@@ -243,7 +243,7 @@ An empty `userId` returns `false` rather than throwing, because `engine.can()` r
 
 Builds a permission map for client hydration. It is `generateIamPermissionMap` from the [generic module](/duck-iam/server/generic) under a Next.js name: the same arguments, the same result, one call to `engine.permissions()`.
 
-```ts
+```ts check=excerpt
 export async function getIamPermissions<
   TAction extends string = string,
   TResource extends string = string,
@@ -258,7 +258,7 @@ export async function getIamPermissions<
 ): Promise<AccessControl.ModePermissionMap<TMode, TAction, TResource, TScope>>
 ```
 
-```tsx
+```tsx check=needs-module:@/lib/access-client,@/lib/auth
 // app/layout.tsx
 import { Suspense } from 'react'
 import { getIamPermissions } from '@gentleduck/iam/server/next'
@@ -374,7 +374,7 @@ The two layers are independent: the middleware runs before routing, so it knows 
 
 ### `withIamAccess` options
 
-```ts
+```ts check=excerpt
 export function withIamAccess<
   TAction extends string = string,
   TResource extends string = string,
@@ -405,7 +405,7 @@ The 401 (`{ error: 'Unauthorized' }`) and 403 (`{ error: 'Forbidden' }`) respons
 
 ### `createIamNextMiddleware` options
 
-```ts
+```ts check=excerpt
 export function createIamNextMiddleware<
   TAction extends string = string,
   TResource extends string = string,
@@ -451,7 +451,7 @@ A rule sees the path the client asked for, before any rewrite, as `req.nextUrl.p
 
 With a `basePath` and `i18n` together, Next 16 hands middleware `/fr/app/fr/admin` for `/app/fr/admin` in every locale but the default one, and `nextUrl.pathname` is `/app/fr/admin` there. A page at `/app/fr/admin` in an app without a `basePath` reads the same, so pass your `basePath` to the middleware as well, and it takes the `basePath` and the locale off such a path:
 
-```ts
+```ts check=fragment
 const check = createIamNextMiddleware(engine, { basePath: '/app', getUserId, rules })
 ```
 
@@ -510,7 +510,7 @@ A condition on `environment.ip` on a default wiring reads as a **non-match**, no
 
 Opt in only when something in front of the app overwrites those headers on every request:
 
-```ts
+```ts check=fragment
 getEnvironment: (req) =>
   iamExtractEnvironment({ headers: req.headers, method: req.method, url: req.url }, { trustProxy: true })
 ```
@@ -538,7 +538,7 @@ Have `handler` answer a guarded `GET` with `Cache-Control: private, no-store`, a
 
 `createIamAdminHandlers` returns seven pre-bound app-router handlers.
 
-```ts
+```ts check=excerpt
 export function createIamAdminHandlers<
   TAction extends string = string,
   TResource extends string = string,
@@ -558,7 +558,7 @@ export function createIamAdminHandlers<
 }
 ```
 
-```ts
+```ts check=fragment
 // app/api/admin/handlers.ts
 import { createIamAdminHandlers } from '@gentleduck/iam/server/next'
 import { engine } from '@/lib/engine'
@@ -578,7 +578,7 @@ export const h = createIamAdminHandlers(engine, {
 })
 ```
 
-```ts
+```ts check=fragment
 // app/api/admin/policies/route.ts
 export const GET = h.listPolicies
 export const PUT = h.savePolicy
@@ -677,7 +677,7 @@ A blank subject id is refused by `iamIsSubjectId` at this layer, not by the engi
 
 A route handler is a function of a `Request`, so a test calls it with no server. Build the engine on a [memory adapter](/duck-iam/adapters/memory) with `cacheTTL: 0`, and give `getUserId` the caller the test names:
 
-```ts
+```ts check=needs-service:test-runner
 import { IamEngine } from '@gentleduck/iam'
 import { IamMemoryAdapter } from '@gentleduck/iam/adapters/memory'
 import { withIamAccess } from '@gentleduck/iam/server/next'
@@ -723,7 +723,7 @@ Test the proxy the same way: call the function `createIamNextMiddleware` returns
 | `IamNext.IAdminAuthorizeContext` | interface | `{ operation, params }`, what the handler is about to do |
 | `IamNext.IAdminOptions` | interface | `authorize` plus `onUnauthorized`, `onError`, `onAdminMutation`, `getMutationActor`, and `IamAdminAudit.IOptions` |
 
-```ts
+```ts check=fragment
 import type { IamNext } from '@gentleduck/iam/server/next'
 
 const opts: IamNext.IWithAccessOptions = {

@@ -7,7 +7,7 @@ section: Advanced
 
 ## The seven hooks
 
-```ts
+```ts check=excerpt
 import type { IamEngineTypes } from '@gentleduck/iam'
 
 interface IHooks<TAction, TResource, TScope, TRole> {
@@ -129,7 +129,7 @@ Everything else is wrapped. A throwing `afterEvaluate` cannot rewrite an allow i
 
 Receives a copy of the request after role normalisation and scope enrichment, and returns the request to evaluate. The engine then closes its roles over `inherits` and merges the scoped roles at its scope again, as the ordering facts above say. Use it for context you cannot trust the caller to supply.
 
-```ts
+```ts check=fragment
 // The hour on the business's clock. `getHours()` reads the server's zone, and `getUTCHours()` UTC.
 const businessHour = (timeZone: string, at = new Date()): number =>
   Number(new Intl.DateTimeFormat('en-US', { timeZone, hour: 'numeric', hourCycle: 'h23' }).format(at))
@@ -156,7 +156,7 @@ Setting `environment.now` here pins the evaluation clock for temporal operators 
 
 ### afterEvaluate
 
-```ts
+```ts check=fragment
 const hooks: IamEngineTypes.IHooks = {
   afterEvaluate: async (request, decision) => {
     await auditQueue.publish({
@@ -180,7 +180,7 @@ Fires for allow and deny alike, in both modes, and it is awaited - a slow audit 
 
 Fires after `afterEvaluate`, only on a deny, with the same request and decision objects. The engine's verdict decides that, in both modes, so an `afterEvaluate` that writes to `decision.allowed` does not stop it. Up to 6.0.0 such a write stopped it in production.
 
-```ts
+```ts check=fragment
 const hooks: IamEngineTypes.IHooks = {
   onDeny: async (request, decision) => {
     metrics.increment('access.denied', { action: request.action, resource: request.resource.type })
@@ -193,7 +193,7 @@ const hooks: IamEngineTypes.IHooks = {
 
 ### onError
 
-```ts
+```ts check=fragment
 const hooks: IamEngineTypes.IHooks = {
   onError: (error, request) => {
     sentry.captureException(error, {
@@ -218,7 +218,7 @@ When the subject could not be loaded, the request handed to `onError` is *synthe
 
 ### onPolicyError
 
-```ts
+```ts check=fragment
 const hooks: IamEngineTypes.IHooks = {
   onPolicyError: (error, policyId) => {
     sentry.captureException(error, { extra: { policyId } })
@@ -235,7 +235,7 @@ Role grants are the one deliberate exception. Each is tried on its own, and one 
 
 Since `__rbac__` covers every role, the error names the one to fix. When it is an `IamError`, the hook gets a copy with the same `code`, the role that lists the permission in `meta.roleId`, the permission in `meta.permission` (`{ action, resource }`), and the original error on `cause`. A role inherited through another is named as the role that lists the permission, not the one the subject holds.
 
-```ts
+```ts check=fragment
 hooks: {
   onPolicyError: (err, policyId) => {
     const roleId = policyId === '__rbac__' ? (err as { meta?: { roleId?: string } }).meta?.roleId : undefined
@@ -265,7 +265,7 @@ Without the hook, each of these is one `console.warn`. A policy gets its first f
 
 ### onMetrics
 
-```ts
+```ts check=excerpt
 interface IMetricsEvent<TAction, TResource> {
   readonly subjectId: string
   readonly action: TAction
@@ -287,7 +287,7 @@ interface IMetricsEvent<TAction, TResource> {
 | `mode` | `'development'` or `'production'`. |
 | `failOpen` | `true` when an allow rests on `defaultEffect: 'allow'`, because nothing applied to the request or because something that applies did not decide. Always `false` for a deny. Under `policyCombine: 'allow-overrides'`, `false` when a rule allowed, since that allow decides on its own. |
 
-```ts
+```ts check=fragment
 new IamEngine({
   adapter,
   mode: 'production',
@@ -323,7 +323,7 @@ type IMutationEvent<TRole, TScope> =
 
 Every variant also carries `at` (`Date.now()` when the write completed) and an optional `actor` when the caller supplied one. An import's events each carry the time of their own write; up to 6.0.0 they all carried the import's start.
 
-```ts
+```ts check=fragment
 const hooks: IamEngineTypes.IHooks = {
   onMutation: async (event) => {
     await auditLog.append({ ...event, service: 'api' })

@@ -250,7 +250,7 @@ Warnings (returned by `validatePolicy()`, never thrown): `DUPLICATE_RULE_ID`, `U
 
 ### `definePolicy`
 
-```ts
+```ts check=excerpt
 export const definePolicy: <
   TAction extends string = string,
   TResource extends string = string,
@@ -275,7 +275,7 @@ export const definePolicy: <
 
 Built shape:
 
-```ts
+```ts check=excerpt
 interface AccessControl.IPolicy<TAction, TResource, TRole> {
   readonly id: string
   readonly name: string
@@ -293,7 +293,7 @@ interface AccessControl.IPolicy<TAction, TResource, TRole> {
 
 ### `defineRule`
 
-```ts
+```ts check=excerpt
 export const defineRule: <
   TAction extends string = string,
   TResource extends string = string,
@@ -307,7 +307,7 @@ Note the generic order differs from `definePolicy` (`TScope` before `TRole`). Me
 
 ### `when`
 
-```ts
+```ts check=excerpt
 export const when: <
   TAction extends string = string,
   TResource extends string = string,

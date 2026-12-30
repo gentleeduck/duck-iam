@@ -174,7 +174,7 @@ await engine.authorize({ subject, action: 'delete', resource: { type: 'post', at
 
 For GitHub- or Slack-shaped tenancy where a grant at the org level should apply to every team and repository below it:
 
-```ts
+```ts check=fragment
 const engine = access.createEngine({
   adapter,
   scopeMode: 'hierarchical',
@@ -362,7 +362,7 @@ export const breakGlass = access
 
 Log every use from `afterEvaluate`. It is an allow, so `onDeny` never sees it, and in production the decision does not name the rule, so test the request:
 
-```ts
+```ts check=fragment
 const engine = access.createEngine({
   adapter,
   hooks: {
@@ -401,7 +401,7 @@ export const readPolicy = access
 
 ## Audit every deny
 
-```ts
+```ts check=fragment
 const engine = access.createEngine({
   adapter,
   hooks: {
@@ -446,7 +446,7 @@ const permissions = await engine.permissions('user-alice', checks)
 
 Run a second engine over the same adapter data plus the candidate policy, compare, and log the disagreements.
 
-```ts
+```ts check=fragment
 // The real adapter, with the candidate added to what it lists.
 const shadowAdapter: typeof adapter = Object.assign(Object.create(adapter), {
   listPolicies: async () => [...(await adapter.listPolicies()), candidatePolicy],
@@ -483,7 +483,7 @@ People, roles and attributes come from your real data, so only the candidate can
 
 ## Validate the whole catalog at boot
 
-```ts
+```ts check=fragment
 const roleResult = access.validateRoles(allRoles)
 if (!roleResult.valid) {
   for (const issue of roleResult.issues) {

@@ -101,7 +101,7 @@ Good for: prototypes, migration scripts, and library code that must stay generic
 
 ### Typed
 
-```ts
+```ts check=shows-error:TS2345
 import { createIam } from '@gentleduck/iam'
 
 const access = createIam({
@@ -174,7 +174,7 @@ Expect the first compile after the switch to surface real typos. Widen the vocab
 
 Static policies typed, dynamic policies untyped and validated, both handed to the same engine:
 
-```ts
+```ts check=fragment
 import { type AccessControl, createIam } from '@gentleduck/iam'
 
 const access = createIam({

@@ -44,7 +44,7 @@ The table indexes a dense grid of `(action, resource)` pairs. Both dimensions ar
 
 Each dimension gets a `Map` from name to index (`actionId`, `resourceId`), and one cell is addressed by:
 
-```ts
+```ts check=excerpt
 const idx = actionId.get(action)! * nResources + resourceId.get(resource)!
 ```
 
@@ -124,7 +124,7 @@ JavaScript's bitwise operators work on 32 bits at a time, so a row of `allow` is
 
 Only the pairs some role grants outright have a row. `allowRow[idx]` is the row, or `-1` when there is none.
 
-```ts
+```ts check=excerpt
 // Compile time: set the bit of every role that holds the permission.
 for (const holder of grant.holders) allow[grant.row * words + (holder >> 5)]! |= 1 << (holder & 31)
 
@@ -199,7 +199,7 @@ The engine's `scopeMode` is baked onto the table at compile time for exactly thi
 
 ## The CompiledTable
 
-```ts
+```ts check=excerpt
 interface CompiledTable {
   readonly nResources: number
   readonly actionId: ReadonlyMap<string, number>
@@ -238,7 +238,7 @@ interface CompiledTable {
 
 The two entry shapes:
 
-```ts
+```ts check=excerpt
 interface DynamicPolicyGroup {
   readonly rules: readonly AccessControl.IRule[]
   readonly policy: AccessControl.IPolicy
@@ -323,7 +323,7 @@ Whoever has nothing to say about a request casts **no vote**, which is different
 
 Only which kinds of vote were cast matters, not how many or in what order, so a check keeps them as bits of one number. Combining them is one test:
 
-```ts
+```ts check=excerpt
 const allowed = policyCombine === 'allow-overrides' ? (votes & ALLOW) !== 0 : (votes & DENY) === 0
 ```
 

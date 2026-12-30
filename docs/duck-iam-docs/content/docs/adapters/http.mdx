@@ -32,7 +32,7 @@ import type { IamHttp } from '@gentleduck/iam/adapters/http'
 
 ## Set up
 
-```ts
+```ts check=needs-service:server
 import { IamEngine } from '@gentleduck/iam'
 import { IamHttpAdapter } from '@gentleduck/iam/adapters/http'
 
@@ -115,7 +115,7 @@ Two of these obligations are the reason the compliance suite gives this adapter 
 
 The package's own compliance test wires a minimal in-memory server the adapter is held against, and it is the clearest executable specification of the protocol. The routing it implements, verbatim in behaviour:
 
-```ts
+```ts check=excerpt
 // GET /subjects/:id/roles: unscoped only, deduplicated
 json([...new Set(entries.filter((e) => e.scope == null).map((e) => e.role))])
 
@@ -201,7 +201,7 @@ Every adapter page has these rows, in this order. [Choosing an adapter](/duck-ia
 
 The adapter has no auth of its own; it merges whatever `headers` gives it into every request. Static headers for a fixed service token:
 
-```ts
+```ts check=needs-service:server
 new IamHttpAdapter({
   baseUrl: process.env.IAM_API!,
   allowedHosts: ['iam.internal'],
@@ -211,7 +211,7 @@ new IamHttpAdapter({
 
 A function for rotating credentials or per-request context. It is awaited before **every** request, including each retry attempt, so a token refreshed between attempts is picked up:
 
-```ts
+```ts check=fragment
 new IamHttpAdapter({
   baseUrl: process.env.IAM_API!,
   allowedHosts: ['iam.internal'],
@@ -234,7 +234,7 @@ Space and line breaks at either end of a value are taken off, as fetch does, so 
 
 For mTLS or a proxy, supply `fetch` instead and do the transport work there:
 
-```ts
+```ts check=fragment
 new IamHttpAdapter({
   baseUrl: process.env.IAM_API!,
   allowedHosts: ['iam.internal'],
@@ -387,7 +387,7 @@ Two timeouts stack. The adapter's own `timeoutMs` aborts the fetch with a transi
 
 Pass `fetch` a function that answers the way your server does, and the tests send nothing over the network. The package's own compliance test runs the adapter against the in-memory [reference server](#reference-server) that way:
 
-```ts
+```ts check=fragment
 const adapter = new IamHttpAdapter({
   baseUrl: 'https://iam.test/access',
   allowedHosts: ['iam.test'],

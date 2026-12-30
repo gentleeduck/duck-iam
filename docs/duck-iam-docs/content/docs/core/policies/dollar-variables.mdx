@@ -356,7 +356,7 @@ iamResolveConditionValue(request, '$nope.nope')   // null
 
 Types:
 
-```ts
+```ts check=excerpt
 type DotPath.DollarPaths<TContext> = `$${DotPath.DotPaths<TContext>}`
 type DotPath.FlexibleDollarPaths<TContext> = DotPath.DollarPaths<TContext> | (string & {})
 ```

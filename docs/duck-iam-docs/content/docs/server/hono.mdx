@@ -21,7 +21,7 @@ All three runtime exports carry the `iam` prefix since 5.0.0. `accessMiddleware`
 <Steps>
 <Step>Build the engine once per isolate</Step>
 
-```ts
+```ts check=fragment
 // lib/engine.ts
 import { IamEngine } from '@gentleduck/iam/core'
 import { IamRedisAdapter } from '@gentleduck/iam/adapters/redis'
@@ -33,7 +33,7 @@ export const engine = new IamEngine({ adapter: new IamRedisAdapter({ client }) }
 
 The default `getUserId` reads `c.get('userId')` and nothing else. Populate it from a verified source in an upstream middleware.
 
-```ts
+```ts check=fragment
 import { Hono } from 'hono'
 
 const app = new Hono<{ Variables: { userId: string } }>()
@@ -47,7 +47,7 @@ app.use('*', async (c, next) => {
 
 <Step>Mount a gate</Step>
 
-```ts
+```ts check=fragment
 app.use('/api/*', iamAccessMiddleware(engine))
 // or
 app.delete('/posts/:id', iamGuard(engine, 'delete', 'post'), deletePostHandler)
@@ -88,7 +88,7 @@ Resource types come from the URL verbatim, so `/posts/42` checks `posts`, not `p
 
 Per-route middleware with a fixed action and resource type. The resource id is `c.req.param('id')` unless you name another source.
 
-```ts
+```ts check=fragment
 // Fixed action and resource; id from c.req.param('id').
 app.delete('/posts/:id', iamGuard(engine, 'delete', 'post'), (c) => c.json({ deleted: c.req.param('id') }))
 
@@ -168,7 +168,7 @@ Everything before that (`getUserId` included) runs inside the check, so a throwi
 
 ### Middleware options
 
-```ts
+```ts check=excerpt
 export function iamAccessMiddleware<
   TAction extends string = string,
   TResource extends string = string,
@@ -198,7 +198,7 @@ The 401 response is fixed at `c.json({ error: 'Unauthorized' }, 401)` and has no
 
 ### Guard options
 
-```ts
+```ts check=excerpt
 export function iamGuard<
   TAction extends string = string,
   TResource extends string = string,
@@ -302,7 +302,7 @@ A second middleware in the guard's own call is such a route too. Under `app.use(
 
 Mount the guard on a sub-app or under a base path instead. Its mount point is then the base path of its app, so it reads below `/api` whatever follows it:
 
-```ts
+```ts check=fragment
 app.route('/api', new Hono().use('*', iamAccessMiddleware(engine)))
 // or: app.basePath('/api').use('*', iamAccessMiddleware(engine))
 app.all('/api/*', proxy)
@@ -310,7 +310,7 @@ app.all('/api/*', proxy)
 
 That needs the base path Hono records on each route. On a Hono 4 that records none, pass a `getResource` of your own, which works on any Hono:
 
-```ts
+```ts check=fragment
 import { iamDefaultResource, iamPathIsAmbiguous } from '@gentleduck/iam/server/generic'
 
 app.use(
@@ -326,7 +326,7 @@ app.all('/api/*', proxy)
 
 **The server behind the proxy.** A gate in front of another server checks the path the way Hono reads it: with case, and with a `;` kept inside its segment. The server behind may route the same bytes another way. Express matches routes in any case, so `/api/Admin/1` is checked as the type `Admin`, which no deny names, and Express serves it as `/api/admin/1`. A Fastify that cuts the path at `;` serves `/api/admin;x` as `/api/admin`. Put the guard in the server that serves the route where you can. Otherwise the server behind must route these bytes as Hono does, or check again itself, and the gate should refuse a path the two could read apart. Refuse every character outside lower-case ASCII letters, digits, `.`, `_` and `-`, not only upper case and `;`: a Kelvin sign (U+212A) is no upper-case ASCII letter, and a server behind that folds Unicode case reads it as `k`, so a path the gate checks as an unknown type reaches the route for `keys`. The proxy's own index, `/api` itself, is no home page either:
 
-```ts
+```ts check=fragment
 import { IAM_UNKNOWN_RESOURCE, iamDefaultResource, iamPathIsAmbiguous } from '@gentleduck/iam/server/generic'
 
 app.use(
@@ -355,7 +355,7 @@ app.all('/api/*', proxy)
 
 Hono is the only adapter with a built-in IP opt-in, `trustCloudflareHeaders`, and it is **off** by default.
 
-```ts
+```ts check=excerpt
 function defaultEnv(c: HonoContext, trustCloudflareHeaders = false): IamRequest.IEnvironment {
   return iamExtractEnvironment(
     {
@@ -397,7 +397,7 @@ iamAccessMiddleware(engine, {
 
 `iamBindAdminRouter` wires the seven admin endpoints onto a router you construct, and returns the same router for chaining.
 
-```ts
+```ts check=excerpt
 export function iamBindAdminRouter<
   TAction extends string = string,
   TResource extends string = string,
@@ -412,7 +412,7 @@ export function iamBindAdminRouter<
 
 `IamHono.IRouterLike` is the minimal `.get` / `.put` / `.post` / `.delete` surface, so any Hono-shaped router is accepted.
 
-```ts
+```ts check=fragment
 import { Hono } from 'hono'
 import { timingSafeEqual } from 'hono/utils/buffer'
 
@@ -546,7 +546,7 @@ A blank subject id is refused here with 401, not by the engine, which would take
 
 `app.request()` sends a request through the app with no server, so a test needs no port. Go through it rather than hand a gate a `Context` of your own, which carries no route and is refused. Build the engine on a [memory adapter](/duck-iam/adapters/memory) with `cacheTTL: 0`:
 
-```ts
+```ts check=needs-service:test-runner
 import { Hono } from 'hono'
 import { IamEngine } from '@gentleduck/iam'
 import { IamMemoryAdapter } from '@gentleduck/iam/adapters/memory'

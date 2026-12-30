@@ -211,7 +211,7 @@ Every cache is per engine. Two engines in one process keep their own, and a writ
 
 Wire `IConfig.invalidator` and the engine handles the fan-out: every local `engine.admin` mutation publishes an event, and every inbound event is applied locally with `broadcast: false` so instances never ping-pong - republishing a received event would make each instance echo every other's evictions, and the traffic would grow with the square of the fleet.
 
-```ts
+```ts check=fragment
 import { IamEngine } from '@gentleduck/iam'
 import { createIamRedisInvalidator } from '@gentleduck/iam/invalidators/redis'
 
@@ -233,7 +233,7 @@ The Redis helper filters an instance's own events back out by instance ID, so a 
 
 The contract is small enough to implement over any bus:
 
-```ts
+```ts check=fragment
 import type { IamEngineTypes } from '@gentleduck/iam'
 
 const invalidator: IamEngineTypes.IInvalidator = {

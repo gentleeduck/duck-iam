@@ -14,7 +14,7 @@ The permission map is the contract between the server and every duck-iam client:
 
 Four type aliases live in the `IamClient` namespace, exported from `@gentleduck/iam` and `@gentleduck/iam/core`.
 
-```ts
+```ts check=excerpt
 export namespace IamClient {
   export type PermissionKey<
     TAction extends string = string,
@@ -141,7 +141,7 @@ Because both sides of the wire use the same pair of functions, a resource id or 
 
 ## iamBuildPermissionKey
 
-```ts
+```ts check=excerpt
 function iamBuildPermissionKey(
   action: string,
   resource: string,

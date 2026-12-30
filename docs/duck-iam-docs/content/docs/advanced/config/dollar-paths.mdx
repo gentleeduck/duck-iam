@@ -7,7 +7,7 @@ A condition value that starts with `$` is not a literal. At evaluation time the 
 
 ## The type
 
-```ts
+```ts check=excerpt
 export type DollarPaths<TContext> = `$${DotPaths<TContext>}`
 
 export type FlexibleDollarPaths<TContext> = DollarPaths<TContext> | (string & {})

@@ -130,7 +130,7 @@ The compiled table, which gives the verdict, is built straight from the roles an
 
 What `rolesToPolicy` emits, for every permission of every role after its own inheritance closure:
 
-```ts
+```ts check=excerpt
 {
   id: '__rbac__#0',                 // monotonic counter, stable across identical input
   effect: 'allow',                  // role permissions are allow-only
@@ -301,7 +301,7 @@ The trace also reports which roles came from scoped enrichment: `explain()` reco
 
 The evaluator is exported from `@gentleduck/iam` and `@gentleduck/iam/core` for callers who want to run it without an engine.
 
-```ts
+```ts check=excerpt
 type Caches = { regex?: Map<string, RegExp>; path?: Map<string, string[] | null> }
 
 function iamEvaluate(

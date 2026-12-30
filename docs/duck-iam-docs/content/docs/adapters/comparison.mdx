@@ -106,7 +106,7 @@ Engine, builder, server middleware, and client code are unchanged. The construct
     `-infinity` has ended for good, and a `startsAt` of `infinity` never starts, so the loop leaves both grants out. The
     other two are no bound. The loop stops on a bound it cannot read, rather than dropping the bound:
 
-    ```ts
+    ```ts check=fragment
     import { iamAssignments } from '@gentleduck/iam/adapters/drizzle/sqlite' // the table the old adapter was given
 
     // A bound in ms. No bound is `open`. Postgres reads 'infinity' as Infinity and '-infinity' as -Infinity.

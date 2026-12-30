@@ -32,7 +32,7 @@ No dependencies. The class itself needs nothing beyond the language; only the st
 
 ## Set up
 
-```ts
+```ts check=fragment
 import { IamAccessClient } from '@gentleduck/iam/client/vanilla'
 
 const access = new IamAccessClient(permissionsFromServer)
@@ -45,7 +45,7 @@ access.can('delete', 'post', 'post-42') // instance check
 
 Type the client to your unions so a mistyped action is a compile error rather than a silently hidden button:
 
-```ts
+```ts check=fragment
 type Action = 'create' | 'read' | 'update' | 'delete' | 'manage'
 type Resource = 'post' | 'comment' | 'billing'
 type Scope = 'org-1' | 'admin'
@@ -77,7 +77,7 @@ The `Empty` state is not an error state: a client built with no argument holds `
 
 ### Fetching from the server
 
-```ts
+```ts check=fragment
 const access = await IamAccessClient.fromServer('/api/me/permissions', {
   headers: { Authorization: `Bearer ${token}` },
 })
@@ -99,7 +99,7 @@ The route answers with the map itself as the body, not wrapped as `{ permissions
 
 ### Reactive updates
 
-```ts
+```ts check=fragment
 const unsubscribe = access.subscribe((permissions) => {
   rerender(permissions)
 })
@@ -187,7 +187,7 @@ const html = `<script id="perms" type="application/json">${htmlSafeJson(map)}</s
 
 Then read it once during client-side boot:
 
-```ts
+```ts check=needs-service:browser
 const initial = JSON.parse(document.getElementById('perms')?.textContent ?? '{}')
 const access = new IamAccessClient(initial)
 ```
@@ -244,7 +244,7 @@ Up to 6.0.0 both samples built the client at module scope, which on a server ans
 
 ### Web Components
 
-```ts
+```ts check=fragment
 class AccessGate extends HTMLElement {
   static observedAttributes = ['action', 'resource']
   private unsub?: () => void
@@ -294,7 +294,7 @@ The gate only hides its content. Whatever sits inside `<access-gate>` is in the 
 
 Inside a shadow root the page's style does not reach the gate, so the button shows while the module loads, for good if it fails, and whenever a component style sets `display`. Put the style in every shadow root that holds a gate, for example as an adopted stylesheet:
 
-```ts
+```ts check=fragment
 const gateStyle = new CSSStyleSheet()
 gateStyle.replaceSync('access-gate:not(:defined), access-gate[hidden] { display: none !important; }')
 
@@ -323,7 +323,7 @@ A check never throws on a bad map: a key that is absent, `false` or not a boolea
 
 The client is a plain class, so a test builds it with a map written in the test:
 
-```ts
+```ts check=needs-service:test-runner
 import { IamAccessClient } from '@gentleduck/iam/client/vanilla'
 import { expect, it } from 'vitest'
 
@@ -345,7 +345,7 @@ To test `fromServer`, stub `fetch`: a map should give a client, and a 401 or a r
 
 ### `IamAccessClient`
 
-```ts
+```ts check=excerpt
 class IamAccessClient<
   TAction extends string = string,
   TResource extends string = string,
@@ -389,7 +389,7 @@ None of these methods throw except `fromServer`.
 
 ### `iamAccessClient`
 
-```ts
+```ts check=excerpt
 function iamAccessClient(
   ...args: ConstructorParameters<typeof IamAccessClient>
 ): IamAccessClient

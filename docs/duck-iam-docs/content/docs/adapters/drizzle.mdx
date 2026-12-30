@@ -84,7 +84,7 @@ import type { Pg } from '@gentleduck/iam/adapters/drizzle/pg'
   <Step>
     **Construct the adapter** with the `db`, the four tables, and the operators. `or` is optional and only slower without it. Without `isNull` every scope move throws, so pass it. The adapter warns about either at construction.
 
-    ```ts
+    ```ts check=needs-service:database
     import { drizzle } from 'drizzle-orm/node-postgres'
     import { and, eq, isNull, or } from 'drizzle-orm'
     import { Pool } from 'pg'
@@ -348,7 +348,7 @@ Every adapter page has these rows, in this order. [Choosing an adapter](/duck-ia
 
 On Postgres and MySQL the adapter opens a transaction of its own, a savepoint inside one of yours, for a scope move and for a batch, `assignRoleMany` and `revokeRoleMany`: see [Moving an assignment between scopes](#moving-an-assignment-between-scopes) and [Batches](#batches). `engine.admin.revokeRole` goes through `revokeRoleMany`, so it does too. Every other method is a few statements on the `db` handle you passed. To join a transaction you own, use `withClient` through the engine:
 
-```ts
+```ts check=fragment
 try {
   const pending = await db.transaction(async (tx) => {
     const perms = engine.withTransaction(tx)
@@ -431,7 +431,7 @@ Everything else still follows drizzle's routing, and so do the engine's own read
 
 Reads do **not** filter scope in SQL. `getSubjectRoles` and `getSubjectScopedRoles` both run the same query (`SELECT * FROM iam_assignments WHERE subject_id = ?`) and split the result in JavaScript:
 
-```ts
+```ts check=excerpt
 // getSubjectRoles: unscoped only, deduplicated, active only
 [...new Set(rows.filter((r) => r.scope == null && isActive(r, now)).map((r) => r.roleId))]
 

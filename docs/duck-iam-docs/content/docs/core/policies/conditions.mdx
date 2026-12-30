@@ -250,7 +250,7 @@ Rules:
 
 ## API reference
 
-```ts
+```ts check=excerpt
 class When<TAction, TResource, TRole, TScope, TContext extends object = DotPath.IDefaultContext, TActiveResource extends string = string> {
   check<P extends DotPath.FlexibleDotPaths<TContext>>(field: P, op: AccessControl.Operator, value?: DotPath.FieldValue<TContext, P> | DotPath.FlexibleDollarPaths<TContext>): this
   eq<P>(field: P, value: DotPath.FieldValue<TContext, P> | DotPath.FlexibleDollarPaths<TContext>): this
@@ -283,7 +283,7 @@ class When<TAction, TResource, TRole, TScope, TContext extends object = DotPath.
 
 Leaf and group types:
 
-```ts
+```ts check=excerpt
 interface AccessControl.ICondition {
   readonly field: string
   readonly operator: AccessControl.Operator

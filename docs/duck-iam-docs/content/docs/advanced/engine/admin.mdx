@@ -34,7 +34,7 @@ Every single write takes an optional `opts.signal`, an `AbortSignal`, beside `ac
 
 ### Policies
 
-```ts
+```ts check=excerpt
 listPolicies(): Promise<AccessControl.IPolicy<TAction, TResource, TRole>[]>
 getPolicy(id: string): Promise<AccessControl.IPolicy<TAction, TResource, TRole> | null>
 savePolicy(policy: AccessControl.IPolicy<TAction, TResource, TRole>, opts?: { actor?: string; signal?: AbortSignal }): Promise<void>
@@ -77,7 +77,7 @@ Prefer `definePolicy()` over hand-written objects: the builder validates as you 
 
 ### Roles
 
-```ts
+```ts check=excerpt
 listRoles(): Promise<AccessControl.IRole<TAction, TResource, TRole, TScope>[]>
 getRole(id: string): Promise<AccessControl.IRole<TAction, TResource, TRole, TScope> | null>
 saveRole(role: AccessControl.IRole<TAction, TResource, TRole, TScope>, opts?: { actor?: string; signal?: AbortSignal }): Promise<void>
@@ -106,7 +106,7 @@ The roles vote only on a pair some role grants. Take away the last grant of a pa
 
 ### Assignments
 
-```ts
+```ts check=excerpt
 assignRole(subjectId: string, roleId: TRole, scope?: TScope, opts?: IamAdapter.IAssignOptions): Promise<void>
 revokeRole(subjectId: string, roleId: TRole, scope?: TScope, opts?: IamAdapter.IRevokeOptions): Promise<void>
 updateAssignmentScope(
@@ -160,7 +160,7 @@ A revoke addresses a row that already exists, and an operator holding `'*'` rows
 
 ### Batch assignments
 
-```ts
+```ts check=excerpt
 assignRoles(rows: readonly IAssignRow<TRole, TScope>[]): Promise<Batch.Result<IAssignRow, Batch.Change>>
 revokeRoles(rows: readonly IRevokeRow<TRole, TScope>[]): Promise<Batch.Result<IRevokeRow, Batch.Change>>
 moveRoleScopes(rows: readonly IMoveRow<TRole, TScope>[]): Promise<Batch.Result<IMoveRow>>
@@ -169,7 +169,7 @@ invalidateSubjects(subjectIds: readonly string[]): void
 
 A row is a plain triple plus its own per-call options:
 
-```ts
+```ts check=excerpt
 interface IAssignRow<TRole, TScope> { subjectId: string; roleId: TRole; scope?: TScope; opts?: IAssignOptions }
 interface IMoveRow<TRole, TScope>   { subjectId: string; roleId: TRole; fromScope?: TScope; toScope?: TScope; actor?: string }
 ```
@@ -218,7 +218,7 @@ Four behaviours worth knowing:
 
 ### Subject attributes
 
-```ts
+```ts check=excerpt
 setAttributes(subjectId: string, attrs: IamPrimitives.Attributes, opts?: { actor?: string; signal?: AbortSignal }): Promise<void>
 getAttributes(subjectId: string): Promise<IamPrimitives.Attributes>
 ```
@@ -230,7 +230,7 @@ const attrs = await engine.admin.getAttributes('user-1')
 
 Shipped adapters shallow-merge rather than replace, so a partial patch keeps untouched keys. Set a key to `null` to blank it. A key set to `undefined` is refused, as it is with every value a store cannot keep as it is: JSON drops it, so up to 6.0.0 the SQL, file and Redis adapters removed the key, the HTTP adapter kept the old value, and the memory adapter stored `undefined`. The merge is a read-then-write in Prisma, in Drizzle on MySQL and SQLite, and in Redis without `eval`, and is **not** transactional there - concurrent writers to the same subject can lose an update. Drizzle on Postgres with a `jsonb` column and `json: 'native'` merges in the upsert itself, and Redis with `eval` merges by compare-and-set, so neither loses one. Where it matters on Prisma, wrap the write yourself:
 
-```ts
+```ts check=fragment
 await prisma.$transaction(
   async (tx) => {
     const existing = await tx.accessSubjectAttr.findUnique({ where: { subjectId: 'user-1' } })
@@ -304,7 +304,7 @@ A write that rejects with a timeout, the engine's or the adapter's own, has an u
 
 ### export
 
-```ts
+```ts check=excerpt
 export(): Promise<IamEngineTypes.ISnapshot<TAction, TResource, TRole, TScope>>
 
 interface ISnapshot {
@@ -319,7 +319,7 @@ A **configuration** snapshot: policies and roles, and deliberately nothing else.
 
 ### import
 
-```ts
+```ts check=excerpt
 import(
   snapshot: IamEngineTypes.ISnapshot<TAction, TResource, TRole, TScope>,
   options?: { mode?: 'merge' | 'replace'; keepOrder?: boolean },
@@ -334,7 +334,7 @@ interface IImportResult {
 }
 ```
 
-```ts
+```ts check=fragment
 import { readFileSync, writeFileSync } from 'node:fs'
 
 const snapshot = await stagingEngine.admin.export()
@@ -377,7 +377,7 @@ In 6.0.0 `'replace'` also deleted first and both modes wrote the snapshot in its
 
 When an import fails, run it again until it succeeds, or run it in a transaction. On Drizzle with node-postgres, postgres-js or mysql2, `db.transaction` waits for its callback and rolls back when it throws, so any failure undoes the whole import:
 
-```ts
+```ts check=fragment
 try {
   const pending = await db.transaction(async (tx) => {
     const perms = iam.withTransaction(tx)
@@ -395,7 +395,7 @@ A `COMMIT` that fails, as when the database fails over, is an unknown outcome, n
 
 On Prisma, an interactive `$transaction` does the same. It gives up after 5 seconds by default, so give a large import more time:
 
-```ts
+```ts check=fragment
 try {
   const pending = await prisma.$transaction(
     async (tx) => {
@@ -428,7 +428,7 @@ Use it for environment promotion, GitOps-style policy review, disaster recovery,
 
 The shipped admin routers refuse to be constructed without an `authorize` callback:
 
-```ts
+```ts check=fragment
 import express, { type Router } from 'express'
 import { type ExpressRouterLike, iamAdminRouter } from '@gentleduck/iam/server/express'
 

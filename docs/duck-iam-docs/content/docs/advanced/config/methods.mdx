@@ -57,7 +57,7 @@ const access = createIam({
 
 ### `access.defineRole()`
 
-```ts
+```ts check=excerpt
 defineRole: (id: TRole) => RoleBuilder<TAction, TResource, TRole, TScope, TContext>
 ```
 
@@ -90,7 +90,7 @@ const orgEditor = access
 
 ### `access.definePolicy()`
 
-```ts
+```ts check=excerpt
 definePolicy: (id: string) => PolicyBuilder<TAction, TResource, TRole, TScope, TContext>
 ```
 
@@ -121,7 +121,7 @@ The full builder API is on [building policies](/duck-iam/core/policies/building)
 
 ### `access.defineRule()`
 
-```ts
+```ts check=excerpt
 defineRule: (id: string) => RuleBuilder<TAction, TResource, TScope, TRole, TContext>
 ```
 
@@ -149,7 +149,7 @@ const p = access
 
 ### `access.when()`
 
-```ts
+```ts check=excerpt
 when: () => When<TAction, TResource, TRole, TScope, TContext>
 ```
 
@@ -170,7 +170,7 @@ const isAdminOrOwner = access.when().role('admin').isOwner().buildAny()
 
 ### `access.createEngine()`
 
-```ts
+```ts check=excerpt
 createEngine: <TMode extends AccessControl.Mode = 'production'>(
   config: IamEngineTypes.IConfig<TAction, TResource, TRole, TScope, TMode>,
 ) => IamEngine<TAction, TResource, TRole, TScope, TMode>
@@ -206,7 +206,7 @@ Only `adapter` is required in `IamEngineTypes.IConfig`; everything else has a de
 
 ### `access.checks()`
 
-```ts
+```ts check=excerpt
 checks: <const T extends readonly IamClient.IPermissionCheck<TAction, TResource, TScope>[]>(
   checks: T,
 ) => T
@@ -231,7 +231,7 @@ The returned map holds only the keys that were in the batch, and a missing key r
 
 ### `access.validateRoles()`
 
-```ts
+```ts check=excerpt
 validateRoles: (roles: readonly AccessControl.IRole[]) => IamValidate.IResult
 ```
 
@@ -268,13 +268,13 @@ if (!result.valid) {
 
 ### `access.validatePolicy()`
 
-```ts
+```ts check=excerpt
 validatePolicy: (input: unknown) => IamValidate.IResult
 ```
 
 Deep shape and semantic validation of a policy object from an untrusted source - an admin UI, an external API, a JSON file, a database row. The parameter is `unknown` on purpose: this is the boundary where TypeScript stops helping.
 
-```ts
+```ts check=needs-service:server
 const raw: unknown = await fetch('/api/policies/123').then((r) => r.json())
 
 const result = access.validatePolicy(raw)

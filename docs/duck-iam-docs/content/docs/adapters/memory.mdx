@@ -194,7 +194,7 @@ const init: IamMemory.IInit<'read' | 'write', 'post', 'viewer' | 'editor', 'org-
 
 ### `new IamMemoryAdapter(init?)`
 
-```ts
+```ts check=excerpt
 class IamMemoryAdapter<
   TAction extends string = string,
   TResource extends string = string,
@@ -209,7 +209,7 @@ The constructor is fully synchronous, and it **can throw**. A seed key it does n
 
 ### `iamMemoryAdapter(init?)`
 
-```ts
+```ts check=excerpt
 function iamMemoryAdapter(...args: ConstructorParameters<typeof IamMemoryAdapter>): IamMemoryAdapter
 ```
 
@@ -286,7 +286,7 @@ There are no configurable limits, and that is the point to understand:
 
 This adapter is the test store for an engine. Build a fresh one in each test, so no test sees another's writes, and give the engine `cacheTTL: 0`, so a write is read back at once:
 
-```ts
+```ts check=needs-service:test-runner
 import { IamEngine } from '@gentleduck/iam'
 import { IamMemoryAdapter } from '@gentleduck/iam/adapters/memory'
 

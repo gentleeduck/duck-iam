@@ -24,7 +24,7 @@ Every rule has the same six parts. The diagram shows which builder call sets eac
 
 Built shape (copied from `src/core/types/access-control.ts`):
 
-```ts
+```ts check=excerpt
 interface AccessControl.IRule<TAction extends string = string, TResource extends string = string> {
   readonly id: string
   readonly effect: AccessControl.Effect            // 'allow' | 'deny'

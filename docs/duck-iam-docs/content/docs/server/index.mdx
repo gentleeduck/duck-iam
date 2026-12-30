@@ -131,7 +131,7 @@ So the record must belong to the scope it is checked in. The wrappers name a rec
 - Return the row's own org from `getResourceAttributes`, and deny in a policy when it differs from `$scope`, as the tenant isolation policy of [chapter 5](/duck-iam/course/chapter-5#using-scope-in-conditions) does. A missing row has no org, so it is denied too.
 - Check in the handler once the row is loaded, with the row's own org as the scope.
 
-```ts
+```ts check=fragment
 import type { Request } from 'express'
 import { iamGuard } from '@gentleduck/iam/server/express'
 
@@ -275,7 +275,7 @@ A guard reads the id only from a route it can prove runs it. When it cannot prov
 
 Up to 6.0.0 such a guard checked the request with no id, or with an id the client picked: a parent's `:id` merged by `mergeParams` won over the child route's own wildcard. A deny on one file or one post never applied there. A route's own `:id` and its own wildcard are read as before. In front of static files, pass `getResourceId` and name the file the handler sends: decode the path, add `index.html` for one that ends in `/`, and fold it to lower case on a file system that folds case:
 
-```ts
+```ts check=fragment
 import path from 'node:path'
 import express, { type Request } from 'express'
 import { iamGuard } from '@gentleduck/iam/server/express'
@@ -293,7 +293,7 @@ app.use('/files', iamGuard(engine, 'read', 'file', { getResourceId: staticFileOf
 
 On Hono, `serveStatic` joins the whole path, `/files` included, to its `root`, so name the file from `c.req.path`:
 
-```ts
+```ts check=needs-module:@hono/node-server/serve-static
 import path from 'node:path'
 import { serveStatic } from '@hono/node-server/serve-static'
 import { type HonoContext, iamGuard } from '@gentleduck/iam/server/hono'
@@ -318,7 +318,7 @@ If the parameter has another name, read it through `iamResourceIdOf`, which join
   `/secret` and `x/../secret` are other ids than `secret`, so a deny on `secret` does not cover them. If your handler opens the same file for all of them, make one id out of the path first, and use it in both places:
 </Callout>
 
-```ts
+```ts check=fragment
 import path from 'node:path'
 import type { Request } from 'express'
 import { iamGuard } from '@gentleduck/iam/server/express'
@@ -337,7 +337,7 @@ The id a guard reads from the route itself is covered. One with an upper-case le
 
 On such a file system, key the rules on an id the file has only once: the id of its record, where files have one, or its real path with each name spelled as the disk stores it. On macOS and Windows `fs.realpathSync.native` asks the file system for each name, so it gives that spelling. On Linux it resolves links and dots and keeps each name as the request spelled it, so on a mount that folds case `SECRET.txt` stays `SECRET.txt`. The sample therefore also refuses a name that its directory does not list as written:
 
-```ts
+```ts check=fragment
 import { readdirSync, realpathSync } from 'node:fs'
 
 const ROOT = realpathSync.native(FILES_DIR)

@@ -215,7 +215,7 @@ A policy is skipped entirely - `applicable: false` - in exactly two cases: its `
     RESV --> |"'bob'"| OP
     OP --> R["true - the deny rule's<br/>condition group holds"]`} />
 
-```ts
+```ts check=excerpt
 interface ICondition {
   readonly field: string
   readonly operator: AccessControl.Operator

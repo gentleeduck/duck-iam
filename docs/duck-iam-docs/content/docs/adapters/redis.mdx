@@ -27,7 +27,7 @@ import type { IamRedis } from '@gentleduck/iam/adapters/redis'
 
 ## Set up
 
-```ts title="ioredis"
+```ts title="ioredis" check=needs-service:redis
 import { Redis } from 'ioredis'
 import { IamEngine } from '@gentleduck/iam'
 import { IamRedisAdapter } from '@gentleduck/iam/adapters/redis'
@@ -41,7 +41,7 @@ const adapter = new IamRedisAdapter({
 const engine = new IamEngine({ adapter })
 ```
 
-```ts title="ioredis Cluster"
+```ts title="ioredis Cluster" check=needs-service:redis
 import { Cluster } from 'ioredis'
 import { IamRedisAdapter } from '@gentleduck/iam/adapters/redis'
 
@@ -52,7 +52,7 @@ const adapter = new IamRedisAdapter({
 })
 ```
 
-```ts title="node-redis v4+"
+```ts title="node-redis v4+" check=needs-module:redis
 import { createClient } from 'redis'
 import { IamRedisAdapter } from '@gentleduck/iam/adapters/redis'
 import type { IamRedis } from '@gentleduck/iam/adapters/redis'
@@ -79,7 +79,7 @@ const client: IamRedis.ILike = {
 const adapter = new IamRedisAdapter({ client, keyPrefix: 'iam:' })
 ```
 
-```ts title="Upstash (REST)"
+```ts title="Upstash (REST)" check=needs-module:@upstash/redis
 import { Redis } from '@upstash/redis'
 import { IamRedisAdapter } from '@gentleduck/iam/adapters/redis'
 import type { IamRedis } from '@gentleduck/iam/adapters/redis'
@@ -335,7 +335,7 @@ The sweep left the client's prefix out of its pattern, so it found no assignment
 
 If one has, its former holders hold the new role too. To find them, run this on the server, or on every master of a Cluster, through a client without a `keyPrefix`, so the names `SCAN` answers are the names `SMEMBERS` takes:
 
-```ts
+```ts check=needs-service:redis
 import { Redis } from 'ioredis'
 
 /** The assignment sets on one node that still grant `roleId`, at any scope. */
@@ -442,7 +442,7 @@ await adapter.getSubjectScopedRoles('alice')  // [{ role: 'admin', scope: 'org-1
 
 `keyPrefix` is how you put more than one tenant on one Redis instance:
 
-```ts
+```ts check=fragment
 const tenant1 = new IamRedisAdapter({ client, keyPrefix: 'iam:tenant1:' })
 const tenant2 = new IamRedisAdapter({ client, keyPrefix: 'iam:tenant2:' })
 
@@ -480,7 +480,7 @@ Redis keeps a hash field and a set member as UTF-8, where a lone surrogate (half
 
 6.0.0 saved such rows, so a store that holds one denies every check after the upgrade, until the row is saved again. To find one, scan both hashes and parse each row; `JSON.parse` turns each `\ud800` escape back into the lone surrogate. The script looks where the adapter does:
 
-```ts
+```ts check=needs-service:redis
 import Redis from 'ioredis'
 
 const redis = new Redis()
@@ -537,7 +537,7 @@ A `__proto__` key inside a stored bag is refused rather than read past, and a ro
 
 `setSubjectAttributes` repairs a corrupt blob only when it can keep what still reads. The blob must parse, with no key given twice, and hold an object, and the write must name each key that does not read; the keys that do are kept, a `suspended` among them. Any other write onto a corrupt blob throws `IAM_ATTRIBUTES_CORRUPT` and writes nothing. The blob is reported through `onPolicyError` either way. Repair such a row by hand, with a `SET` of the whole bag on `${p}attrs:<id>`, then call `engine.cache.invalidateSubject(id)`. Up to 6.0.0 a write merged onto `{}`, so the next write of any key dropped a `suspended` beside the broken key, and the subject was let in. A store 6.0.0 wrote to can hold such blobs, since 6.0.0 stored a value nested deeper than an attribute may go when untyped code passed one. To find them, read every subject's attributes through the adapter and note the ones that throw:
 
-```ts
+```ts check=needs-service:redis
 import { Redis } from 'ioredis'
 import { IamRedisAdapter } from '@gentleduck/iam/adapters/redis'
 

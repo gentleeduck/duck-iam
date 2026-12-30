@@ -66,7 +66,7 @@ The `authorize()` lane reads nothing from the iam adapter by itself. A role give
 
 ## `projectToSubject`
 
-```ts title="src/lib/project-to-subject.ts"
+```ts title="src/lib/project-to-subject.ts" check=fragment
 import type { Identities, Org, Sessions } from '@gentleduck/auth/core'
 import type { IamRequest } from '@gentleduck/iam/core'
 // The adapter your engine reads.
@@ -152,7 +152,7 @@ An inherited role that declares a scope of its own is held at that scope, even w
 
 ## Use it in a handler
 
-```ts title="src/routes/delete-post.ts"
+```ts title="src/routes/delete-post.ts" check=fragment
 import { toHeaders } from '@gentleduck/auth/server/express'
 import { auth } from '~/lib/auth'
 import { engine } from '~/lib/engine'
@@ -212,7 +212,7 @@ Answer 401 when nobody is signed in and 403 when the engine denies. Collapsing t
 
 Because AAL and factor methods land in `subject.attributes`, a policy can gate on them directly.
 
-```ts title="src/lib/policies.ts"
+```ts title="src/lib/policies.ts" check=fragment
 import { access } from './access'
 
 export const highRiskPolicy = access
@@ -243,7 +243,7 @@ Your roles still have to grant the delete. Every policy that covers a request mu
 
 When the second factor is all that is missing, the client should hear that instead of a plain 403. Ask the engine the same question once more for a stepped-up session:
 
-```ts
+```ts check=fragment
 import type { IamRequest } from '@gentleduck/iam/core'
 
 async function allows(subject: IamRequest.ISubject): Promise<boolean> {
@@ -274,7 +274,7 @@ An impersonation never gets the prompt: the stepped-up subject still has `impers
 
 duck-auth keeps tenants apart by itself: a session belongs to one tenant, and asking for another finds nothing. In duck-iam the boundary is the request `scope`. Here that is the org, and every membership becomes a grant in its own org. duck-auth keys an org by its tenant and its id, so `org-1` of one tenant and `org-1` of another are two orgs with one scope. The row must therefore be the session's tenant's before it is checked:
 
-```ts
+```ts check=fragment
 const resolved = await auth
   .resolveSession({ headers: toHeaders(req.headers) }, { expectedTenantId: tenant.id })
   .orNull()
@@ -316,7 +316,7 @@ The memberships above are read in this tenant alone, so a membership in another 
 
 Building the subject is cheap, but resolving the session and the membership each read a store. A handler that authorizes several times should project once per request and reuse it.
 
-```ts
+```ts check=fragment
 import type { Request } from 'express'
 
 type OrgRequest = Request<{ orgId: string }>
@@ -349,7 +349,7 @@ Do not cache across requests. The session's `aal`, `fresh`, and `actingAs` field
 
 `auth.flows.impersonate()` asks an `authorize` callback you supply whether the operator may act as someone else. That is a question for the engine, and it needs to know who the target is. The engine never loads a resource's roles, so pass them: with `attributes: {}` a policy can tell targets apart only by id, and support staff could act as an admin.
 
-```ts
+```ts check=fragment
 // Every role the target holds, wherever it is kept: an admin of one org is still an admin.
 async function rolesHeldBy(identityId: string, tenantId: string | null): Promise<string[]> {
   const ctx = tenantId === null ? {} : { tenantId }
@@ -395,7 +395,7 @@ const acting = await auth.flows.impersonate({
 
 Some role must grant `impersonate` on `user`, and only support staff may hold it. `engine.can()` loads the operator from the iam adapter, so give them the role there:
 
-```ts title="src/lib/roles.ts"
+```ts title="src/lib/roles.ts" check=fragment
 export const support = access.defineRole('support').grant('impersonate', 'user').build()
 
 await engine.admin.assignRole(staffId, 'support')
@@ -403,7 +403,7 @@ await engine.admin.assignRole(staffId, 'support')
 
 Then name the roles nobody may act as. Write it as the condition that lets the operator in, so a check that does not pass `roles` is refused:
 
-```ts title="src/lib/policies.ts"
+```ts title="src/lib/policies.ts" check=fragment
 export const impersonationPolicy = access
   .definePolicy('impersonation')
   .name('Nobody acts as an admin or an owner')
@@ -444,7 +444,7 @@ It only narrows what a role grants. If no role grants `update` on `billing`, thi
 
 The start check runs once. An impersonation ends with its operator's sessions: `auth.sessions.revokeAllForIdentity(operatorId)` ends every session the operator acts in as well as their own, and `resolveSession` answers null for one whose operator is soft-deleted or erased. Nothing else reaches a session already open. A role taken off the operator, a ban given to them, or a target promoted to admin since the start all leave it running. The start check also asks with no scope, so it cannot see a ban the operator holds in one org. So while `actingAs` is set, ask the engine about the operator again on every request, in the request's scope, as the handler above does:
 
-```ts
+```ts check=fragment
 import type { Sessions } from '@gentleduck/auth/core'
 
 // The operator as the engine sees them in `scope`: their iam grants, and their membership roles in that org.
@@ -479,7 +479,7 @@ A gate that is not a rule sees none of this. The admin router's `authorize`, or 
 
 One role per user, no per-resource conditions, no multi-tenancy: drive permissions off the membership directly.
 
-```ts
+```ts check=fragment
 const membership = await auth.orgs.resolveMembership(orgId, identity.id, {}).orNull()
 if (!membership?.roles.includes('admin')) return res.status(403).end()
 if (session.aal < 2) return res.status(403).json({ code: 'AUTH_STEP_UP_REQUIRED' })

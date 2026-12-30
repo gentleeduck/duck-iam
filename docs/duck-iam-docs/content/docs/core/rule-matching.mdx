@@ -60,7 +60,7 @@ Policy targets use the same matchers (`policyTargetsActionResource`), so the rul
 
 A condition group is one of three shapes, each with exactly one key, and groups nest.
 
-```ts
+```ts check=excerpt
 type IConditionGroup =
   | { all: (ICondition | IConditionGroup)[] }   // every entry true
   | { any: (ICondition | IConditionGroup)[] }   // at least one entry true

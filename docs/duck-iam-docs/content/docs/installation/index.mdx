@@ -89,7 +89,7 @@ export const engine = access.createEngine({
 
 <Step>Ask the engine questions</Step>
 
-```ts
+```ts check=throws:IAM_ENGINE_EXPLAIN_UNAVAILABLE
 // Plain boolean, in both modes.
 await engine.can('user-2', 'create', { type: 'post', attributes: {} }) // true
 await engine.can('user-2', 'delete', { type: 'post', attributes: {} }) // false
@@ -195,7 +195,7 @@ The v2 panel needs the duck-ui trio as well:
 
 Prisma and Redis are not peer dependencies at all. Both adapters accept your client through a structural interface, so you install `@prisma/client` or `ioredis` for your own reasons and hand the instance over:
 
-```ts
+```ts check=fragment
 import { IamPrismaAdapter } from '@gentleduck/iam/adapters/prisma'
 import { IamRedisAdapter } from '@gentleduck/iam/adapters/redis'
 

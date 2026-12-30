@@ -29,7 +29,7 @@ instead of stopping at the first answer.
 
 `explain()` is typed and guarded as a `development`-mode method:
 
-```ts
+```ts check=excerpt
 async explain<TSelf extends IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>>(
   // Any engine not typed production: 'development', or both modes for one whose mode follows NODE_ENV.
   this: TSelf & (TSelf extends IamEngine<any, any, any, any, 'production'> ? never : unknown),
@@ -146,7 +146,7 @@ Exported from `@gentleduck/iam/core/explain` (and, since `core/index.ts` re-expo
 `./explain`, from `@gentleduck/iam` and `@gentleduck/iam/core` too). Call it directly when
 you already have policies and a request and do not want an engine.
 
-```ts
+```ts check=excerpt
 export function explainEvaluation(
   policies: AccessControl.IPolicy[],
   request: IamRequest.IAccessRequest,
@@ -181,7 +181,7 @@ call `explainEvaluation` with a single-element array.
 
 Also exported from `@gentleduck/iam/core/explain`.
 
-```ts
+```ts check=excerpt
 export function iamEscapeHtml(s: string): string
 ```
 
@@ -249,7 +249,7 @@ list: it holds `ILeafTrace` and `IGroupTrace` values interleaved, which is why
 
 ### `Explain.IResult`
 
-```ts
+```ts check=excerpt
 interface IResult {
   readonly decision: AccessControl.IDecision
   readonly request: {
@@ -299,7 +299,7 @@ interface IResult {
 
 ### `Explain.IPolicyTrace`
 
-```ts
+```ts check=excerpt
 interface IPolicyTrace {
   readonly policyId: string
   readonly policyName: string
@@ -343,7 +343,7 @@ one with the highest `rulePriority`, so it agrees with the fast and compiled pat
 
 ### `Explain.IRuleTrace`
 
-```ts
+```ts check=excerpt
 interface IRuleTrace {
   readonly ruleId: string
   readonly description?: string
@@ -414,7 +414,7 @@ opened it to understand.
 
 ### `Explain.IGroupTrace` and `Explain.ILeafTrace`
 
-```ts
+```ts check=excerpt
 interface IGroupTrace {
   readonly type: 'group'
   readonly logic: 'all' | 'any' | 'none'

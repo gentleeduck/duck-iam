@@ -87,7 +87,7 @@ The `subjectId` guard at `B` rejects anything that is not a string of 1 to 1024 
 
 ### Constructor
 
-```ts
+```ts check=excerpt
 new IamEngine<TAction, TResource, TRole, TScope, TMode>(
   config: IamEngineTypes.IConfig<TAction, TResource, TRole, TScope, TMode>,
 )
@@ -186,7 +186,7 @@ Every `IamError`'s `message` is just its bare code - read the detail off `meta`,
 
 Development mode returns this object from `authorize` and `check`.
 
-```ts
+```ts check=excerpt
 interface IDecision {
   readonly allowed: boolean
   readonly effect: 'allow' | 'deny'
@@ -214,7 +214,7 @@ interface IDecision {
 
 Three real shapes:
 
-```ts
+```ts check=excerpt
 // Allowed by an RBAC-derived rule
 {
   allowed: true,

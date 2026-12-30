@@ -157,7 +157,7 @@ import type { IamPrisma } from '@gentleduck/iam/adapters/prisma'
   <Step>
     **Construct the adapter.** The client is the only argument: there is no config object.
 
-    ```ts
+    ```ts check=needs-module:@prisma/adapter-pg,@prisma/client
     import { PrismaPg } from '@prisma/adapter-pg'
     import { PrismaClient } from '@prisma/client'
     import { IamEngine } from '@gentleduck/iam'
@@ -308,7 +308,7 @@ There is no options object. `IamPrismaAdapter` is generic over `TAction`, `TReso
 
 `IamPrisma.ILike` is the contract your client has to satisfy, and it is deliberately narrow:
 
-```ts
+```ts check=excerpt
 export namespace IamPrisma {
   export interface ILike {
     accessPolicy: {
@@ -519,7 +519,7 @@ The engine now refuses such text for every adapter, before the adapter is asked:
 
 The adapter's own tests run the shared [compliance suite](/duck-iam/adapters/custom#verify-with-the-compliance-suite) against a mocked client, and against Postgres in a container. For your app's tests, use a database of its own, such as a Postgres schema per test run, migrated with `prisma migrate deploy`, and build the adapter on a `PrismaClient` pointed at it:
 
-```ts
+```ts check=needs-module:@prisma/client
 import { PrismaClient } from '@prisma/client'
 import { afterAll } from 'vitest'
 import { IamEngine } from '@gentleduck/iam'

@@ -97,7 +97,7 @@ All runtime names carry the `iam` prefix since 5.0.0 (`createSubjectCan` became 
 
 `iamRunAccessCheck` is the gate the Express, Hono and Next.js wrappers run. It resolves the subject, refuses one that is not a non-blank string, runs your check, and catches whatever either of them throws. What to answer is yours:
 
-```ts
+```ts check=excerpt
 export async function iamRunAccessCheck<TReq>(
   req: TReq,
   getUserId: (req: TReq) => string | null | Promise<string | null>,
@@ -105,7 +105,7 @@ export async function iamRunAccessCheck<TReq>(
 ): Promise<IamAccessCheckResult> // { phase: 'ok' | 'unauthorized' | 'denied' } or { phase: 'error', error }
 ```
 
-```ts
+```ts check=fragment
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import {
   IAM_UNKNOWN_RESOURCE,
@@ -172,7 +172,7 @@ Call your route after the check, never inside it. An error the route throws is n
 
 `createIamSubjectCan` returns a `can` function bound to one subject and one optional environment. Every call goes to `engine.can()`. Past the id, name the rest with `can.with`.
 
-```ts
+```ts check=excerpt
 export function createIamSubjectCan<
   TAction extends string = string,
   TResource extends string = string,
@@ -196,7 +196,7 @@ export interface IamISubjectCanOptions<TScope extends string = string> {
 }
 ```
 
-```ts
+```ts check=fragment
 import { createIamSubjectCan, iamExtractEnvironment } from '@gentleduck/iam/server/generic'
 
 const can = createIamSubjectCan(engine, userId, iamExtractEnvironment(req))
@@ -225,7 +225,7 @@ Without `attributes`, the resource is a type and an id. A condition on `resource
 
 `generateIamPermissionMap` is a pass-through to `engine.permissions()` that keeps the server-to-client hydration call site short.
 
-```ts
+```ts check=excerpt
 export async function generateIamPermissionMap<
   TAction extends string = string,
   TResource extends string = string,
@@ -242,7 +242,7 @@ export async function generateIamPermissionMap<
 
 It infers `TMode` from the engine, so a development-mode engine returns a typed `IamClient.PermissionMap` and a production one returns `Record<string, boolean>` - whatever `engine.permissions` itself returns in that mode.
 
-```ts
+```ts check=fragment
 const permissions = await generateIamPermissionMap(engine, userId, [
   { action: 'create', resource: 'post' },
   { action: 'manage', resource: 'team', scope: 'org-1' },
@@ -270,7 +270,7 @@ The subject is whatever your `getUserId` answers: the gate refuses one that is n
 
 `iamExtractEnvironment` builds an `IamRequest.IEnvironment` from any object that has `ip` and/or `headers`. `headers` may be a plain record (Node, Express, Nest) or a fetch-API `Headers` instance (Next.js, Hono via the wrapper).
 
-```ts
+```ts check=excerpt
 export function iamExtractEnvironment(
   req: {
     ip?: string
@@ -302,7 +302,7 @@ A condition on a field the host never populated reads as a **non-match**, not an
 
 Opt in one of two ways:
 
-```ts
+```ts check=fragment
 // Behind exactly one trusted proxy that appends the peer address:
 getEnvironment: (req) => ({ ...iamExtractEnvironment(req), ip: trustedClientIp(req) })
 
@@ -353,7 +353,7 @@ export const IAM_METHOD_ACTION_MAP: Readonly<Record<string, string>> = {
 
 `iamActionForMethod` uppercases the method before the lookup, then returns the mapped action or `IAM_UNKNOWN_ACTION`.
 
-```ts
+```ts check=excerpt
 export const IAM_UNKNOWN_ACTION: typeof IAM_RESERVED_REFUSAL = IAM_RESERVED_REFUSAL // === 'unknown'
 ```
 
@@ -365,7 +365,7 @@ Override per route with `getAction` (Express, Hono), a rule `action` (Next.js mi
 
 ### Derive a resource from a path
 
-```ts
+```ts check=excerpt
 export function iamDefaultResource(pathname: string | undefined): {
   type: string; id: string | undefined; attributes: Record<string, never>
 }
@@ -401,13 +401,13 @@ The literal backslash case is worth restating: the WHATWG URL parser rewrites `\
 
 ### Read a resource id from a route parameter
 
-```ts
+```ts check=excerpt
 export function iamResourceIdOf(param: string | string[] | undefined): string | undefined
 ```
 
 What the guards do with their own `id` parameter, for a `getResourceId` of yours. The list that a catch-all route gives, `/files/*id` in Express 5 or `[...id]` in Next, is joined with `/`. A path with an empty, `.` or `..` segment, or with a `\`, throws `IAM_VALIDATION_FAILED`, which the guards answer through `onError`: a deny on `secret` does not cover `x/../secret`, while `path.join` opens the same file for both. The guards pass what your own `getResourceId` returns on as it is, so without this a parameter of another name skips that check.
 
-```ts
+```ts check=fragment
 iamGuard(engine, 'read', 'file', { getResourceId: (req) => iamResourceIdOf(req.params?.path) })
 ```
 
@@ -498,7 +498,7 @@ The write itself is recorded separately. `engine.admin` takes an `actor` that is
 
 ### `iamDefaultCsrfCheck`
 
-```ts
+```ts check=excerpt
 export function iamDefaultCsrfCheck(req: unknown): boolean
 ```
 
@@ -527,7 +527,7 @@ Non-browser callers send neither header and pass; they must be gated by bearer o
 
 ### `iamNoticeCsrfDefaultIfNeeded`
 
-```ts
+```ts check=excerpt
 export function iamNoticeCsrfDefaultIfNeeded(csrfCheckPassed: boolean): void
 ```
 
@@ -535,7 +535,7 @@ Logs one `console.info` line per process the first time an admin factory is cons
 
 ### `iamRunAdminAuthz`
 
-```ts
+```ts check=excerpt
 export async function iamRunAdminAuthz<TReq>(
   req: TReq,
   csrfCheck: ((req: TReq) => boolean | Promise<boolean>) | null,
@@ -578,7 +578,7 @@ Express, Hono and Next write 403, 401 and 500 for the three phases. Nest throws 
 
 ### `iamWithAdminAudit`
 
-```ts
+```ts check=excerpt
 export async function iamWithAdminAudit<T>(
   ctx: {
     actor: unknown
@@ -602,7 +602,7 @@ Success is not simply "did not throw". `refusalStatus` duck-types a numeric `sta
 
 ### `iamFireAdminMutation`
 
-```ts
+```ts check=excerpt
 export function iamFireAdminMutation(
   hook: IamAdminAudit.Hook | undefined,
   event: IamAdminAudit.IEvent,
@@ -631,7 +631,7 @@ The redactor runs before the hook (`redactPath rewrites event.path before the ho
 
 ### `iamErrorToAuditString`
 
-```ts
+```ts check=excerpt
 export function iamErrorToAuditString(err: unknown, includeMessage?: boolean): string
 ```
 
@@ -671,7 +671,7 @@ The module writes no response, so every status is yours to pick. [The overview](
 
 The helpers take plain values, so a test needs no framework. Bind a subject on an engine with a [memory adapter](/duck-iam/adapters/memory) and `cacheTTL: 0`, and run the gate with a plain object as the request:
 
-```ts
+```ts check=needs-service:test-runner
 import { IamEngine } from '@gentleduck/iam'
 import { IamMemoryAdapter } from '@gentleduck/iam/adapters/memory'
 import { createIamSubjectCan, iamRunAccessCheck } from '@gentleduck/iam/server/generic'

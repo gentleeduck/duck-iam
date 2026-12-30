@@ -52,7 +52,7 @@ v1 needs `react` and nothing else. It does not import `@gentleduck/registry-ui`,
 `@gentleduck/libs` or `lucide-react`, and a lint sweep over `src/dt` fails the build if a
 module ever does: that self-containment is the whole reason v1 exists.
 
-```tsx
+```tsx check=fragment
 import { IamDevtools } from '@gentleduck/iam/dt'
 
 export function App() {
@@ -121,7 +121,7 @@ Read the diagram as three rules:
 `process` and no engine `mode` renders nothing, and `NODE_ENV=test` with no engine `mode`
 renders nothing.
 
-```ts
+```ts check=excerpt
 export function isDevtoolsAllowed(engine: IamIDevtoolsEngine): boolean
 ```
 
@@ -144,7 +144,7 @@ export default function DevtoolsPanel() {
 }
 ```
 
-```tsx
+```tsx check=fragment
 // app.tsx
 import { lazy, Suspense } from 'react'
 
@@ -172,7 +172,7 @@ engine and its seed. An engine imported from anywhere else ships in every bundle
 The panel does not take an `IamEngine` directly. It takes `IamIDevtoolsEngine`, a minimal
 structural surface so any concrete `Engine<...>` can be passed without variance problems:
 
-```ts
+```ts check=excerpt
 export interface IamIDevtoolsEngine {
   can(subjectId, action, resource, environment?, scope?): Promise<unknown>
   explain(subjectId, action, resource, environment?, scope?): Promise<Explain.IResult>
@@ -242,7 +242,7 @@ Pass the engine directly, built with `mode: 'development'`:
 | `storagePrefix` | `string` | `'__GENTLEDUCK_IAM_DEVTOOLS_V1'` | `localStorage` namespace for the persisted state. Set it when two panels share a page, or they fight over the same keys. v2 defaults to `'__GENTLEDUCK_IAM_DEVTOOLS_V2'`. |
 | `inset` | `number` | `0` | `0` sits flush against the edge and drops the outer border on that side. Any positive value floats the panel with rounded corners and a fixed 12px gutter; the number itself is not used. |
 
-```tsx
+```tsx check=fragment
 <IamDevtools
   engine={engine}
   metrics={metrics}
@@ -400,7 +400,7 @@ objects.
 
 ## Wiring the flow recorder
 
-```ts
+```ts check=excerpt
 export interface IamIFlowRecorder {
   record(entry: Omit<IamIFlowEntry, 'id' | 'ts'> & { ts?: number }): IamIFlowEntry
   list(): readonly IamIFlowEntry[]
@@ -504,7 +504,7 @@ import { IamDevtoolsInner } from '@gentleduck/iam/dt'
 
 Or drive the panels yourself:
 
-```tsx
+```tsx check=fragment
 import {
   IamDecisionInspector,
   IamFlowPanel,
@@ -546,7 +546,7 @@ trace you already hold.
 
 ## Full export list
 
-```ts
+```ts check=excerpt
 // components
 export { IamDevtools }            // floating, dockable, persisted panel
 export { IamDevtoolsInner }       // tab bar + panels, no chrome

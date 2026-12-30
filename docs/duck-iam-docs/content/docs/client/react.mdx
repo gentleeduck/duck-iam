@@ -92,7 +92,7 @@ Every member reads the one map the provider holds, or that `usePermissions` fetc
 
 ### createIamAccessControl
 
-```ts
+```ts check=excerpt
 function createIamAccessControl<
   TAction extends string = string,
   TResource extends string = string,
@@ -145,7 +145,7 @@ Returns six members; there are no others.
 | `permissions` | `IamClient.PartialPermissionMap<TAction, TResource, TScope>` | yes | The map from the server; a partial map needs no cast |
 | `children` | `ReactNode` | yes | The subtree that can call `useAccess` |
 
-```tsx
+```tsx check=needs-module:@/lib/engine,@/lib/auth
 // app/layout.tsx - Next.js App Router
 import { Suspense } from 'react'
 import { getIamPermissions } from '@gentleduck/iam/server/next'
@@ -193,7 +193,7 @@ The provider copies the map and freezes the copy, so changing the object you pas
 
 ### useAccess
 
-```ts
+```ts check=excerpt
 function useAccess(): IamReactClient.IContextValue<TAction, TResource, TScope>
 ```
 
@@ -239,7 +239,7 @@ Every member gates, not just `can`. That is what stops `<Can>` and `allowedActio
 
 ### Can and Cannot
 
-```tsx
+```tsx check=fragment
 // A client component: <Can> decides in the browser.
 'use client'
 import { Can, Cannot } from '@/lib/access'
@@ -296,7 +296,7 @@ Both components call `useAccess` internally and return their children directly -
 
 ### usePermissions
 
-```ts
+```ts check=excerpt
 function usePermissions(
   fetchFn: () => Promise<IamClient.PartialPermissionMap<TAction, TResource, TScope>>,
   deps?: readonly unknown[],
@@ -330,7 +330,7 @@ For SPAs with no server render. It fetches the map on the client and exposes the
 | `error` | `Error \| null` | `null` | Normalised at the rejection site |
 | `refetch` | `() => Promise<void>` | - | Resolves when the run settles, whether or not it was superseded |
 
-```tsx
+```tsx check=fragment
 function App({ userId }: { userId: string }) {
   const { can, loading, error, refetch } = usePermissions(async () => {
     const res = await fetch(`/api/me/permissions?u=${userId}`)
@@ -364,7 +364,7 @@ Notes on its exact behaviour:
 1. **`<Cannot>` renders during load.** `cannot()` is `!can()`, so a `<Cannot action="create" resource="post">You cannot post.</Cannot>` flashes its denial for the whole in-flight window and then disappears. Gate on `loading` before rendering any negative-space UI.
 2. **`usePermissions` and `<Can>` are not connected.** `Can` reads the context; `usePermissions` returns a plain object. Feeding one into the other is your job:
 
-   ```tsx
+   ```tsx check=fragment
    const { permissions, loading } = usePermissions(fetchPerms, [userId])
    if (loading) return <Spinner />
    return <AccessProvider permissions={permissions}><App /></AccessProvider>
@@ -374,7 +374,7 @@ Notes on its exact behaviour:
 
 ### createIamPermissionChecker
 
-```ts
+```ts check=excerpt
 function createIamPermissionChecker<
   TAction extends string = string,
   TResource extends string = string,
@@ -390,7 +390,7 @@ function createIamPermissionChecker<
 
 A checker with no React involvement - no hooks, no context, no rules-of-hooks constraints. Use it in browser code: client route loaders, form validators, event handlers, or tests. Not on the server: a map cannot see the row, so a deny on the record, such as on a locked post, does not apply. There, call the engine with the record, as the callout under [SSR and hydration](#ssr-and-hydration) shows.
 
-```ts
+```ts check=fragment
 import { createIamPermissionChecker } from '@gentleduck/iam/client/react'
 
 const checker = createIamPermissionChecker(permissionMap)
@@ -502,7 +502,7 @@ A check never throws on a bad map: a key that is absent, `false` or not a boolea
 
 Render through the factory your app exports, with a map written in the test. `renderToStaticMarkup` needs no DOM:
 
-```tsx
+```tsx check=needs-service:test-runner
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createIamPermissionChecker } from '@gentleduck/iam/client/react'
 import { expect, it } from 'vitest'

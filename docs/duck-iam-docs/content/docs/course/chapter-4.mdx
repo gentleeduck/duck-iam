@@ -112,7 +112,7 @@ Running both engines side by side against the same adapter is a normal pattern: 
 
 ## Hooks
 
-```ts
+```ts check=excerpt
 interface IHooks {
   beforeEvaluate?(request): IAccessRequest | Promise<IAccessRequest>
   afterEvaluate?(request, decision): void | Promise<void>
@@ -184,7 +184,7 @@ export function documentAttributes(doc: Document): IamPrimitives.Attributes {
 
 Then the hook fills the attributes in, and callers pass only the ID:
 
-```ts
+```ts check=fragment
 async beforeEvaluate(request) {
   if (request.resource.type !== 'document' || !request.resource.id) return request
   const doc = await findDocument(request.resource.id)
@@ -319,7 +319,7 @@ DENIED: "bob" attempting update on document
   Result: Denied by rule "deny-non-owner-write"
 ```
 
-```ts
+```ts check=excerpt
 interface IResult {
   readonly decision: AccessControl.IDecision
   readonly request: { action: string; resourceType: string; resourceId?: string; scope?: string }
@@ -348,7 +348,7 @@ Each `IPolicyTrace` carries `policyId`, `policyName`, `algorithm`, `targetMatch`
 
 ## The admin API
 
-```ts
+```ts check=fragment
 await engine.admin.savePolicy(policy)          // invalidates the policy cache
 await engine.admin.deletePolicy('old-policy')  // invalidates the policy cache
 await engine.admin.saveRole(role)              // invalidates roles + every cached subject

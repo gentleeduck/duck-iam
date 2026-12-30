@@ -71,7 +71,7 @@ The constructor refuses the combination outright in production. In **development
 
 `mode` is also the fifth type parameter of `IamEngine`, so the return shapes are statically correct when you declare it:
 
-```ts
+```ts check=fragment
 const prod = new IamEngine<Action, Resource, Role, Scope, 'production'>({
   adapter,
   mode: 'production',
@@ -102,7 +102,7 @@ Development in local development, test suites (where `explain()` turns a failing
 
 Different engines per route is possible but rarely worth it:
 
-```ts
+```ts check=fragment
 const prodConfig = { adapter, policyCombine: 'and', defaultEffect: 'deny' } as const
 const prodEngine = new IamEngine<Action, Resource, Role, Scope, 'production'>({ ...prodConfig, mode: 'production' })
 const debugEngine = new IamEngine({ ...prodConfig, mode: 'development', cacheTTL: 0 })

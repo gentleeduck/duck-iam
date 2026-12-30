@@ -110,7 +110,7 @@ const allowed = await engine.can(
 )
 ```
 
-```ts
+```ts check=excerpt
 assignRole(subjectId: string, roleId: TRole, scope?: TScope, opts?: IAssignOptions): Promise<void>
 revokeRole(subjectId: string, roleId: TRole, scope?: TScope, opts?: IRevokeOptions): Promise<void>
 updateAssignmentScope(

@@ -28,7 +28,7 @@ section: Advanced
 
 ### authorize
 
-```ts
+```ts check=excerpt
 authorize(
   request: IamRequest.IAccessRequest<TAction, TResource, TScope>,
 ): Promise<AccessControl.ModeResult<TMode>>
@@ -74,7 +74,7 @@ There is no public `engine.resolveSubject`. Subject resolution is internal, and 
 
 ### can
 
-```ts
+```ts check=excerpt
 can(
   subjectId: string,
   action: TAction,
@@ -98,7 +98,7 @@ Returns `false` without touching the adapter when `subjectId` is not a string, i
 
 ### check
 
-```ts
+```ts check=excerpt
 check(
   subjectId: string,
   action: TAction,
@@ -132,7 +132,7 @@ Read `failure` rather than string-matching `reason`: it is what separates a 403 
 
 ### getEffectiveRoles
 
-```ts
+```ts check=excerpt
 getEffectiveRoles(subjectId: string, scope?: TScope): Promise<readonly TRole[]>
 ```
 
@@ -149,7 +149,7 @@ It also calls `enrichSubjectWithScopedRoles` unconditionally, where `can`/`check
 
 ### permissions
 
-```ts
+```ts check=excerpt
 permissions(
   subjectId: string,
   checks: readonly IamClient.IPermissionCheck<TAction, TResource, TScope>[],
@@ -160,7 +160,7 @@ permissions(
 
 Batch check for one subject. Resolves the subject once and loads policies once, then evaluates each entry with its own scope, its own `beforeEvaluate` pass, and its own trailing hooks.
 
-```ts
+```ts check=excerpt
 interface IPermissionCheck<TAction, TResource, TScope> {
   readonly action: TAction
   readonly resource: TResource
@@ -227,7 +227,7 @@ If the subject or the policies cannot be loaded, or the table cannot be built, i
 
 ### explain
 
-```ts
+```ts check=excerpt
 // An engine typed 'development'.
 explain(
   this: IamEngine<TAction, TResource, TRole, TScope, 'development'>,
@@ -279,13 +279,13 @@ The trace also reports scope work: it captures the subject's roles before enrich
 
 ### preload
 
-```ts
+```ts check=excerpt
 preload(opts?: { validator?: boolean }): Promise<void>
 ```
 
 Loads the policies and roles and builds the compiled table, so the first request after boot does not pay for any of it. Call once at startup.
 
-```ts
+```ts check=fragment
 await engine.preload()
 server.listen(PORT)
 ```
@@ -296,7 +296,7 @@ Both modes evaluate through the table, so both build it here. With `policyCombin
 
 ### healthCheck
 
-```ts
+```ts check=excerpt
 healthCheck(): Promise<IamEngineTypes.IHealth>
 ```
 
@@ -324,7 +324,7 @@ interface IHealth {
 | `lastError` | The probe's error message, as the adapter or the driver wrote it. Present only when `adapter === 'fail'`. It can name a host, a user or a table, so keep it off an unauthenticated route, or answer `ok` alone there. |
 | `invalidator` | Present only when the attached invalidator says it is not receiving, so a revocation made on another node stays cached here for up to `cacheTTL`. `ok` stays `true`, since failing every replica at once would be an outage. A subscription that drops later is not noticed. |
 
-```ts
+```ts check=fragment
 app.get('/healthz', async (_req, res) => {
   const h = await engine.healthCheck()
   res.status(h.ok ? 200 : 503).json(h)
@@ -335,13 +335,13 @@ The probe goes through the same `adapterTimeoutMs` budget as every other read, s
 
 ### setInvalidator
 
-```ts
+```ts check=excerpt
 setInvalidator(invalidator: IamEngineTypes.IInvalidator<TRole> | null): void
 ```
 
 `IConfig.invalidator` is constructor-only, but engines are commonly built at module import time, before any replica-specific Redis client exists. This closes that gap.
 
-```ts
+```ts check=fragment
 const engine = new IamEngine({ adapter, mode: 'production' })   // at import time
 // ...later, once the client exists
 engine.setInvalidator(createIamRedisInvalidator({ client: redis, channel: 'iam' }))
@@ -351,13 +351,13 @@ It throws the coded `IamError` `IAM_ENGINE_INVALIDATOR_SHAPE_INVALID` if the arg
 
 ### withTransaction
 
-```ts
+```ts check=excerpt
 withTransaction(client: unknown): Bound.IamEngine<TAction, TResource, TRole, TScope, TMode>
 ```
 
 Returns a facade whose reads and writes run against a transaction-bound adapter. Throws the coded `IAM_ENGINE_ADAPTER_NOT_TRANSACTIONAL` when the adapter has no `withClient`, rather than silently leaving the writes outside your transaction.
 
-```ts
+```ts check=fragment
 try {
   const pending = await db.transaction(async (tx) => {
     const perms = iam.withTransaction(tx)
@@ -384,7 +384,7 @@ A transaction nested in another, `perms.engine.withTransaction(savepoint)`, also
 
 ### dispose
 
-```ts
+```ts check=excerpt
 dispose(): void
 ```
 
@@ -392,7 +392,7 @@ Calls the teardown function returned by `invalidator.subscribe(...)` and lets go
 
 Checks still run after `dispose()`, but the engine hears no revoke from its peers, so call it after the server has stopped taking requests. Once an engine that had an invalidator is disposed, `healthCheck()` reports `invalidator: { subscribed: false }`.
 
-```ts
+```ts check=needs-service:server
 process.once('SIGTERM', () => {
   server.close(() => {
     engine.dispose()
@@ -409,7 +409,7 @@ A bare `process.on('SIGTERM', () => engine.dispose())` takes away Node's default
 
 Four targeted flushes, grouped as a facet since 3.0.0 (they were flat `engine.invalidate*` methods in 2.x).
 
-```ts
+```ts check=excerpt
 engine.cache.invalidate(opts?: { broadcast?: boolean }): void
 engine.cache.invalidateSubject(subjectId: string, opts?: { broadcast?: boolean }): void
 engine.cache.invalidatePolicies(opts?: { broadcast?: boolean }): void
@@ -420,7 +420,7 @@ All four are synchronous and idempotent. Pass `{ broadcast: false }` when applyi
 
 ### engine.stats
 
-```ts
+```ts check=excerpt
 engine.stats.get(): {
   policies: { hits: number; misses: number; size: number }
   roles: { hits: number; misses: number; size: number }
@@ -433,7 +433,7 @@ engine.stats.reset(): void
 
 Counters accumulate from construction. `reset()` zeroes hits and misses on all five caches **without evicting their entries**, so call it on a sampling interval if you want windowed metrics.
 
-```ts
+```ts check=fragment
 setInterval(() => {
   const s = engine.stats.get()
   metrics.gauge('iam.subject_cache.size', s.subjects.size)
@@ -446,7 +446,7 @@ setInterval(() => {
 
 ### engine.admin
 
-```ts
+```ts check=excerpt
 get admin(): IamEngineTypes.IAdmin<TAction, TResource, TRole, TScope>
 ```
 

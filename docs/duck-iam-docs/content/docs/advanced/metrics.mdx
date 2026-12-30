@@ -10,7 +10,7 @@ section: Advanced
 
 The aggregator consumes `IamEngineTypes.IMetricsEvent`. The engine fires it once per evaluation, in both `development` and `production` mode, carrying only primitives - production callers skip the full `IDecision` allocation but still get telemetry.
 
-```ts
+```ts check=excerpt
 interface IMetricsEvent<TAction extends string = string, TResource extends string = string> {
   readonly subjectId: string
   readonly action: TAction
@@ -72,7 +72,7 @@ Percentiles are nearest-rank over a sorted copy of the live window - index `clam
 
 `failOpen` is the canary for a silently broken policy set - a mass deletion, an adapter that returned zero policies, an allow-only policy that could not be evaluated. Under `defaultEffect: 'allow'` the boolean verdict hides all of that; every request still says "allowed". `failOpen` is the only field that separates "a policy said yes" from "nothing had an opinion".
 
-```ts
+```ts check=fragment
 // Page when more than 1% of allows in a one-minute window were fail-open.
 setInterval(() => {
   const s = metrics.snapshot()
@@ -101,7 +101,7 @@ One per engine is the normal case. It holds no reference to the engine, so const
 Snapshots are cheap to take but not free; see [Overhead](#overhead) before calling one per request.
 </Steps>
 
-```ts
+```ts check=fragment
 import { IamEngine } from '@gentleduck/iam'
 import { iamCreateMetricsAggregator } from '@gentleduck/iam/observability/metrics'
 
@@ -136,7 +136,7 @@ A snapshot leaks your authorization traffic shape: request volume, deny ratio, a
 
 The aggregator is a complement to a real metrics client, not a replacement. Record into both from one hook: `prom-client` owns the exported time series, the aggregator gives you a snapshot readable from inside the process.
 
-```ts
+```ts check=fragment
 import { Counter, Histogram } from 'prom-client'
 
 const iamTotal = new Counter({
@@ -179,7 +179,7 @@ Keep label cardinality in mind. The event carries `action` and `resource` as the
 
 The one other label operators reach for is the Redis invalidator's `onMessageDropped` `reason`. Every inbound reason is a fixed string from the module itself, but the outbound `publish failed (<message>)` reason interpolates the driver's own error text and is therefore unbounded. Collapse that row to a constant before it becomes a label:
 
-```ts
+```ts check=fragment
 onMessageDropped: (reason, _channel, suppressed) => {
   const label = reason.startsWith('publish failed') ? 'publish failed' : reason
   drops.inc({ reason: label }, 1 + suppressed)
@@ -190,7 +190,7 @@ onMessageDropped: (reason, _channel, suppressed) => {
 
 For a pull-based sink that wants per-interval numbers rather than since-boot totals, snapshot and reset on the interval. Read before you reset - `reset()` returns nothing.
 
-```ts
+```ts check=fragment
 setInterval(() => {
   const s = metrics.snapshot()
   statsd.gauge('iam.p95', s.p95)
@@ -227,7 +227,7 @@ const engine = new IamEngine({
 
 The same shape gives per-resource or per-action aggregators keyed out of a `Map`. Key the map with the `label` of the Prometheus sample above, never with the event's own text:
 
-```ts
+```ts check=fragment
 import type { IamMetrics } from '@gentleduck/iam/observability/metrics'
 
 /** At most one aggregator per declared resource, plus `other`. */
@@ -253,7 +253,7 @@ Behind a gate that takes the type from the path, `event.resource` is request tex
 
 `engine.permissions(subjectId, checks)` emits one metrics event per check in the batch. A permission map built for a UI can be dozens of checks in one call, so `permissions()` accepts `{ telemetry: false }` to skip `onMetrics` entirely for hot gates, which saves about a tenth of the time. Those checks then contribute nothing to `total`, which is worth knowing before you compare `total` against your request count.
 
-```ts
+```ts check=fragment
 const map = await engine.permissions(userId, checks, undefined, { telemetry: false })
 ```
 
@@ -282,7 +282,7 @@ Durations live in a `Float64Array` of exactly `sampleSize` slots, written at a m
 
 ### `sampleSize` validation
 
-```ts
+```ts check=excerpt
 const cap = config.sampleSize ?? 1000
 if (!Number.isInteger(cap) || cap < 1) {
   throwIamError('IAM_METRICS_SAMPLE_SIZE_INVALID', { got: cap })
@@ -320,7 +320,7 @@ A larger window buys tail accuracy and costs snapshot time, not record time. `re
 
 ### `iamCreateMetricsAggregator`
 
-```ts
+```ts check=excerpt
 function iamCreateMetricsAggregator(config?: IamMetrics.IConfig): IamMetrics.IAggregator
 ```
 
@@ -334,7 +334,7 @@ Returns a new aggregator with zeroed counters and an empty window. Throws the co
 
 ### `IamMetrics.IAggregator`
 
-```ts
+```ts check=excerpt
 interface IAggregator {
   record(event: IamEngineTypes.IMetricsEvent): void
   snapshot(): ISnapshot

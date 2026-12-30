@@ -87,7 +87,7 @@ Every member reads one reactive state, built from the map the server sent, and a
 
 ### createIamVueAccess
 
-```ts
+```ts check=excerpt
 function createIamVueAccess<
   TAction extends string = string,
   TResource extends string = string,
@@ -125,7 +125,7 @@ Older setups pass `computed` and `h` too. They still compile. You can drop `h`, 
 
 ### createAccessState
 
-```ts
+```ts check=excerpt
 function createAccessState(
   initialPermissions: IamClient.PartialPermissionMap<TAction, TResource, TScope>,
 ): {
@@ -155,7 +155,7 @@ The state keeps a frozen copy of the map, and `update` stores another one. Chang
 
 Because `can` dereferences the ref at call time rather than closing over the map, calling it inside a template, a `computed`, or a render function registers a reactive dependency. Calling it once in `setup()` and storing the boolean does not - that value is a snapshot.
 
-```ts
+```ts check=fragment
 const state = createAccessState(permissionsFromServer)
 
 state.can('delete', 'post') // boolean, right now
@@ -171,7 +171,7 @@ state.update({ ...state.permissions.value, 'manage:team': true })
 
 ### createAccessPlugin
 
-```ts
+```ts check=excerpt
 function createAccessPlugin(
   permissions: IamClient.PartialPermissionMap<TAction, TResource, TScope>,
 ): { install(app: VueApp): void }
@@ -179,7 +179,7 @@ function createAccessPlugin(
 
 The whole-app path. `install` builds a fresh state from the captured map, provides it on the app under `IAM_ACCESS_INJECTION_KEY`, and registers two global properties.
 
-```ts
+```ts check=fragment
 // main.ts
 import { createApp } from 'vue'
 import { createAccessPlugin } from '@/lib/access'
@@ -205,7 +205,7 @@ app.mount('#app')
 
 ### provideAccess
 
-```ts
+```ts check=excerpt
 function provideAccess(
   source: IamVuePermissionSource<IamClient.PartialPermissionMap<TAction, TResource, TScope>>,
 ): AccessState
@@ -239,7 +239,7 @@ Use it instead of the plugin when the map is per-route or per-subtree, or when o
 
 ### useAccess
 
-```ts
+```ts check=excerpt
 function useAccess(): AccessState
 ```
 
@@ -277,7 +277,7 @@ With no plugin and no `provideAccess` above it, `useAccess` throws the coded `Ia
 
 ### usePermissions
 
-```ts
+```ts check=excerpt
 function usePermissions(
   fetchFn: () => Promise<IamClient.PartialPermissionMap<TAction, TResource, TScope>>,
 ): {
@@ -389,7 +389,7 @@ Registry-global, exported directly from `@gentleduck/iam/client/vue` and also re
 
 Reach for it when you want the state but not the helpers - for example, to provide the same state under an extra key of your own, or to wire duck-iam into a larger plugin:
 
-```ts
+```ts check=fragment
 import { provide } from 'vue'
 import { IAM_ACCESS_INJECTION_KEY } from '@gentleduck/iam/client/vue'
 import { createAccessState } from '@/lib/access'
@@ -450,7 +450,7 @@ A check never throws on a bad map: a key that is absent, `false` or not a boolea
 
 Render through the bindings your app exports, with a map written in the test. `renderToString` needs no DOM:
 
-```ts
+```ts check=needs-service:test-runner
 import { type Component, createSSRApp, h } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { expect, it } from 'vitest'

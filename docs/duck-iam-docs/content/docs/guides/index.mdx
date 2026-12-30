@@ -292,7 +292,7 @@ With step 5's policy saved, a write is refused unless the check carries `hour`. 
 
 ### Express
 
-```ts title="src/server.ts"
+```ts title="src/server.ts" check=fragment
 import express, { type RequestHandler } from 'express'
 import { iamGuard } from '@gentleduck/iam/server/express'
 import { engine } from './lib/engine'
@@ -316,7 +316,7 @@ app.listen(3000)
 
 ### Hono
 
-```ts title="src/worker.ts"
+```ts title="src/worker.ts" check=fragment
 import { Hono } from 'hono'
 import { iamGuard } from '@gentleduck/iam/server/hono'
 import { engine } from './lib/engine'
@@ -365,7 +365,7 @@ export class PostsController {
 
 ### Next.js
 
-```ts title="src/app/api/posts/[id]/route.ts"
+```ts title="src/app/api/posts/[id]/route.ts" check=needs-module:@/lib/auth
 import { withIamAccess } from '@gentleduck/iam/server/next'
 import { engine } from '@/lib/engine'
 import { getSession } from '@/lib/auth'
@@ -397,7 +397,7 @@ Per-framework detail: [express](/duck-iam/server/express), [hono](/duck-iam/serv
 
 `engine.permissions()` evaluates a batch of checks in one pass and returns a map keyed by `iamBuildPermissionKey`, whose formats the [PermissionMap reference](/duck-iam/client/permission-map#the-four-key-formats) gives. Serialize it into your page and the client checks become synchronous object lookups.
 
-```tsx title="src/app/layout.tsx"
+```tsx title="src/app/layout.tsx" check=needs-module:@/lib/auth
 import { Suspense } from 'react'
 import { getIamPermissions } from '@gentleduck/iam/server/next'
 import { engine } from '@/lib/engine'

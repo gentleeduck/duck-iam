@@ -40,7 +40,7 @@ The invalidator calls `publish(channel, message)`, `subscribe(channel, handler)`
 The engine subscribes once at construction and releases the subscription in `dispose()`.
 </Steps>
 
-```ts
+```ts check=needs-service:redis
 import { IamEngine } from '@gentleduck/iam'
 import { createIamRedisInvalidator, type IamRedisInvalidator } from '@gentleduck/iam/invalidators/redis'
 import { Redis } from 'ioredis'
@@ -158,7 +158,7 @@ Several engines in one process should share one invalidator, which counts its ow
 
 For node-redis v4+ the adapter is thinner, because its `subscribe` already takes a per-channel listener:
 
-```ts
+```ts check=needs-module:redis
 import { createClient } from 'redis'
 
 const pub = createClient()
@@ -202,7 +202,7 @@ The channel name is resolved once at construction and used for `publish`, `subsc
 
 On a shared Redis instance, tenants must not cross-invalidate: tenant A's mass revoke should not wipe tenant B's caches, and tenant A should not be able to observe tenant B's mutation rate. Pass `tenantId` and the invalidator builds the namespaced channel for you.
 
-```ts
+```ts check=fragment
 createIamRedisInvalidator({
   client,
   secret: process.env.IAM_INVALIDATE_SECRET,
@@ -470,7 +470,7 @@ request errors. Finish the rollout rather than pausing it, and wire
 
 ### `onMessageDropped`
 
-```ts
+```ts check=excerpt
 onMessageDropped?: (reason: string, channel: string, suppressed: number) => void
 ```
 
@@ -557,7 +557,7 @@ Two invalidators on one channel in one process, such as one per engine, each rep
 
 Since 6.1.0, `publish()` also returns a promise that rejects when `client.publish` throws or rejects, after it has reported the failure. The rejection is already handled, so a caller that drops the promise does not end Node. A transaction's `pending.flush()` waits for it, rejects, and keeps the event for a retry; before, the invalidator resolved either way, so `flush()` resolved and nothing was retried. The engine adds no warning of its own for a failure the invalidator reported.
 
-```ts
+```ts check=fragment
 createIamRedisInvalidator({
   client,
   secret: process.env.IAM_INVALIDATE_SECRET,
@@ -588,7 +588,7 @@ Behaviour pinned by `redis-invalidator-publish-failure.test.ts`:
 
 ### `createIamRedisInvalidator`
 
-```ts
+```ts check=excerpt
 function createIamRedisInvalidator<TRole extends string = string>(
   options: IamRedisInvalidator.IConfig,
 ): IamEngineTypes.IInvalidator<TRole>
@@ -638,7 +638,7 @@ interface IInvalidator<TRole extends string = string> {
 
 Both live in the type-only `IamRedisInvalidator` namespace, exported from `@gentleduck/iam/invalidators/redis`. Type-only means zero bundle cost.
 
-```ts
+```ts check=fragment
 import type { IamRedisInvalidator } from '@gentleduck/iam/invalidators/redis'
 
 const config: IamRedisInvalidator.IConfig = {
@@ -657,7 +657,7 @@ Two renames to be aware of if you are upgrading. The bare aliases `IRedisPubSubL
 
 Nothing in the engine is Redis-specific. `IamEngineTypes.IInvalidator` is the whole contract, and any bus that can carry a JSON string satisfies it:
 
-```ts
+```ts check=fragment
 import type { IamEngineTypes } from '@gentleduck/iam/core'
 
 const invalidator: IamEngineTypes.IInvalidator = {

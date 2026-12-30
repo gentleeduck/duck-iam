@@ -38,7 +38,7 @@ The combiner is the last step inside one policy. What each stage before it decid
 
 `algorithm()` defaults to `'deny-overrides'` when you never call it. The type is `AccessControl.CombiningAlgorithm`:
 
-```ts
+```ts check=excerpt
 type AccessControl.CombiningAlgorithm =
   | 'deny-overrides'
   | 'allow-overrides'
@@ -232,7 +232,7 @@ Every rule names `read` on `document`, so the policy covers that pair alone and 
 
 If the policy was applicable (targets matched, and at least one rule's action/resource shape covered the request) but no rule's conditions held, every algorithm returns `defaultEffect` with no deciding rule:
 
-```ts
+```ts check=excerpt
 {
   allowed: false,
   effect: 'deny',
@@ -273,7 +273,7 @@ Since 5.4.0, `PolicyBuilder.build()` catches a related mistake with `UNREACHABLE
 
 The algorithm is one field on the policy:
 
-```ts
+```ts check=excerpt
 interface AccessControl.IPolicy<TAction, TResource, TRole> {
   // ...
   readonly algorithm: AccessControl.CombiningAlgorithm
@@ -285,7 +285,7 @@ algorithm(a: AccessControl.CombiningAlgorithm): this   // default: 'deny-overrid
 
 The decision a combiner produces:
 
-```ts
+```ts check=excerpt
 interface AccessControl.IDecision {
   readonly allowed: boolean
   readonly effect: AccessControl.Effect         // 'allow' | 'deny'

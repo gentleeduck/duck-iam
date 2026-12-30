@@ -41,7 +41,7 @@ Each instance keeps its own caches and reads through to the same database on a m
 
 The engine talks to an `IamAdapter.IAdapter` - policy store, role store, subject store. Every adapter implements the same interface, so swapping one is a single-line change and no policy or role definition moves.
 
-```ts title="src/db.ts"
+```ts title="src/db.ts" check=needs-module:@prisma/adapter-pg,@prisma/client
 import { PrismaPg } from '@prisma/adapter-pg'
 import { PrismaClient } from '@prisma/client'
 
@@ -139,7 +139,7 @@ The constructor throws on a value it does not know or a number out of range. It 
 
 With one process there is nothing to do: every `engine.admin` write drops the caches it touches. With several, instance B keeps serving its cached copy until the TTL lapses. Wire a broadcaster:
 
-```ts title="src/access.ts"
+```ts title="src/access.ts" check=fragment
 import { createIamRedisInvalidator } from '@gentleduck/iam/invalidators/redis'
 
 const invalidator = createIamRedisInvalidator({
@@ -179,7 +179,7 @@ Each takes `{ broadcast?: boolean }`. Call `engine.dispose()` on shutdown to uns
 
 ## Step 4: metrics and health
 
-```ts title="src/access.ts"
+```ts title="src/access.ts" check=fragment
 import { iamCreateMetricsAggregator } from '@gentleduck/iam/observability/metrics'
 
 export const metrics = iamCreateMetricsAggregator({ sampleSize: 2_000 })
@@ -202,7 +202,7 @@ export const engine = new IamEngine({
 
 `metrics.record` closes over its own state and never reads `this`, so passing it unbound is safe. `onMutation` is the other half of the audit trail: `onDeny` records refused requests, `onMutation` records the writes that changed who could ask.
 
-```ts title="src/server.ts"
+```ts title="src/server.ts" check=fragment
 import { engine, metrics } from './access'
 
 app.get('/metrics', (_req, res) => res.json({ ...metrics.snapshot(), caches: engine.stats.get() }))

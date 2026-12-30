@@ -16,7 +16,7 @@ code instead of parsing prose.
 `src/core/index.ts` deliberately does **not** re-export the validate runtime. Only the
 type is forwarded:
 
-```ts
+```ts check=excerpt
 // core/index.ts
 // PERF: validate is not re-exported; import `@gentleduck/iam/core/validate` to opt in to its 7 KB.
 export type { IamValidate } from './validate'
@@ -115,7 +115,7 @@ makes that path rare; it is not the only line.
 
 ### `validatePolicy`
 
-```ts
+```ts check=excerpt
 export function validatePolicy(
   input: unknown,
   declared?: IamValidate.IDeclaredSurface,
@@ -220,7 +220,7 @@ Per condition group:
 Depth is counted from `0` at the outermost group, and both the validator and `evalConditionGroup` reject at `depth >= MAX_CONDITION_DEPTH`. Ten levels of nesting are usable; the eleventh is refused. The two used to disagree by one: the validator errored only past the cap, so a group sitting exactly on the boundary validated cleanly and then never matched at runtime. On an allow rule that failed closed, but a deny rule passed validation and silently stopped denying. If you rely on deep nesting, validate at boot ([boot validation](/duck-iam/guides/cookbook)) rather than trusting the shape to round-trip.
 </Callout>
 
-```ts
+```ts check=fragment
 import { validatePolicy } from '@gentleduck/iam/core/validate'
 import type { AccessControl } from '@gentleduck/iam'
 
@@ -250,7 +250,7 @@ short `LIMIT_EXCEEDED`, not a 10 MiB one. Both behaviours are pinned by
 
 ### `validateRole`
 
-```ts
+```ts check=excerpt
 export function validateRole(input: unknown): IamValidate.IResult
 ```
 
@@ -306,7 +306,7 @@ refused with `MISSING_FIELD`; a stored row without a `name` is still read.
 
 ### `validateRoles`
 
-```ts
+```ts check=excerpt
 export function validateRoles(
   roles: readonly AccessControl.IRole[],
   declared?: IamValidate.IDeclaredSurface,
@@ -388,7 +388,7 @@ result.valid   // true - CIRCULAR_INHERIT is a warning
 
 ### `parsePolicyRow`
 
-```ts
+```ts check=excerpt
 export function parsePolicyRow<
   TAction extends string = string,
   TResource extends string = string,
@@ -413,7 +413,7 @@ the row through `savePolicy`.
 
 ### `parseRoleRow`
 
-```ts
+```ts check=excerpt
 export function parseRoleRow<
   TAction extends string = string,
   TResource extends string = string,
@@ -428,7 +428,7 @@ adapter pattern in full.
 
 ### `detectCatastrophicRegex`
 
-```ts
+```ts check=excerpt
 export function detectCatastrophicRegex(pattern: string): { safe: boolean; reason?: string }
 ```
 
@@ -571,7 +571,7 @@ importing half of it unprefixed from `./core/validate`.
 
 ## Result and issue types
 
-```ts
+```ts check=excerpt
 namespace IamValidate {
   interface IResult {
     readonly valid: boolean
@@ -681,7 +681,7 @@ superseded 5.3.0 behaviour.
 
 Because the builders validate on `build()`, most authoring mistakes never reach a store:
 
-```ts
+```ts check=throws:IAM_VALIDATION_FAILED
 import { definePolicy } from '@gentleduck/iam'
 
 definePolicy('p1')

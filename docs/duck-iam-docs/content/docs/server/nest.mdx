@@ -30,7 +30,7 @@ All runtime exports carry the `iam` / `Iam` / `IAM_` prefix since 5.0.0. `nestAc
 
 `createIamEngineProvider` returns `{ provide: IAM_ACCESS_ENGINE_TOKEN, useFactory }`. The factory may be async.
 
-```ts
+```ts check=fragment
 import { Module } from '@nestjs/common'
 import { IamEngine } from '@gentleduck/iam/core'
 import { IamDrizzleAdapter } from '@gentleduck/iam/adapters/drizzle'
@@ -51,7 +51,7 @@ The guard can be constructed as well, and an instance Nest builds of it is a gua
 
 The guard is for HTTP routes. A decorated handler that another transport reaches, a microservice message, a WebSocket gateway or a GraphQL resolver, is denied whatever `onError` answers, and `onError` hears of it. There the guard's request would be the message's own data, the socket or the parent row, so the sender would pick its own subject. Check such a handler inside it with `engine.can`. Up to 6.0.0 the guard read every context as HTTP.
 
-```ts
+```ts check=fragment
 import { APP_GUARD } from '@nestjs/core'
 import { iamNestAccessGuard, IAM_ACCESS_ENGINE_TOKEN } from '@gentleduck/iam/server/nest'
 
@@ -64,7 +64,7 @@ import { iamNestAccessGuard, IAM_ACCESS_ENGINE_TOKEN } from '@gentleduck/iam/ser
 
 <Step>Mark the handlers that need a check</Step>
 
-```ts
+```ts check=fragment
 @Delete(':id')
 @IamAuthorize({ action: 'delete', resource: 'post' })
 deletePost(@Param('id') id: string) {
@@ -85,7 +85,7 @@ A decorator marks the handler and names what it checks, and one guard, registere
 
 A `MethodDecorator` that stamps the requirement onto the handler.
 
-```ts
+```ts check=fragment
 @Controller('posts')
 export class PostsController {
   @Delete(':id')
@@ -198,7 +198,7 @@ This sequence diagram traces `DELETE /posts/42` through a Nest request pipeline.
 
 Absent metadata and unreadable metadata are two different answers, and conflating them was a live bypass:
 
-```ts
+```ts check=excerpt
 const { meta, present } = getHandlerMeta(handler)
 if (!present) return true            // No @IamAuthorize decorator: allow.
 // `refuses` tells onError, then answers false whatever onError said.
@@ -226,7 +226,7 @@ Every field is optional, so `{}` is readable; with `infer` unset, `resource` fal
 
 ### `@IamAuthorize` fields
 
-```ts
+```ts check=excerpt
 export function IamAuthorize<
   TAction extends string = string,
   TResource extends string = string,
@@ -253,7 +253,7 @@ The guard's reading order is `'__accessMeta' in handler` first, then `Reflect.ge
 
 ### Guard options
 
-```ts
+```ts check=excerpt
 export function iamNestAccessGuard<
   TAction extends string = string,
   TResource extends string = string,
@@ -287,7 +287,7 @@ The exported `NestRequest` interface is the shape the guard touches: `user`, `pa
 
 Without it the resource is the route's type and id alone. A condition on `resource.attributes.*` that needs a value is then false, so a deny written with it does not fire. A negated one (`neq`, `nin`, `not_contains`, `not_exists`) is true on a missing field and does fire. Pair `neq`, `nin` or `not_contains` with `exists` on the same field only in an allow, so the allow needs the value. Never in a deny: a deny written with a negated operator already fires on a missing field, and an `exists` beside it turns it off there, so a non-owner gets through. For a deny, give the guard the record through `getResourceAttributes`, or check again in the handler with the loaded row. `getResourceAttributes` fills the attribute bag before `engine.can()` runs. It receives the already-resolved `action`, `resource`, `resourceId` and `scope`, so one function can serve several routes. The guards of the other wrappers take the same option.
 
-```ts
+```ts check=excerpt
 export interface IGuardOptions<
   TScope extends string = string,
   TAction extends string = string,
@@ -300,7 +300,7 @@ export interface IGuardOptions<
 }
 ```
 
-```ts
+```ts check=fragment
 iamNestAccessGuard(engine, {
   getResourceAttributes: async (_req, { resource, resourceId }): Promise<IamPrimitives.Attributes> => {
     if (resource !== 'post' || !resourceId) return {}
@@ -385,7 +385,7 @@ const engine = new IamEngine({
 
 For typed actions and resources, parameterise the decorator at the call site rather than looking for a factory:
 
-```ts
+```ts check=fragment
 type Action = 'create' | 'read' | 'update' | 'delete' | 'manage'
 type Resource = 'post' | 'user' | 'billing'
 
@@ -400,7 +400,7 @@ The default `getEnvironment` passes the Nest request straight to `iamExtractEnvi
 
 Opt in explicitly, after configuring the platform's own proxy trust:
 
-```ts
+```ts check=fragment
 // main.ts, Express platform, behind exactly one trusted proxy
 app.set('trust proxy', 1)
 
@@ -415,7 +415,7 @@ A condition on `environment.ip` without that opt-in reads as a **non-match**, no
 
 Nest routes through controllers, so this wrapper ships gated **operations** rather than a router. `createIamAdminOperations` returns seven pre-gated functions to call from your own controller methods.
 
-```ts
+```ts check=excerpt
 export function createIamAdminOperations<
   TAction extends string = string,
   TResource extends string = string,
@@ -435,7 +435,7 @@ export function createIamAdminOperations<
 }
 ```
 
-```ts
+```ts check=fragment
 import { Body, Controller, Delete, Get, Header, Inject, Param, Post, Put, Req, UseGuards } from '@nestjs/common'
 import { Throttle, ThrottlerGuard } from '@nestjs/throttler'
 import { IAM_ACCESS_ENGINE_TOKEN, createIamAdminOperations } from '@gentleduck/iam/server/nest'
@@ -604,7 +604,7 @@ So a client can tell "not logged in" from "not allowed", as on the other adapter
 
 Build the module with `@nestjs/testing`, put the engine on a [memory adapter](/duck-iam/adapters/memory) with `cacheTTL: 0`, and send requests with `supertest`. A guard that runs ahead of `iamNestAccessGuard` and sets `req.user` stands in for your auth layer:
 
-```ts
+```ts check=needs-module:@nestjs/testing,supertest
 import { type CanActivate, Controller, Delete, type ExecutionContext, HttpCode } from '@nestjs/common'
 import { APP_GUARD } from '@nestjs/core'
 import { Test } from '@nestjs/testing'

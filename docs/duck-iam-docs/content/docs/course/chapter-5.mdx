@@ -127,7 +127,7 @@ const store = new Map<string, Document>([
 
     `scope` is the fifth parameter of `can` and `check`, after `environment`:
 
-    ```ts
+    ```ts check=excerpt
     engine.can(subjectId, action, resource, environment?, scope?)
     ```
 
@@ -171,7 +171,7 @@ const store = new Map<string, Document>([
     })
     ```
 
-    ```ts title="src/main.ts"
+    ```ts title="src/main.ts" check=fragment
     console.log(await engine.can('carol', 'delete', doc, undefined, 'acme.design'))
     // true: the acme grant covers acme.design under hierarchical mode
     console.log(await engine.can('carol', 'delete', doc, undefined, 'globex.ops'))
@@ -243,7 +243,7 @@ Inheritance is the exception. When the assigned role inherits a role that declar
 
 A check compares the scope of the grant with the `scope` of the request. For `explain()` and development mode, `rolesToPolicy()` writes the same test as an ordinary condition on the request field `scope`:
 
-```ts
+```ts check=excerpt
 // .grant('update', 'document', 'acme') becomes, inside the __rbac__ policy:
 {
   id: '__rbac__#7',

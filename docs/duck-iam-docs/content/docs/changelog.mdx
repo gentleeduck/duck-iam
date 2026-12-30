@@ -2763,7 +2763,7 @@ undefined`), with a one-time notice explaining how to make mutations
     `HttpException`, and this package does not depend on `@nestjs/common`. Read
     `status` in a filter of your own:
 
-  ```ts
+  ```ts check=fragment
   if (iamIsValidationError(err))
     throw new BadRequestException({
       error: `Invalid ${err.kind}`,
@@ -3629,7 +3629,7 @@ that close trivial auth-bypass / CSRF footguns.
 
 #### New APIs (additive)
 
-```ts
+```ts check=fragment
 // Engine: flush process-wide regex + path caches (multi-tenant)
 engine.flushSharedCaches()
 
@@ -3692,7 +3692,7 @@ import { clearPathCache } from '@gentleduck/iam/core/resolve'
 
 If you used the **Hono header default** for identity:
 
-```ts
+```ts check=fragment
 // Before
 accessMiddleware(engine) // read x-user-id
 
@@ -3705,7 +3705,7 @@ accessMiddleware(engine, {
 
 If you used the **Next `withAccess` header default**:
 
-```ts
+```ts check=fragment
 // Before
 withAccess(engine, 'read', 'doc', handler)
 
@@ -3721,7 +3721,7 @@ withAccess(engine, 'read', 'doc', handler, {
 If your **admin router** is called server-to-server with bearer tokens (no browser
 involved):
 
-```ts
+```ts check=fragment
 adminRouter(engine, { authorize, csrfCheck: false })
 ```
 

@@ -36,7 +36,7 @@ import type { IamFile } from '@gentleduck/iam/adapters/file'
 
 ## Set up
 
-```ts
+```ts check=needs-service:file-system
 import * as path from 'node:path'
 import { IamEngine } from '@gentleduck/iam'
 import { IamFileAdapter } from '@gentleduck/iam/adapters/file'
@@ -138,7 +138,7 @@ Points that matter when you edit it by hand:
 
 ### `new IamFileAdapter(init)`
 
-```ts
+```ts check=excerpt
 class IamFileAdapter<
   TAction extends string = string,
   TResource extends string = string,
@@ -232,7 +232,7 @@ The same seam takes an S3-backed or encrypted driver. Give it `rename` and the a
 
 The on-disk shape, exported so you can type a migration script. It is not a wire API and the adapter does not version it.
 
-```ts
+```ts check=excerpt
 export interface IState<TAction extends string, TResource extends string, TRole extends string, TScope extends string> {
   policies: Record<string, AccessControl.IPolicy<TAction, TResource, TRole>>
   /** Policy ids in the order they were saved. On disk only when the keys of `policies` alone would not keep it. */
@@ -447,7 +447,7 @@ All the maps built during a load use `Object.create(null)`, so an attacker-contr
 
 Give each test a folder of its own under the system's temp folder, and set `rootDir` to it:
 
-```ts
+```ts check=needs-service:test-runner
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'

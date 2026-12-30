@@ -199,7 +199,7 @@ The builder treats the two spellings differently for the same reason. `when((w) 
 
 ## API reference
 
-```ts
+```ts check=excerpt
 class When<TAction, TResource, TRole, TScope, TContext extends object = DotPath.IDefaultContext, TActiveResource extends string = string> {
   and(fn: (w: When<TAction, TResource, TRole, TScope, TContext, TActiveResource>) => When<TAction, TResource, TRole, TScope, TContext, TActiveResource>): this
   or(fn: (w: When<...>) => When<...>): this
@@ -214,7 +214,7 @@ The nested builder is a fresh `When` with the same type parameters, so typed pat
 
 Group type:
 
-```ts
+```ts check=excerpt
 type AccessControl.IConditionGroup = IConditionAll | IConditionAny | IConditionNone
 // { all: ReadonlyArray<ICondition | IConditionGroup> }
 // { any: ReadonlyArray<ICondition | IConditionGroup> }

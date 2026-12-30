@@ -104,14 +104,14 @@ const permissions = await engine.permissions('user-1', [
 ])
 ```
 
-```ts
+```ts check=fragment
 // 2. Framework-agnostic helper, adds a shared environment.
 import { generateIamPermissionMap, iamExtractEnvironment } from '@gentleduck/iam/server/generic'
 
 const permissions = await generateIamPermissionMap(engine, userId, checks, iamExtractEnvironment(req))
 ```
 
-```ts
+```ts check=fragment
 // 3. Next.js helper, for a layout or Server Component.
 import { getIamPermissions } from '@gentleduck/iam/server/next'
 
@@ -153,7 +153,7 @@ The map is a snapshot taken at one instant, for one subject, for one list of che
 
 Each client has its own refresh path:
 
-```ts
+```ts check=fragment
 // Vanilla - replaces the map and notifies every subscriber.
 const res = await fetch('/api/me/permissions')
 // A 401, 403 or 500 answers JSON too: never read it as the map.
@@ -161,7 +161,7 @@ if (!res.ok) throw new Error(`permissions: ${res.status}`)
 access.update(await res.json())
 ```
 
-```ts
+```ts check=fragment
 // Vue - update() writes through the reactive ref, so templates re-render.
 // Under provideAccess(() => props.permissions), refresh the prop instead: there update() only revokes for good.
 const { revision, update } = useAccess()
@@ -171,7 +171,7 @@ if (!res.ok) throw new Error(`permissions: ${res.status}`)
 update(await res.json(), since)
 ```
 
-```tsx
+```tsx check=fragment
 // React - re-render the provider with a new map object.
 // In the App Router, router.refresh() re-runs the layout that called getIamPermissions.
 // In an SPA, usePermissions(fetchFn, [version]) refetches when `version` changes.
@@ -227,7 +227,7 @@ These hold on every client. Each client page lists its own under "Limits".
 
 Test the two halves apart. On the server, call `engine.permissions()` on an engine with a [memory adapter](/duck-iam/adapters/memory) and `cacheTTL: 0`, and expect the map you mean to send:
 
-```ts
+```ts check=fragment
 // alice holds a role that may delete posts.
 expect(await engine.permissions('alice', [{ action: 'delete', resource: 'post' }])).toEqual({ 'delete:post': true })
 ```

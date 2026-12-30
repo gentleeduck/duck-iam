@@ -33,7 +33,7 @@ export const engine = new IamEngine({ adapter: new IamMemoryAdapter() })
 
 The wrapper never authenticates. It reads `req.user.id`, which passport, a session middleware, or your own JWT verifier must have set already. `req.user` must hold the signed-in caller for the whole request. Express's own `app.param` and `router.param` idiom, as its router README shows it, loads the user the path names into `req.user`, so a gate after it acts as that user, signed-out requests included, since the 401 never fires. In such an app, pass a `getUserId` that reads the session, such as `(req) => req.session?.userId ?? null`.
 
-```ts
+```ts check=fragment
 app.use(sessionMiddleware)
 app.use(attachUserFromSession)
 ```
@@ -42,7 +42,7 @@ app.use(attachUserFromSession)
 
 Either one blanket middleware under a prefix, or a guard per route.
 
-```ts
+```ts check=fragment
 app.use('/api', iamAccessMiddleware(engine))
 // or
 app.delete('/posts/:id', iamGuard(engine, 'delete', 'post'), deletePostHandler)
@@ -54,7 +54,7 @@ A method override, such as the `method-override` package, goes in front of the m
 
 Both gates answer a fixed `500 { error: 'Internal server error' }` when an extractor or the engine throws. Pass `onError` if you want a different body or your own logging.
 
-```ts
+```ts check=fragment
 app.delete('/posts/:id', iamGuard(engine, 'delete', 'post', {
   onError: (err, _req, res) => { log.error(err); res.status(503).json({ error: 'Try again' }) },
 }), deletePostHandler)
@@ -65,7 +65,7 @@ app.delete('/posts/:id', iamGuard(engine, 'delete', 'post', {
 The package does not depend on Express, so its request and response types are its own, and Express's `Request` is not assignable to them. The examples that show only a mount leave the cast out. The whole ones show it, and so does the nested route under `iamGuard`, whose handler reads the route's parameters: there the cast names them, so `req.params.orgId` is text. It changes nothing at runtime.
 </Callout>
 
-```ts
+```ts check=fragment
 import express, { type RequestHandler, type Router } from 'express'
 import { type ExpressRouterLike, iamAdminRouter, iamGuard } from '@gentleduck/iam/server/express'
 
@@ -90,7 +90,7 @@ Two gates: one middleware that guards a whole prefix and reads the action and th
 
 Blanket middleware. Derives action and resource from the request, so one `app.use` covers a whole route tree.
 
-```ts
+```ts check=fragment
 app.use(
   '/api',
   iamAccessMiddleware(engine, {
@@ -119,7 +119,7 @@ A header such as `x-org-id` is the client's to choose, and so are the path, the 
 
 Per-route middleware with a fixed action and resource type. The resource id comes from `req.params.id` unless you name another source.
 
-```ts
+```ts check=fragment
 // Fixed action and resource; id read from req.params.id.
 app.delete('/posts/:id', iamGuard(engine, 'delete', 'post'), (req, res) => {
   res.json({ deleted: req.params.id })
@@ -214,7 +214,7 @@ An extractor may answer the request itself, as one that redirects does, and so m
 
 ### Middleware options
 
-```ts
+```ts check=excerpt
 export function iamAccessMiddleware<
   TAction extends string = string,
   TResource extends string = string,
@@ -251,7 +251,7 @@ It used to be, and the obvious handler to write with it - `(err, req, res, next)
 
 ### Guard options
 
-```ts
+```ts check=excerpt
 export function iamGuard<
   TAction extends string = string,
   TResource extends string = string,
@@ -335,7 +335,7 @@ Under `trustProxy` the Express request is read from `req.ip` alone, through the 
 
 `iamAdminRouter` returns a factory that takes the Express `Router` constructor, so nothing imports Express at runtime.
 
-```ts
+```ts check=excerpt
 export function iamAdminRouter<
   TAction extends string = string,
   TResource extends string = string,
@@ -347,7 +347,7 @@ export function iamAdminRouter<
 ): (Router: () => ExpressRouterLike) => ExpressRouterLike
 ```
 
-```ts
+```ts check=fragment
 import express, { type Router } from 'express'
 import rateLimit from 'express-rate-limit'
 import { type ExpressRouterLike, iamAdminRouter } from '@gentleduck/iam/server/express'
@@ -463,7 +463,7 @@ A blank subject id is refused here with 401, not by the engine, which would take
 
 Send real requests through the app, with the engine on a [memory adapter](/duck-iam/adapters/memory) and `cacheTTL: 0`. A guard reads the id only from a route Express runs it on, so a hand-made `req` passed to the guard is refused; go through the router. With `supertest`:
 
-```ts
+```ts check=needs-module:supertest
 import express, { type RequestHandler } from 'express'
 import request from 'supertest'
 import { it } from 'vitest'

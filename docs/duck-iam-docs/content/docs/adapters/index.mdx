@@ -60,7 +60,7 @@ Every one of them also exports a lowercase factory (`iamMemoryAdapter`, `iamFile
 
 Six members carry a `?`. Five live on `ISubjectStore`; `withClient` is declared on `IAdapter` itself, because re-binding to a driver handle is a property of the whole adapter rather than of one store.
 
-```ts
+```ts check=excerpt
 import type { AccessControl, IamAdapter, IamPrimitives, IamRequest } from '@gentleduck/iam'
 
 export interface IAdapter<
@@ -188,7 +188,7 @@ That reaches only the engine's own caches. No admin write, invalidator or `engin
 
 Adapters are interchangeable by construction: engine, builder, server middleware, and client code do not know which one is underneath. Migration is data movement only.
 
-```ts
+```ts check=fragment
 import { IamEngine } from '@gentleduck/iam'
 import { IamMemoryAdapter } from '@gentleduck/iam/adapters/memory'
 
