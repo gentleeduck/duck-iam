@@ -658,6 +658,7 @@ into the typed domain. Do it through the parsers, never through a cast:
 
 ```ts
 import { parsePolicyRow, parseRoleRow } from '@gentleduck/iam/core/validate'
+import { throwIamError } from '@gentleduck/iam'
 import type { AccessControl, IamAdapter } from '@gentleduck/iam'
 
 class MyAdapter implements IamAdapter.IAdapter {
@@ -669,7 +670,8 @@ class MyAdapter implements IamAdapter.IAdapter {
       if (policy === null) {
         // Refuse, do not skip: the dropped policy may have been the one that denies.
         this.onPolicyError?.(new Error(`policy "${row.id}" cannot be read`))
-        throw new Error(`policy "${row.id}" cannot be read`)
+        // The code the engine knows, so a save of the repaired row is let through.
+        throwIamError('IAM_UNREADABLE_POLICY', { adapter: 'my-store', policyId: String(row.id), detail: 'does not parse' })
       }
       out.push(policy)
     }
