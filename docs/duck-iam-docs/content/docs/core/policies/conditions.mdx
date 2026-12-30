@@ -230,7 +230,8 @@ Fields are dot-paths resolved against the `IamRequest.IAccessRequest` at evaluat
 | `scope` | The request scope, or `null` when absent |
 | `subject.id` | Subject id |
 | `subject.roles` | Effective roles array (inheritance and scoped-role enrichment applied) |
-| `subject.scopedRoles.<i>.attributes.<key>` | A per-assignment attribute. The bare `subject.scopedRoles` path holds a list of objects, which is outside `AttributeValue`: `exists` holds when there is one, and any comparison throws |
+| `subject.grants.<i>.attributes.<key>` | An attribute of the `<i>`th grant held at the request's scope, as the engine merges them (see [scoped roles](/duck-iam/core/roles/scoped)). The engine sets the list on every check, an empty one with no scope, so the bare `subject.grants` always `exists`; it holds a list of objects, which is outside `AttributeValue`, so any comparison throws. Since 6.1.0 |
+| `subject.scopedRoles.<i>.attributes.<key>` | An attribute of the `<i>`th of every grant the subject holds, in every tenant, in the order its store answers them. So it reads a grant by its place among all tenants, and may read another tenant's grant: read `subject.grants` instead. The bare `subject.scopedRoles` path holds a list of objects, which is outside `AttributeValue`: `exists` holds when there is one, and any comparison throws |
 | `subject.attributes.<key>` | A subject attribute, any depth |
 | `resource.type` / `resource.id` | Resource type and instance id |
 | `resource.attributes.<key>` | A resource attribute |

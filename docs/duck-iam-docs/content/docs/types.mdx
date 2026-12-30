@@ -74,7 +74,7 @@ The root entry re-exports everything in `@gentleduck/iam/core`, so `AccessContro
 | Namespaced name | Kind | One line |
 |---|---|---|
 | `IamRequest.IScopedRole` | interface | A role assignment restricted to a scope, with optional per-grant `attributes` |
-| `IamRequest.ISubject` | interface | Resolved subject: `id`, effective `roles`, optional `scopedRoles`, `attributes` |
+| `IamRequest.ISubject` | interface | Resolved subject: `id`, effective `roles`, optional `scopedRoles`, `grants` (the grants held at the request's scope, set by the engine on every check), `attributes` |
 | `IamRequest.IResource` | interface | Target resource: `type`, optional `id`, `attributes` |
 | `IamRequest.IEnvironment` | interface | Request-level bag: `ip`, `userAgent`, `timestamp`, `now`, plus arbitrary keys. `scope` is typed `never`: the scope is its own argument |
 | `IamRequest.IAccessRequest` | interface | `subject` + `action` + `resource` + optional `scope` and `environment` |

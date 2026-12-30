@@ -25,6 +25,7 @@ The request side and the policy side meet only at evaluation time; nothing on on
       +id
       +roles
       +scopedRoles
+      +grants
       +attributes
     }
     class IScopedRole {
@@ -120,7 +121,7 @@ There are five attribute bags in the system, and a condition reaches each throug
     AV["IamPrimitives.Attributes"] --> S["subject.attributes"]
     AV --> R["resource.attributes"]
     AV --> E["environment (custom keys)"]
-    AV --> SR["subject.scopedRoles.0.attributes"]
+    AV --> SR["subject.grants.0.attributes"]
     AV --> M["rule.metadata / role.metadata"]
     S --> C["Readable by conditions"]
     R --> C
@@ -145,6 +146,7 @@ interface ISubject<TRole extends string = string, TScope extends string = string
   readonly id: string
   readonly roles: readonly TRole[]
   readonly scopedRoles?: readonly IScopedRole<TRole, TScope>[]
+  readonly grants?: readonly IScopedRole<TRole, TScope>[]
   readonly attributes: Readonly<IamPrimitives.Attributes>
 }
 ```
@@ -153,7 +155,8 @@ interface ISubject<TRole extends string = string, TScope extends string = string
 | --- | --- | --- |
 | `id` | `string` | Unique identifier: user id, service account id. Capped at 1024 characters by the engine entry points. |
 | `roles` | `readonly TRole[]` | Effective roles - assigned roles already closed over `inherits`. Not the raw assignment list. |
-| `scopedRoles` | `readonly IScopedRole[]` | Optional. Scoped assignments, also closed over `inherits`. `undefined` when the adapter has no `getSubjectScopedRoles`. |
+| `scopedRoles` | `readonly IScopedRole[]` | Optional. Scoped assignments, also closed over `inherits`: every grant the subject holds, in every tenant, in the order its store answers them. `undefined` when the adapter has no `getSubjectScopedRoles`. |
+| `grants` | `readonly IScopedRole[]` | Set by the engine on every check, before the conditions run: the grants of `scopedRoles` whose roles it merges at the request's scope, an empty list with no scope. What you or a hook put here is replaced. Read a grant's attributes here, as `subject.grants.0.attributes.department`, since a place in `scopedRoles` may hold another tenant's grant. See [scoped roles](/duck-iam/core/roles/scoped). Since 6.1.0. |
 | `attributes` | `Readonly<Attributes>` | Whatever the adapter stores for this subject. Reachable as `subject.attributes.*`. |
 
 <Callout tone="warning" title="roles must be a list of ids">
@@ -172,7 +175,7 @@ interface IScopedRole<TRole extends string = string, TScope extends string = str
 }
 ```
 
-`attributes` here describe the grant, not the subject: a region or department attached to this one assignment. They are distinct from `ISubject.attributes` and are `undefined` when the adapter carries none.
+`attributes` here describe the grant, not the subject: a region or department attached to this one assignment. They are distinct from `ISubject.attributes` and are `undefined` when the adapter carries none. A condition reads them by the grant's place in `subject.grants`, as `subject.grants.0.attributes.region`; a path with `[]` never resolves.
 
 ### `IamRequest.IResource`
 

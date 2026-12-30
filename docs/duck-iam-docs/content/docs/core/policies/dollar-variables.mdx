@@ -68,7 +68,8 @@ The `$` side accepts the same roots as the `field` side.
 | `$subject.id` | The subject id | |
 | `$subject.roles` | The effective roles array | An array value - see "Arrays" below |
 | `$subject.attributes.<key>` | A subject attribute, at any depth | |
-| `$subject.scopedRoles.<i>.attributes.<key>` | A per-assignment attribute | The bare `$subject.scopedRoles` is `null` - an array of objects is outside `AttributeValue` |
+| `$subject.grants.<i>.attributes.<key>` | An attribute of the `<i>`th grant held at the request's scope | The bare `$subject.grants` is `null` - an array of objects is outside `AttributeValue`. Since 6.1.0 |
+| `$subject.scopedRoles.<i>.attributes.<key>` | An attribute of the `<i>`th of every grant the subject holds, in every tenant | Reads a grant by its place among all tenants, so it may read another tenant's grant: use `$subject.grants`. The bare `$subject.scopedRoles` is `null` - an array of objects is outside `AttributeValue` |
 | `$resource.type` / `$resource.id` | Resource type and instance id | |
 | `$resource.attributes.<key>` | A resource attribute, at any depth | |
 | `$environment.<key>` | `ip`, `userAgent`, `timestamp`, `now`, or any custom key | |
