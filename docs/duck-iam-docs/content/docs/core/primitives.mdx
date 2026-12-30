@@ -419,7 +419,7 @@ interface IDecision {
 | `allowed` | `boolean` | yes | The verdict. Equivalent to `effect === 'allow'`. |
 | `effect` | `Effect` | yes | The winning effect. |
 | `rule` | `IRule` | no | The rule that decided. Absent when the decision came from `defaultEffect`, from a NotApplicable policy, or from the no-policies path. |
-| `policy` | `string` | no | The id of the policy that produced the decision. Absent on the no-policies path, on the all-NotApplicable fallback, and on a synthesised policy-error decision. |
+| `policy` | `string` | no | The id of the policy that produced the decision. Absent on the no-policies path and on the all-NotApplicable fallback. A policy-error decision names the policy that threw, as `explain()` does. |
 | `reason` | `string` | yes | Human-readable explanation, e.g. `Denied by rule "block-banned"`. |
 | `duration` | `number` | yes | Evaluation time in milliseconds, from `performance.now()`. |
 | `timestamp` | `number` | yes | `Date.now()` at the moment the decision was made. |
