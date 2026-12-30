@@ -1916,7 +1916,8 @@ export class IamDrizzleAdapter<
    * Where none opens, as on SQLite, whose better-sqlite3 and bun:sqlite drivers refuse an async transaction callback,
    * and on a driver that opens none, as neon-http and the Postgres proxy, a batch in more than one statement that gives
    * one subject more than one role is refused before any write, with `IAM_ENGINE_BATCH_NOT_ATOMIC`, as the engine
-   * refuses it over an adapter with no batch form; on a transaction of yours, as `withClient(tx)` makes, it runs.
+   * refuses it over an adapter with no batch form, and on MySQL so is any batch of more than one row; on a transaction
+   * of yours, as `withClient(tx)` makes, it runs.
    * `committed` runs on this adapter once a transaction this call opened has committed, and only then.
    * SECURITY: a batch in more than one statement, as one over a statement's bound parameters or a revoke with no
    * `ops.or`, let a check between two of them see a grant without the ban beside it.
@@ -1956,7 +1957,10 @@ export class IamDrizzleAdapter<
     }
     // A drizzle transaction has `rollback`; a database has not.
     const onTransaction = typeof Reflect.get(this._db, 'rollback') === 'function'
-    const shared = statements > 1 && !onTransaction ? iamSubjectWithManyRoles(rows) : undefined
+    // SECURITY: on MySQL, which names no rows it inserted, a batch refused after its writes, as by a grant another
+    // writer raced in, left them live while the call threw and sent no event, with no safe way to take them back.
+    const alone = this._dialect === 'mysql' && rows.length > 1 ? rows[0]?.subjectId : undefined
+    const shared = onTransaction ? undefined : (alone ?? (statements > 1 ? iamSubjectWithManyRoles(rows) : undefined))
     if (shared !== undefined) {
       throwIamError('IAM_ENGINE_BATCH_NOT_ATOMIC', { constraint: IAM_NOT_ATOMIC_CONSTRAINT, subjectId: shared })
     }

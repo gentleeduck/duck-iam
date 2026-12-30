@@ -562,6 +562,16 @@ function makeMysqlMock({ collation = 'exact' }: { collation?: 'exact' | 'folding
           }),
         }
       }) as unknown as MysqlTestConfig['db']['update'],
+      // As drizzle's MySQL drivers do: the body runs on the same tables, and a throw puts the grants back as they were.
+      transaction: async (body: (tx: unknown) => Promise<unknown>) => {
+        const before = tables.assignments.map((row) => ({ ...row }))
+        try {
+          return await body(config.db)
+        } catch (err) {
+          tables.assignments.splice(0, tables.assignments.length, ...before)
+          throw err
+        }
+      },
     },
     dialect: 'mysql',
     // `isNull` and `or` gate optional paths, as in the pg mock.
@@ -1642,14 +1652,17 @@ describe('IamDrizzleAdapter', () => {
 
       it('asks MySQL to compare the subject ids of a batch under the subject column collation', async () => {
         const sent: { params: unknown[]; sql: string }[] = []
+        const db = mysqlProxy(async (sql, params) => {
+          sent.push({ params, sql })
+          if (sql.includes('@@character_set_client')) return { rows: [UTF8MB4_ROW] }
+          if (sql.includes('information_schema')) return { rows: [['utf8mb4', 'utf8mb4_0900_ai_ci']] }
+          if (sql.includes('group by')) return { rows: [[1]] }
+          return { rows: sql.includes('from `iam_roles`') ? [STORED_ROLE] : [] }
+        })
+        // The proxy opens no transaction, where a MySQL batch of more than one row is refused first; a driver's does.
+        Object.assign(db, { transaction: (body: (tx: unknown) => Promise<unknown>) => body(db) })
         const adapter = new IamDrizzleAdapter<string, string, string, string, IamDrizzle.AnyDrizzleDb, 'mysql'>({
-          db: mysqlProxy(async (sql, params) => {
-            sent.push({ params, sql })
-            if (sql.includes('@@character_set_client')) return { rows: [UTF8MB4_ROW] }
-            if (sql.includes('information_schema')) return { rows: [['utf8mb4', 'utf8mb4_0900_ai_ci']] }
-            if (sql.includes('group by')) return { rows: [[1]] }
-            return { rows: sql.includes('from `iam_roles`') ? [STORED_ROLE] : [] }
-          }),
+          db,
           dialect: 'mysql',
           ops: { and, eq, isNull, or },
           tables: { assignments: iamAssignments, attrs: iamSubjectAttrs, policies: iamPolicies, roles: iamRoles },
@@ -2158,6 +2171,26 @@ describe('a grant batch on a transaction of its own locks each role it reads', (
     Reflect.deleteProperty(mock.config.db as object, 'transaction')
     await new IamDrizzleAdapter<A, R, Ro, S>(mock.config).assignRoleMany(BATCH)
     expect(locks).toEqual([])
+  })
+
+  // SECURITY: with no transaction, a MySQL batch refused after its inserts, as by a grant another writer raced in, left
+  // its rows live while the call threw and sent no event, and MySQL names no rows it inserted to take them back.
+  it('on MySQL with no transaction, refuses a batch of more than one row before any insert', async () => {
+    const mock = makeMysqlMock()
+    Reflect.deleteProperty(mock.config.db as object, 'transaction')
+    const adapter = new IamDrizzleAdapter<A, R, Ro, S, IamDrizzle.AnyDrizzleDb, 'mysql'>(mock.config)
+    for (const id of ['editor', 'viewer'] as Ro[]) await adapter.saveRole({ id, name: id, permissions: [] })
+    const insert = mock.config.db.insert as unknown as ReturnType<typeof vi.fn>
+    insert.mockClear()
+
+    await expect(adapter.assignRoleMany(BATCH)).rejects.toMatchObject({
+      code: 'IAM_ENGINE_BATCH_NOT_ATOMIC',
+      meta: { subjectId: 'u1' },
+    })
+    await expect(adapter.revokeRoleMany(BATCH)).rejects.toMatchObject({ code: 'IAM_ENGINE_BATCH_NOT_ATOMIC' })
+    expect([insert.mock.calls.length, mock.tables.assignments]).toEqual([0, []])
+    expect(await adapter.assignRoleMany(BATCH.slice(0, 1))).toBeNull()
+    expect(mock.tables.assignments.map((r) => r.subjectId)).toEqual(['u1'])
   })
 
   // MySQL names no rows it inserted, so it cannot tell its grants from another writer's: a batch refused once it has
