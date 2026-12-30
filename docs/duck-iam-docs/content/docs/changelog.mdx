@@ -179,8 +179,8 @@ so a 2.x entry naming `FileAdapter` refers to what is called `IamFileAdapter` to
   finds. Otherwise start the pattern with `^` if the text is at the start, or say what stands between the repeats, as in
   `prod[^-]*-.*eu` or `<script[^>]*>`.
 
-  Node 24 and 25 read some `(?i:...)` patterns wrong, so a rule written with one can match the wrong values. The page on
-  conditions says which, and what to write instead.
+  Node 24 and 25 read some `(?i:...)` patterns wrong, so a rule written with one can match the wrong values, and Deno
+  misreads others. 6.0.1 refuses every such group, and the page on conditions says what to write instead.
 
   **An `operator` or an `algorithm` that is not text is refused.** A stored condition can hold the list `["matches"]`
   where the text `matches` belongs. The engine ran the operator but skipped the checks on it, so a pattern could come from
