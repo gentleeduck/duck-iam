@@ -6,6 +6,36 @@ section: Adapters
 
 `IamMemoryAdapter` keeps the whole authorization store in four `Map` instances inside the current process. It has no dependencies, no I/O, and no failure modes worth handling, which makes it the reference implementation of `IamAdapter.IAdapter` and the fastest way to write an engine test. It is also the only built-in adapter that loses everything on restart, so it is deliberately limited to tests, prototypes, and CI.
 
+## When to use it
+
+Good fits:
+
+- Unit and integration tests - seed a known store, assert the decision
+- Local development before you commit to a schema
+- CI pipelines that must not depend on a database
+- Prototyping the policy model
+- As the control in a custom-adapter test: run your suite against both and assert identical decisions
+
+Bad fits:
+
+- Any production deployment
+- Any multi-process or multi-instance deployment, including serverless
+- Anywhere authorization state must survive a restart or be audited
+
+For production, move to [Prisma](/duck-iam/integrations/adapters/prisma), [Drizzle](/duck-iam/integrations/adapters/drizzle), or [Redis](/duck-iam/integrations/adapters/redis). If you only need state to survive a restart in a single process, the [File adapter](/duck-iam/integrations/adapters/file) is the smallest step up. In a Next app keep one engine on `globalThis` either way, as the [Next setup](/duck-iam/integrations/server/next#setup) shows: each bundle builds its own engine otherwise, and with this adapter each would have its own store.
+
+### Why it is test-only
+
+<Callout tone="warning" title="Never ship IamMemoryAdapter to production">
+  Every process restart - a deploy, a crash, a container reschedule, a serverless cold start - resets every policy, role, assignment, and attribute to the constructor seed. With `defaultEffect: 'deny'` that is a total outage; with `defaultEffect: 'allow'` it is a total bypass.
+</Callout>
+
+Three concrete reasons, beyond "it does not persist":
+
+1. **Restarts silently revert authorization state.** Nothing errors. The engine loads a seed that is months out of date and answers confidently. A revoked admin comes back.
+2. **Every instance diverges.** Two nodes behind a load balancer hold different stores, so the same request gets different answers depending on which one serves it. Neither the [Redis invalidator](/duck-iam/integrations/invalidators/redis) nor any cache setting helps - the *data* differs, not the cache.
+3. **There is no audit trail.** Admin writes leave no row, no timestamp, and no actor. When someone asks who granted a role, there is nothing to read.
+
 ## Install
 
 Nothing to install beyond the package itself.
@@ -17,33 +47,7 @@ import { IamMemoryAdapter, iamMemoryAdapter } from '@gentleduck/iam/adapters/mem
 import type { IamMemory } from '@gentleduck/iam/adapters/memory'
 ```
 
-## What it stores
-
-Four maps, all private, all keyed on an id. Assignments are a single array per subject holding both scoped and unscoped entries, split apart on read.
-
-<MermaidDiagram chart={`erDiagram
-    POLICIES {
-        string key "policy.id"
-        object value "AccessControl.IPolicy"
-    }
-    ROLES {
-        string key "role.id"
-        object value "AccessControl.IRole"
-    }
-    ASSIGNMENTS {
-        string key "subjectId"
-        array value "Array of role and optional scope"
-    }
-    ATTRIBUTES {
-        string key "subjectId"
-        object value "IamPrimitives.Attributes"
-    }
-    ASSIGNMENTS ||--o{ ROLES : "entry.role references role.id"
-    ATTRIBUTES ||--|| ASSIGNMENTS : "same subjectId"`} />
-
-`ASSIGNMENTS` is the only non-obvious one: each entry is `{ role, scope? }`, and the same array feeds both reads. `getSubjectRoles` filters for `scope == null` and deduplicates; `getSubjectScopedRoles` filters for the entries that have a scope and maps them to `{ role, scope }`. `entry.role` must name a role in `ROLES`: both `assignRole` and the constructor seed refuse a grant of a role the store does not hold.
-
-## Basic usage
+## Set up
 
 ```ts
 import { IamEngine } from '@gentleduck/iam'
@@ -119,22 +123,54 @@ const adapter = iamMemoryAdapter({
 })
 ```
 
-## API reference
+### Seeding scoped roles
 
-### `new IamMemoryAdapter(init?)`
+The `assignments` seed cannot express a scope. Construct first, then assign:
 
 ```ts
-class IamMemoryAdapter<
-  TAction extends string = string,
-  TResource extends string = string,
-  TRole extends string = string,
-  TScope extends string = string,
-> implements IamAdapter.IAdapter<TAction, TResource, TRole, TScope> {
-  constructor(init?: IamMemory.IInit<TAction, TResource, TRole, TScope>)
-}
+const adapter = new IamMemoryAdapter<string, string, 'viewer' | 'admin', 'org-1'>({
+  roles: [
+    { id: 'viewer', name: 'Viewer', permissions: [{ action: 'read', resource: '*' }] },
+    { id: 'admin', name: 'Administrator', permissions: [{ action: '*', resource: '*' }] },
+  ],
+  assignments: { alice: ['viewer'] }, // global
+})
+
+await adapter.assignRole('alice', 'admin', 'org-1') // scoped
+
+await adapter.getSubjectRoles('alice')       // ['viewer']
+await adapter.getSubjectScopedRoles('alice') // [{ role: 'admin', scope: 'org-1' }]
 ```
 
-The constructor is fully synchronous, and it **can throw**. A seed key it does not know, such as a misspelt `role`, throws `IAM_ENGINE_INVALID_CONFIG` with the `nearest` key, and so does a `null` seed. `assignments` and `attributes` must be plain objects keyed by subject id: a `Map` or an array throws `IAM_ENGINE_INVALID_CONFIG` naming the field, and each attribute bag must hold what `setSubjectAttributes` takes, or it throws `IAM_ATTRIBUTES_INVALID`. The seed also checks two things. As `assignRole` does, an assignment must name a role the store holds. As a save does, a policy or role must keep every key in its copy, so one written with getters, inherited keys or keys that are not enumerable throws `IAM_VALIDATION_FAILED`, and so does one no copy can be made of, such as a `Proxy`. That check walks a row 64 steps deep, about 30 condition groups, so a row nested deeper throws `IAM_VALIDATION_FAILED` with `LIMIT_EXCEEDED` where the walk stopped. No check reads a group that deep, so such a row grants nothing. A row whose `metadata` is nested too deep to copy, about 2,200 levels on Node, is refused with `LIMIT_EXCEEDED` too. Policies go through `iamNormalizePolicy`, like a saved one, but neither they nor roles are validated - see [Gotchas](#gotchas). Roles are seeded before assignments, so an init naming its own roles is fine - an init naming a role it does not also define throws.
+That split is the contract every adapter shares, and the compliance suite pins it: a scoped grant must never appear in `getSubjectRoles`, or a role granted for one tenant would apply in all of them.
+
+## What it stores
+
+Four maps, all private, all keyed on an id. Assignments are a single array per subject holding both scoped and unscoped entries, split apart on read.
+
+<MermaidDiagram chart={`erDiagram
+    POLICIES {
+        string key "policy.id"
+        object value "AccessControl.IPolicy"
+    }
+    ROLES {
+        string key "role.id"
+        object value "AccessControl.IRole"
+    }
+    ASSIGNMENTS {
+        string key "subjectId"
+        array value "Array of role and optional scope"
+    }
+    ATTRIBUTES {
+        string key "subjectId"
+        object value "IamPrimitives.Attributes"
+    }
+    ASSIGNMENTS ||--o{ ROLES : "entry.role references role.id"
+    ATTRIBUTES ||--|| ASSIGNMENTS : "same subjectId"`} />
+
+`ASSIGNMENTS` is the only non-obvious one: each entry is `{ role, scope? }`, and the same array feeds both reads. `getSubjectRoles` filters for `scope == null` and deduplicates; `getSubjectScopedRoles` filters for the entries that have a scope and maps them to `{ role, scope }`. `entry.role` must name a role in `ROLES`: both `assignRole` and the constructor seed refuse a grant of a role the store does not hold.
+
+## Options
 
 ### `IamMemory.IInit`
 
@@ -156,6 +192,21 @@ const init: IamMemory.IInit<'read' | 'write', 'post', 'viewer' | 'editor', 'org-
 }
 ```
 
+### `new IamMemoryAdapter(init?)`
+
+```ts
+class IamMemoryAdapter<
+  TAction extends string = string,
+  TResource extends string = string,
+  TRole extends string = string,
+  TScope extends string = string,
+> implements IamAdapter.IAdapter<TAction, TResource, TRole, TScope> {
+  constructor(init?: IamMemory.IInit<TAction, TResource, TRole, TScope>)
+}
+```
+
+The constructor is fully synchronous, and it **can throw**. A seed key it does not know, such as a misspelt `role`, throws `IAM_ENGINE_INVALID_CONFIG` with the `nearest` key, and so does a `null` seed. `assignments` and `attributes` must be plain objects keyed by subject id: a `Map` or an array throws `IAM_ENGINE_INVALID_CONFIG` naming the field, and each attribute bag must hold what `setSubjectAttributes` takes, or it throws `IAM_ATTRIBUTES_INVALID`. The seed also checks two things. As `assignRole` does, an assignment must name a role the store holds. As a save does, a policy or role must keep every key in its copy, so one written with getters, inherited keys or keys that are not enumerable throws `IAM_VALIDATION_FAILED`, and so does one no copy can be made of, such as a `Proxy`. That check walks a row 64 steps deep, about 30 condition groups, so a row nested deeper throws `IAM_VALIDATION_FAILED` with `LIMIT_EXCEEDED` where the walk stopped. No check reads a group that deep, so such a row grants nothing. A row whose `metadata` is nested too deep to copy, about 2,200 levels on Node, is refused with `LIMIT_EXCEEDED` too. Policies go through `iamNormalizePolicy`, like a saved one, but neither they nor roles are validated - see [Gotchas](#gotchas). Roles are seeded before assignments, so an init naming its own roles is fine - an init naming a role it does not also define throws.
+
 ### `iamMemoryAdapter(init?)`
 
 ```ts
@@ -164,7 +215,28 @@ function iamMemoryAdapter(...args: ConstructorParameters<typeof IamMemoryAdapter
 
 Returns a `IamMemoryAdapter` with the default `string` generics. Reach for the class when you want typed action, resource, role, and scope unions.
 
-## Behaviour
+## What it supports
+
+Every adapter page has these rows, in this order. [Choosing an adapter](/duck-iam/adapters/comparison#feature-matrix) sets all six side by side, and [the adapters overview](/duck-iam/adapters#optional-methods-and-their-fallbacks) says what the engine does when a method is missing.
+
+| Capability | Memory |
+| --- | --- |
+| Survives a restart | No. Every restart goes back to the seed. |
+| Several processes writing | Not applicable: the store lives in one process. |
+| Joins a transaction (`withClient`, for `engine.withTransaction`) | No: `engine.withTransaction` throws `IAM_ENGINE_ADAPTER_NOT_TRANSACTIONAL`. |
+| Grant windows (`startsAt`, `expiresAt`) | Refused with `IAM_ASSIGN_OPTIONS_UNSUPPORTED`. |
+| Per-grant attributes | Refused with `IAM_ASSIGN_OPTIONS_UNSUPPORTED`. |
+| `getSubjectGrantBoundary` | No: a subject is cached for the full `cacheTTL`. |
+| Scoped grants (`getSubjectScopedRoles`) | Yes. |
+| Scope move in one write (`updateAssignmentScope`) | Yes. |
+| Batch assign (`assignRoleMany`) | No: the engine writes one row at a time. |
+| Batch revoke (`revokeRoleMany`) | No: the engine writes one row at a time. |
+| Two `setSubjectAttributes` at once | Both land: two merges cannot interleave in one process. |
+| Import checks (`assertWritableId`, `assertWritableRow`, `assertWritableGrant`, `idsKeptAsOne`) | None. |
+| Unreadable rows reported (`onPolicyError`) | No hook: the seed is checked when the adapter is built. |
+| Cancels on `opts.signal` | Ignored: there is nothing to cancel. |
+
+### Behaviour
 
 The adapter implements the thirteen required methods plus two of the ten optional ones - `getSubjectScopedRoles` and `updateAssignmentScope`. It has no `withClient`, so `engine.withTransaction` throws the coded `IAM_ENGINE_ADAPTER_NOT_TRANSACTIONAL` against it. Specifics worth knowing:
 
@@ -187,26 +259,18 @@ The adapter implements the thirteen required methods plus two of the ten optiona
 | Attribute reads are copies | `getSubjectAttributes` returns a fresh object. It used to hand back the live internal bag, so a caller who read attributes and then edited what they were given rewrote the store - no write call, no validation, and nothing to invalidate a cache from. Arrays and flat records inside the bag are copied too. |
 | Role and policy objects are copies | `saveRole(r)` and `savePolicy(p)` store a clone, and reads return clones. Editing `r` afterwards, or a row you were given, changes nothing in the store. The clone is what is validated, and a row whose clone would lose a key, such as a condition written with getters, is refused. So is a row no clone can be made of, such as a `Proxy`, and one JSON cannot write, such as one with a `bigint` in `metadata`: the other adapters write JSON, and this one stores what they store. |
 
-### Seeding scoped roles
+## Errors
 
-The `assignments` seed cannot express a scope. Construct first, then assign:
+The codes every adapter shares, such as `IAM_ROLE_NOT_FOUND` for a grant of a role the store does not hold, are in [thrown errors](/duck-iam/adapters#thrown-errors). This adapter raises them as the others do, and also:
 
-```ts
-const adapter = new IamMemoryAdapter<string, string, 'viewer' | 'admin', 'org-1'>({
-  roles: [
-    { id: 'viewer', name: 'Viewer', permissions: [{ action: 'read', resource: '*' }] },
-    { id: 'admin', name: 'Administrator', permissions: [{ action: '*', resource: '*' }] },
-  ],
-  assignments: { alice: ['viewer'] }, // global
-})
+| Code | When |
+| --- | --- |
+| `IAM_ENGINE_INVALID_CONFIG` | The seed has a key the adapter does not know, with the `nearest` key in `meta`, or it is `null`, or `assignments` or `attributes` is not a plain object keyed by subject id. Thrown by the constructor. |
+| `IAM_VALIDATION_FAILED` | A seeded or saved policy or role would lose a key in its copy, cannot be copied, as a `Proxy` cannot, or cannot be written as JSON, as a `bigint` in `metadata` cannot. A row nested deeper than the copy walks is refused with `LIMIT_EXCEEDED`. |
+| `IAM_ATTRIBUTES_INVALID` | A seeded attribute bag, or one passed to `setSubjectAttributes`, holds what the other adapters cannot keep as it is. |
+| `IAM_SCOPE_INVALID` | `assignRole` is given the scope `''` or `'*'`, or a revoke the scope `''`. |
 
-await adapter.assignRole('alice', 'admin', 'org-1') // scoped
-
-await adapter.getSubjectRoles('alice')       // ['viewer']
-await adapter.getSubjectScopedRoles('alice') // [{ role: 'admin', scope: 'org-1' }]
-```
-
-That split is the contract every adapter shares, and the compliance suite pins it: a scoped grant must never appear in `getSubjectRoles`, or a role granted for one tenant would apply in all of them.
+Nothing it stores can come back unreadable, since it holds no serialised rows, so it never throws `IAM_UNREADABLE_POLICY`, `IAM_UNREADABLE_ROLE` or `IAM_ATTRIBUTES_CORRUPT`.
 
 ## Limits
 
@@ -218,33 +282,30 @@ There are no configurable limits, and that is the point to understand:
 - **No concurrency hazards, and no concurrency guarantees.** Every method resolves synchronously inside a promise, so there is no interleaving within a single call - but `setSubjectAttributes` is still a read-then-write, so it has the same last-writer-wins shape as the other adapters if you ever port the code.
 - **No persistence.** Not to disk, not across workers, not across a `--watch` restart.
 
-## Why it is test-only
+## Testing
 
-<Callout tone="warning" title="Never ship IamMemoryAdapter to production">
-  Every process restart - a deploy, a crash, a container reschedule, a serverless cold start - resets every policy, role, assignment, and attribute to the constructor seed. With `defaultEffect: 'deny'` that is a total outage; with `defaultEffect: 'allow'` it is a total bypass.
-</Callout>
+This adapter is the test store for an engine. Build a fresh one in each test, so no test sees another's writes, and give the engine `cacheTTL: 0`, so a write is read back at once:
 
-Three concrete reasons, beyond "it does not persist":
+```ts
+import { IamEngine } from '@gentleduck/iam'
+import { IamMemoryAdapter } from '@gentleduck/iam/adapters/memory'
 
-1. **Restarts silently revert authorization state.** Nothing errors. The engine loads a seed that is months out of date and answers confidently. A revoked admin comes back.
-2. **Every instance diverges.** Two nodes behind a load balancer hold different stores, so the same request gets different answers depending on which one serves it. Neither the [Redis invalidator](/duck-iam/integrations/invalidators/redis) nor any cache setting helps - the *data* differs, not the cache.
-3. **There is no audit trail.** Admin writes leave no row, no timestamp, and no actor. When someone asks who granted a role, there is nothing to read.
+function makeEngine() {
+  const adapter = new IamMemoryAdapter({
+    roles: [{ id: 'viewer', name: 'Viewer', permissions: [{ action: 'read', resource: 'post' }] }],
+    assignments: { alice: ['viewer'] },
+  })
+  return new IamEngine({ adapter, cacheTTL: 0 })
+}
 
-### When to use it
+it('lets a viewer read and not delete', async () => {
+  const engine = makeEngine()
+  expect(await engine.can('alice', 'read', { type: 'post', attributes: {} })).toBe(true)
+  expect(await engine.can('alice', 'delete', { type: 'post', attributes: {} })).toBe(false)
+})
+```
 
-- Unit and integration tests - seed a known store, assert the decision
-- Local development before you commit to a schema
-- CI pipelines that must not depend on a database
-- Prototyping the policy model
-- As the control in a custom-adapter test: run your suite against both and assert identical decisions
-
-### When not to use it
-
-- Any production deployment
-- Any multi-process or multi-instance deployment, including serverless
-- Anywhere authorization state must survive a restart or be audited
-
-For production, move to [Prisma](/duck-iam/integrations/adapters/prisma), [Drizzle](/duck-iam/integrations/adapters/drizzle), or [Redis](/duck-iam/integrations/adapters/redis). If you only need state to survive a restart in a single process, the [File adapter](/duck-iam/integrations/adapters/file) is the smallest step up. In a Next app keep one engine on `globalThis` either way, as the [Next setup](/duck-iam/integrations/server/next#setup) shows: each bundle builds its own engine otherwise, and with this adapter each would have its own store.
+Test the denies as well as the allows: a ban that never fires passes every allow test. To check a store of your own against this one, run both through the [compliance suite](/duck-iam/adapters/custom#verify-with-the-compliance-suite).
 
 ## Gotchas
 

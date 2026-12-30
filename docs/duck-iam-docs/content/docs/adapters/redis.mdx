@@ -6,6 +6,14 @@ section: Adapters
 
 `IamRedisAdapter` keeps the whole store in four kinds of Redis key: two hashes for policies and roles, one set per subject for assignments, one string per subject for attributes. It needs twelve commands from your client. ioredis has all of them as they are, on one server and on a Redis Cluster; node-redis v4+ and Upstash spell some of them differently and need a small wrapper, shown below. [Clients and topologies](#clients-and-topologies) says what each one supports. There is no hard dependency on any Redis library.
 
+## When to use it
+
+- **Multi-instance deploys** where every node must see the same policy set without a database round trip per check.
+- **Edge and serverless** runtimes: Upstash over REST through the wrapper above, or any HTTP-shaped client wrapped to match `IamRedis.ILike`.
+- **You already run Redis,** and can give the store one that does not evict keys and keeps an append-only file; see [what it stores](#what-it-stores). A shared cache Redis that runs `allkeys-lru` can evict a ban. If you do not run Redis, a SQL adapter is fewer moving parts than a new stateful dependency.
+
+Reach for something else when the store is large: everything here is resident in RAM, and a six-figure policy set with deep rule trees is a real memory cost that a relational adapter with indexes handles better, or when a single instance is enough, where `IamMemoryAdapter` is faster and free.
+
 ## Install
 
 <PackageManagerTabs bun="bun add @gentleduck/iam ioredis" npm="npm i @gentleduck/iam ioredis" pnpm="pnpm add @gentleduck/iam ioredis" yarn="yarn add @gentleduck/iam ioredis" />
@@ -17,7 +25,7 @@ import { IamRedisAdapter, iamRedisAdapter } from '@gentleduck/iam/adapters/redis
 import type { IamRedis } from '@gentleduck/iam/adapters/redis'
 ```
 
-## Setup
+## Set up
 
 ```ts title="ioredis"
 import { Redis } from 'ioredis'
@@ -105,129 +113,21 @@ const adapter = new IamRedisAdapter({ client, keyPrefix: 'iam:' })
 
 `commandTimeout` makes ioredis reject a command that has had no answer in time. On a client that takes admin writes, set it below the engine's `adapterTimeoutMs`, 5 s by default. The engine passes no signal to an admin write, so a write it reports as timed out runs on, and a grant can land after a revoke made since, on this node or another. With a `commandTimeout`, a write whose first command gets no answer, such as the role check `assignRole` makes before its `SADD`, fails before it sends its change. That narrows the window but does not close it. A command already sent lands when the server takes it, as when a failover's `CLIENT PAUSE WRITE` ends. And while the connection is down, ioredis keeps commands in its offline queue and sends them once it is back, a timed-out one included; `enableOfflineQueue: false` makes them fail at once instead, reads included, so checks deny until the connection is back. After a write that timed out, read the state back once the store answers again.
 
-## Clients and topologies
+### Pairing with the engine cache
 
-Every command the adapter sends for a read or a write takes one key, and each client below sends it to the node that holds that key. `deleteRole` is the one call that has to find keys: it looks for every subject's assignment set, and how it finds them depends on the client.
-
-| Client | Topology | How `deleteRole` finds the assignment sets |
-| --- | --- | --- |
-| ioredis `Redis` | one server | `SCAN` on that server |
-| ioredis `Cluster` | Redis Cluster | `SCAN` on every master, through the client's connection to each |
-| node-redis v4+, through the wrapper above | one server | the wrapper's `keys` |
-| Upstash, through the wrapper above | REST | the wrapper's `keys` |
-| node-redis `createCluster` | Redis Cluster | not supported, see [Redis Cluster](#redis-cluster) |
-| a wrapper of your own | any | its `keys`, which must answer every matching key on every node |
-
-The adapter knows an ioredis client by its `isCluster` and `options` properties, so pass the ioredis instance itself. Wrapped in an object of your own, it is a wrapper like any other.
-
-On ioredis, `deleteRole` now sends `SCAN`, on each master of a `Cluster`, instead of `KEYS`, so the Redis user needs `+scan`. Without it, `deleteRole` rejects with `NOPERM` once the role itself is gone: grant it and call `deleteRole` again. On a client with `eval`, ioredis included, `deleteRole` also writes back each role that inherits the deleted one through a short Lua script, which closes its races with a `saveRole` or a `deleteRole` of that role. A server that refuses the script, with `NOPERM` or as an unknown command, gets the write a client without `eval` gets, which leaves narrower races, and `deleteRole` goes on: grant `+eval` to close them, see [`deleteRole` and the sweep](#deleterole-and-the-sweep). A `Cluster` that reads from replicas needs `+eval` for more than that, see [Reading from replicas](#reading-from-replicas).
-
-### ioredis keyPrefix
-
-ioredis has a `keyPrefix` option of its own, and it goes in front of the adapter's: with `new Redis(url, { keyPrefix: 'app:' })` and `keyPrefix: 'iam:'`, the roles hash is `app:iam:roles`. ioredis adds its prefix to every key a command takes, but not to a `SCAN` or `KEYS` pattern. So the sweep puts the client's prefix in the pattern itself, escaped like the adapter's, and takes it off each key it finds before it reads and rewrites the set. Either prefix works, or both. The same holds on a `Cluster`, with the prefix set on the cluster or in `redisOptions`.
-
-A wrapper of your own that adds a prefix must do the same in its `keys`: add the prefix to the pattern, and take it off the keys it answers.
-
-<Callout tone="warning" title="Before 6.1.0, deleteRole missed grants behind ioredis's keyPrefix and on a Cluster">
-The sweep left the client's prefix out of its pattern, so it found no assignment set at all, and on a Cluster it sent `KEYS` to one master, so only the grants stored there went. Nothing was reported. Every holder it missed kept the role id: a policy that targets the id kept allowing them, and a role saved again under the id gave them its permissions. If you deleted a role on 6.0.0 with either setup and no role has been saved under its id since, call `deleteRole` again on 6.1.0, which removes the grants the first call missed.
-
-If one has, its former holders hold the new role too. To find them, run this on the server, or on every master of a Cluster, through a client without a `keyPrefix`, so the names `SCAN` answers are the names `SMEMBERS` takes:
+Redis costs a network hop per cache miss, so run it behind the engine's in-process LRU rather than in front of every check:
 
 ```ts
-import { Redis } from 'ioredis'
-
-/** The assignment sets on one node that still grant `roleId`, at any scope. */
-async function setsGranting(node: Redis, pattern: string, roleId: string): Promise<string[]> {
-  const found: string[] = []
-  for await (const keys of node.scanStream({ match: pattern, count: 1000 })) {
-    for (const key of keys as string[]) {
-      const members = await node.smembers(key)
-      // A member is the role id, a NUL byte, then the scope, which is empty for a grant without one.
-      if (members.some((m) => m === roleId || m.startsWith(`${roleId}\0`))) found.push(key)
-    }
-  }
-  return found
-}
-
-// ioredis's keyPrefix, then the adapter's, then `assignments:*`. Escape any `\ * ? [ ]` in the prefixes.
-await setsGranting(new Redis({ host: 'redis-1', port: 6379 }), 'app:iam:assignments:*', 'admin')
+const engine = new IamEngine({
+  adapter: new IamRedisAdapter({ client, keyPrefix: 'iam:' }),
+  cacheTTL: 60,
+  maxCacheSize: 10_000,
+})
 ```
 
-The subject id is the rest of each key after `assignments:`. Revoke the grants they should not have.
-</Callout>
+Hot reads never leave the process. After the TTL expires, or after an explicit invalidation, the next read hits Redis. In a multi-node deploy the piece you still need is a way to tell the *other* nodes that a policy changed: that is the [Redis invalidator](/duck-iam/integrations/invalidators/redis), which is a separate export from this adapter. Its `publish` can share this connection; its `subscribe` needs one of its own.
 
-### Redis Cluster
-
-Pass ioredis's `Cluster` itself, as in the setup above. A command without a key goes to one master only, so the sweep asks the client for its masters, `cluster.nodes('master')`, and scans each one through its own connection.
-
-The sweep reaches the masters the client knows at that moment. First it checks the client's slot map: when some slot belongs to no master it can scan, for example after that master's connection ended, it sweeps the masters it has and then reports through `onPolicyError` that some grants may remain. A master whose `SCAN` fails does not stop the others: they are swept, and then `deleteRole` rejects with that error. Either way, call `deleteRole` again once every master is back. As long as no role was saved under the id in between, the second call only removes what the first one missed.
-
-Do not delete a role while the cluster moves slots between masters. A set that moves to a master the sweep has already scanned, from one it has not reached yet, is missed, and nothing reports it. Call `deleteRole` again after the move.
-
-node-redis's cluster client (`createCluster`) is not supported. It needs a wrapper, and the adapter cannot see the masters behind one: a `keys` that asks one node answers that node's sets only, and the grants on the other masters stay without a report. If you use it anyway, its `keys` must ask every master and answer all their keys. Otherwise revoke a role's grants yourself before you delete it.
-
-### Reading from replicas
-
-ioredis's `Cluster` has a `scaleReads` option. Set to `'slave'`, `'all'` or a function, it sends read-only commands to replicas, and a replica can be behind its master.
-
-Some of the adapter's reads come right before a write that depends on them: the two role checks in `assignRole`, the set `revokeRole` reads when it has no scope, the roles hash and the assignment sets `deleteRole` rewrites, and the attributes `setSubjectAttributes` merges into. On such a client the adapter sends each of them to the master of its key, as a one-line Lua script through `EVAL`, which ioredis never sends to a replica. So the Redis user needs `+eval` too. Without it these calls reject with `NOPERM`, and a client like this with no `eval` method is refused the same way. `assignRole`, `revokeRole` and `setSubjectAttributes` reject before they write. `deleteRole` rejects once the role itself is gone, as it does for any failure after that: call it again once the permission is there.
-
-Everything else still follows `scaleReads`, and so do the engine's own reads. A check can read a replica that has not seen the latest grant, revoke or policy, and the engine caches that answer until `cacheTTL`. The engine's admin calls read before they write too: they count the stored rows before `savePolicy` and `saveRole`, and list the rows `import` replaces. `updateAssignmentScope` reads nothing of the engine's since 6.1.0, as the adapter moves the grant itself. Keep `scaleReads` at `'master'`, the default, unless all of that is acceptable.
-
-A wrapper of your own that reads from replicas must send these reads to the master itself. The adapter cannot see where a wrapper sends a command.
-
-<Callout tone="warning" title="Before 6.1.0, these reads followed scaleReads">
-  On 6.0.0 they went to a replica as well, and nothing was reported. A `deleteRole` missed the grants the replica had not received yet. An `assignRole` could grant a role deleted a moment before. Rewriting the roles that inherited a deleted role could save an older version of them, and a `setSubjectAttributes` could drop the attributes written just before it. A `revokeRole` without a scope could leave a grant given just before it. If you ran 6.0.0 on a `Cluster` with `scaleReads` other than `'master'`, call `deleteRole` again on 6.1.0 for each role you deleted, as long as no role has been saved under its id since. Then check the roles that inherited a deleted role, and the grants and attributes you changed while the replicas were behind.
-</Callout>
-
-## Options
-
-`IamRedis.IConfig<TClient>` is the single constructor argument.
-
-| Option | Type | Default | Meaning |
-| --- | --- | --- | --- |
-| `client` | `TClient extends IamRedis.ILike` | required | Any client exposing the twelve commands below. Not typed against ioredis or node-redis specifically, so a shim or a test double works. |
-| `keyPrefix` | `string` | `''` | Prepended verbatim to every key. Include your own separator: `'iam:'` gives `iam:policies`, `'iam'` gives `iampolicies`. Glob metacharacters are escaped where the prefix meets a pattern; see [`deleteRole` and the sweep](#deleterole-and-the-sweep). ioredis's own `keyPrefix`, when set, goes in front of it; see [ioredis keyPrefix](#ioredis-keyprefix). A prefix that holds `assignments:` throws `IAM_ENGINE_INVALID_CONFIG` (`field: 'keyPrefix'`), since another adapter's `deleteRole` would sweep its keys. |
-| `onPolicyError` | `(err, ctx: { adapter: 'redis'; rowId: string }) => void` | `console.warn` | Called for a row that does not parse or has the wrong shape (a read stops at the first one), for a corrupt attribute blob, for a `deleteRole` that could not sweep, and for a failed legacy migration. Without it, `console.warn` logs a sweep report as `[@gentleduck/iam:redis] unfinished sweep "roles:<id>": <reason>` and every other report as `[@gentleduck/iam:redis] malformed row "<id>": <reason>`. |
-| `migrateLegacyAssignments` | `boolean` | `false` | Rewrite space-separated assignment members into the NUL encoding on read. Off by default and should usually stay off - see [Legacy assignment encoding](#legacy-assignment-encoding). |
-
-### The client interface
-
-```ts
-export namespace IamRedis {
-  export interface ILike {
-    get(key: string): Promise<string | null>
-    set(key: string, value: string): Promise<unknown>
-    del(...keys: string[]): Promise<number>
-    /** Answers how many fields it created, 0 for an update, as Redis does: `deleteRole` without `eval` relies on it. */
-    hset(key: string, field: string, value: string): Promise<number>
-    hget(key: string, field: string): Promise<string | null>
-    hdel(key: string, ...fields: string[]): Promise<number>
-    hkeys(key: string): Promise<string[]>
-    hvals(key: string): Promise<string[]>
-    hgetall(key: string): Promise<Record<string, string>>
-    sadd(key: string, ...members: string[]): Promise<number>
-    srem(key: string, ...members: string[]): Promise<number>
-    smembers(key: string): Promise<string[]>
-    /**
-     * Optional Lua EVAL (ioredis positional shape), used to migrate legacy assignments atomically across processes,
-     * and by `deleteRole` to write a role that inherits the deleted one back only while it holds what was read.
-     * On an ioredis `Cluster` whose `scaleReads` is not `'master'`, the reads a write depends on go through it too, so
-     * that the master answers them and not a replica.
-     */
-    eval?(script: string, numkeys: number, ...keysAndArgs: string[]): Promise<unknown>
-    /**
-     * Optional, for a client that is not ioredis: every key the pattern matches, on every node, named as the methods
-     * above take them. Without it `deleteRole` cannot find the assignment sets and does not cascade.
-     */
-    keys?(pattern: string): Promise<string[]>
-  }
-}
-```
-
-Twelve required methods and two optional. `hset` must answer as Redis does, 1 only when it created the field: without `eval`, `deleteRole` reads a 1 as a deleted role that its write stored again, and removes it. `eval` buys cross-process atomicity for the [legacy migration](#legacy-assignment-encoding) and for the `inherits` rewrite in [`deleteRole`](#deleterole-and-the-sweep), a scope move needs it ([`updateAssignmentScope`](#scope) is refused without it), and on a `Cluster` that reads from replicas it is how the reads a write depends on reach the master, see [Reading from replicas](#reading-from-replicas); `keys` is what makes `deleteRole` cascade on a client that is not ioredis. ioredis has both in this shape, but the adapter does not call its `keys`: it knows an ioredis client and lists the sets with `SCAN`, on every master of a `Cluster`. `SCAN` is not part of the interface, because node-redis spells its cursor and options differently, while `keys(pattern)` is spelled the same on every client.
-
-## Key layout
+## What it stores
 
 Five key shapes. `${p}` is `keyPrefix`.
 
@@ -339,6 +239,149 @@ Without `eval`, when the server refuses `EVAL`, or on a Cluster whose two hashes
 
 Data written by 6.0.0 has no places, and lists in the order `HGETALL` answers, as 6.0.0 listed it. Each save first places every stored policy that has none, in that order, so a policy a 6.0.0 node saved meanwhile keeps the place it listed in, and a 6.0.0 policy saved again keeps its own. A place left behind, when a 6.0.0 node deleted the policy or a delete without `eval` failed after the row, is passed over. A 6.0.0 node never touches `${p}policy-order`, so a policy it deletes and then saves again keeps the place it had, and does not go last as a policy created again does. Saved again or deleted by a 6.1.0 node, it loses that place. So under first-applicable, delete and create policies again only from 6.1.0 nodes while both versions run. To set an order on 6.0.0 data, delete the policies and save them again in the order you mean. Up to 6.0.0 a policy `2024` saved after a deny listed before it, and under first-applicable its allow won.
 
+## Options
+
+`IamRedis.IConfig<TClient>` is the single constructor argument.
+
+| Option | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `client` | `TClient extends IamRedis.ILike` | required | Any client exposing the twelve commands below. Not typed against ioredis or node-redis specifically, so a shim or a test double works. |
+| `keyPrefix` | `string` | `''` | Prepended verbatim to every key. Include your own separator: `'iam:'` gives `iam:policies`, `'iam'` gives `iampolicies`. Glob metacharacters are escaped where the prefix meets a pattern; see [`deleteRole` and the sweep](#deleterole-and-the-sweep). ioredis's own `keyPrefix`, when set, goes in front of it; see [ioredis keyPrefix](#ioredis-keyprefix). A prefix that holds `assignments:` throws `IAM_ENGINE_INVALID_CONFIG` (`field: 'keyPrefix'`), since another adapter's `deleteRole` would sweep its keys. |
+| `onPolicyError` | `(err, ctx: { adapter: 'redis'; rowId: string }) => void` | `console.warn` | Called for a row that does not parse or has the wrong shape (a read stops at the first one), for a corrupt attribute blob, for a `deleteRole` that could not sweep, and for a failed legacy migration. Without it, `console.warn` logs a sweep report as `[@gentleduck/iam:redis] unfinished sweep "roles:<id>": <reason>` and every other report as `[@gentleduck/iam:redis] malformed row "<id>": <reason>`. |
+| `migrateLegacyAssignments` | `boolean` | `false` | Rewrite space-separated assignment members into the NUL encoding on read. Off by default and should usually stay off - see [Legacy assignment encoding](#legacy-assignment-encoding). |
+
+### The client interface
+
+```ts
+export namespace IamRedis {
+  export interface ILike {
+    get(key: string): Promise<string | null>
+    set(key: string, value: string): Promise<unknown>
+    del(...keys: string[]): Promise<number>
+    /** Answers how many fields it created, 0 for an update, as Redis does: `deleteRole` without `eval` relies on it. */
+    hset(key: string, field: string, value: string): Promise<number>
+    hget(key: string, field: string): Promise<string | null>
+    hdel(key: string, ...fields: string[]): Promise<number>
+    hkeys(key: string): Promise<string[]>
+    hvals(key: string): Promise<string[]>
+    hgetall(key: string): Promise<Record<string, string>>
+    sadd(key: string, ...members: string[]): Promise<number>
+    srem(key: string, ...members: string[]): Promise<number>
+    smembers(key: string): Promise<string[]>
+    /**
+     * Optional Lua EVAL (ioredis positional shape), used to migrate legacy assignments atomically across processes,
+     * and by `deleteRole` to write a role that inherits the deleted one back only while it holds what was read.
+     * On an ioredis `Cluster` whose `scaleReads` is not `'master'`, the reads a write depends on go through it too, so
+     * that the master answers them and not a replica.
+     */
+    eval?(script: string, numkeys: number, ...keysAndArgs: string[]): Promise<unknown>
+    /**
+     * Optional, for a client that is not ioredis: every key the pattern matches, on every node, named as the methods
+     * above take them. Without it `deleteRole` cannot find the assignment sets and does not cascade.
+     */
+    keys?(pattern: string): Promise<string[]>
+  }
+}
+```
+
+Twelve required methods and two optional. `hset` must answer as Redis does, 1 only when it created the field: without `eval`, `deleteRole` reads a 1 as a deleted role that its write stored again, and removes it. `eval` buys cross-process atomicity for the [legacy migration](#legacy-assignment-encoding) and for the `inherits` rewrite in [`deleteRole`](#deleterole-and-the-sweep), a scope move needs it ([`updateAssignmentScope`](#scope) is refused without it), and on a `Cluster` that reads from replicas it is how the reads a write depends on reach the master, see [Reading from replicas](#reading-from-replicas); `keys` is what makes `deleteRole` cascade on a client that is not ioredis. ioredis has both in this shape, but the adapter does not call its `keys`: it knows an ioredis client and lists the sets with `SCAN`, on every master of a `Cluster`. `SCAN` is not part of the interface, because node-redis spells its cursor and options differently, while `keys(pattern)` is spelled the same on every client.
+
+## What it supports
+
+Every adapter page has these rows, in this order. [Choosing an adapter](/duck-iam/adapters/comparison#feature-matrix) sets all six side by side, and [the adapters overview](/duck-iam/adapters#optional-methods-and-their-fallbacks) says what the engine does when a method is missing.
+
+| Capability | Redis |
+| --- | --- |
+| Survives a restart | With AOF on and no eviction policy that can drop its keys. |
+| Several processes writing | Yes with `eval`. Without it, two `setSubjectAttributes` on one subject at once can lose one. |
+| Joins a transaction (`withClient`, for `engine.withTransaction`) | No: `engine.withTransaction` throws `IAM_ENGINE_ADAPTER_NOT_TRANSACTIONAL`. |
+| Grant windows (`startsAt`, `expiresAt`) | Refused with `IAM_ASSIGN_OPTIONS_UNSUPPORTED`. |
+| Per-grant attributes | Refused with `IAM_ASSIGN_OPTIONS_UNSUPPORTED`. |
+| `getSubjectGrantBoundary` | No: a subject is cached for the full `cacheTTL`. |
+| Scoped grants (`getSubjectScopedRoles`) | Yes. |
+| Scope move in one write (`updateAssignmentScope`) | Yes, with `eval`. Without it the move throws `IAM_ENGINE_SCOPE_MOVE_FAILED` (`reason: 'no-eval'`). |
+| Batch assign (`assignRoleMany`) | No: the engine writes one row at a time. |
+| Batch revoke (`revokeRoleMany`) | No: the engine writes one row at a time. |
+| Two `setSubjectAttributes` at once | Both land with `eval`, which writes the merge as a compare-and-set. |
+| Import checks (`assertWritableId`, `assertWritableRow`, `assertWritableGrant`, `idsKeptAsOne`) | None. |
+| Unreadable rows reported (`onPolicyError`) | Yes, or `console.warn` without a hook. |
+| Cancels on `opts.signal` | Ignored. |
+
+## Clients and topologies
+
+Every command the adapter sends for a read or a write takes one key, and each client below sends it to the node that holds that key. `deleteRole` is the one call that has to find keys: it looks for every subject's assignment set, and how it finds them depends on the client.
+
+| Client | Topology | How `deleteRole` finds the assignment sets |
+| --- | --- | --- |
+| ioredis `Redis` | one server | `SCAN` on that server |
+| ioredis `Cluster` | Redis Cluster | `SCAN` on every master, through the client's connection to each |
+| node-redis v4+, through the wrapper above | one server | the wrapper's `keys` |
+| Upstash, through the wrapper above | REST | the wrapper's `keys` |
+| node-redis `createCluster` | Redis Cluster | not supported, see [Redis Cluster](#redis-cluster) |
+| a wrapper of your own | any | its `keys`, which must answer every matching key on every node |
+
+The adapter knows an ioredis client by its `isCluster` and `options` properties, so pass the ioredis instance itself. Wrapped in an object of your own, it is a wrapper like any other.
+
+On ioredis, `deleteRole` now sends `SCAN`, on each master of a `Cluster`, instead of `KEYS`, so the Redis user needs `+scan`. Without it, `deleteRole` rejects with `NOPERM` once the role itself is gone: grant it and call `deleteRole` again. On a client with `eval`, ioredis included, `deleteRole` also writes back each role that inherits the deleted one through a short Lua script, which closes its races with a `saveRole` or a `deleteRole` of that role. A server that refuses the script, with `NOPERM` or as an unknown command, gets the write a client without `eval` gets, which leaves narrower races, and `deleteRole` goes on: grant `+eval` to close them, see [`deleteRole` and the sweep](#deleterole-and-the-sweep). A `Cluster` that reads from replicas needs `+eval` for more than that, see [Reading from replicas](#reading-from-replicas).
+
+### ioredis keyPrefix
+
+ioredis has a `keyPrefix` option of its own, and it goes in front of the adapter's: with `new Redis(url, { keyPrefix: 'app:' })` and `keyPrefix: 'iam:'`, the roles hash is `app:iam:roles`. ioredis adds its prefix to every key a command takes, but not to a `SCAN` or `KEYS` pattern. So the sweep puts the client's prefix in the pattern itself, escaped like the adapter's, and takes it off each key it finds before it reads and rewrites the set. Either prefix works, or both. The same holds on a `Cluster`, with the prefix set on the cluster or in `redisOptions`.
+
+A wrapper of your own that adds a prefix must do the same in its `keys`: add the prefix to the pattern, and take it off the keys it answers.
+
+<Callout tone="warning" title="Before 6.1.0, deleteRole missed grants behind ioredis's keyPrefix and on a Cluster">
+The sweep left the client's prefix out of its pattern, so it found no assignment set at all, and on a Cluster it sent `KEYS` to one master, so only the grants stored there went. Nothing was reported. Every holder it missed kept the role id: a policy that targets the id kept allowing them, and a role saved again under the id gave them its permissions. If you deleted a role on 6.0.0 with either setup and no role has been saved under its id since, call `deleteRole` again on 6.1.0, which removes the grants the first call missed.
+
+If one has, its former holders hold the new role too. To find them, run this on the server, or on every master of a Cluster, through a client without a `keyPrefix`, so the names `SCAN` answers are the names `SMEMBERS` takes:
+
+```ts
+import { Redis } from 'ioredis'
+
+/** The assignment sets on one node that still grant `roleId`, at any scope. */
+async function setsGranting(node: Redis, pattern: string, roleId: string): Promise<string[]> {
+  const found: string[] = []
+  for await (const keys of node.scanStream({ match: pattern, count: 1000 })) {
+    for (const key of keys as string[]) {
+      const members = await node.smembers(key)
+      // A member is the role id, a NUL byte, then the scope, which is empty for a grant without one.
+      if (members.some((m) => m === roleId || m.startsWith(`${roleId}\0`))) found.push(key)
+    }
+  }
+  return found
+}
+
+// ioredis's keyPrefix, then the adapter's, then `assignments:*`. Escape any `\ * ? [ ]` in the prefixes.
+await setsGranting(new Redis({ host: 'redis-1', port: 6379 }), 'app:iam:assignments:*', 'admin')
+```
+
+The subject id is the rest of each key after `assignments:`. Revoke the grants they should not have.
+</Callout>
+
+### Redis Cluster
+
+Pass ioredis's `Cluster` itself, as in the setup above. A command without a key goes to one master only, so the sweep asks the client for its masters, `cluster.nodes('master')`, and scans each one through its own connection.
+
+The sweep reaches the masters the client knows at that moment. First it checks the client's slot map: when some slot belongs to no master it can scan, for example after that master's connection ended, it sweeps the masters it has and then reports through `onPolicyError` that some grants may remain. A master whose `SCAN` fails does not stop the others: they are swept, and then `deleteRole` rejects with that error. Either way, call `deleteRole` again once every master is back. As long as no role was saved under the id in between, the second call only removes what the first one missed.
+
+Do not delete a role while the cluster moves slots between masters. A set that moves to a master the sweep has already scanned, from one it has not reached yet, is missed, and nothing reports it. Call `deleteRole` again after the move.
+
+node-redis's cluster client (`createCluster`) is not supported. It needs a wrapper, and the adapter cannot see the masters behind one: a `keys` that asks one node answers that node's sets only, and the grants on the other masters stay without a report. If you use it anyway, its `keys` must ask every master and answer all their keys. Otherwise revoke a role's grants yourself before you delete it.
+
+### Reading from replicas
+
+ioredis's `Cluster` has a `scaleReads` option. Set to `'slave'`, `'all'` or a function, it sends read-only commands to replicas, and a replica can be behind its master.
+
+Some of the adapter's reads come right before a write that depends on them: the two role checks in `assignRole`, the set `revokeRole` reads when it has no scope, the roles hash and the assignment sets `deleteRole` rewrites, and the attributes `setSubjectAttributes` merges into. On such a client the adapter sends each of them to the master of its key, as a one-line Lua script through `EVAL`, which ioredis never sends to a replica. So the Redis user needs `+eval` too. Without it these calls reject with `NOPERM`, and a client like this with no `eval` method is refused the same way. `assignRole`, `revokeRole` and `setSubjectAttributes` reject before they write. `deleteRole` rejects once the role itself is gone, as it does for any failure after that: call it again once the permission is there.
+
+Everything else still follows `scaleReads`, and so do the engine's own reads. A check can read a replica that has not seen the latest grant, revoke or policy, and the engine caches that answer until `cacheTTL`. The engine's admin calls read before they write too: they count the stored rows before `savePolicy` and `saveRole`, and list the rows `import` replaces. `updateAssignmentScope` reads nothing of the engine's since 6.1.0, as the adapter moves the grant itself. Keep `scaleReads` at `'master'`, the default, unless all of that is acceptable.
+
+A wrapper of your own that reads from replicas must send these reads to the master itself. The adapter cannot see where a wrapper sends a command.
+
+<Callout tone="warning" title="Before 6.1.0, these reads followed scaleReads">
+  On 6.0.0 they went to a replica as well, and nothing was reported. A `deleteRole` missed the grants the replica had not received yet. An `assignRole` could grant a role deleted a moment before. Rewriting the roles that inherited a deleted role could save an older version of them, and a `setSubjectAttributes` could drop the attributes written just before it. A `revokeRole` without a scope could leave a grant given just before it. If you ran 6.0.0 on a `Cluster` with `scaleReads` other than `'master'`, call `deleteRole` again on 6.1.0 for each role you deleted, as long as no role has been saved under its id since. Then check the roles that inherited a deleted role, and the grants and attributes you changed while the replicas were behind.
+</Callout>
+
 ## Transactions and consistency
 
 Redis commands are individually atomic; the adapter groups nothing into `MULTI`.
@@ -415,7 +458,17 @@ await tenant2.getPolicy('p1') // null
   Sharing a Redis instance across tenants means sharing its pub/sub keyspace. The [Redis invalidator](/duck-iam/integrations/invalidators/redis) publishes on a single default channel, so tenant A's invalidate wipes tenant B's caches unless you pass `tenantId`, which prefixes the channel as `duck-iam:invalidate:tenant:${tenantId}`. Pair it with `secret`; unsigned, anyone with PUBLISH rights can flush the fleet.
 </Callout>
 
-## Row validation
+## Errors
+
+The codes every adapter shares are in [thrown errors](/duck-iam/adapters#thrown-errors). Redis also raises:
+
+| Code | When |
+| --- | --- |
+| `IAM_ENGINE_INVALID_CONFIG` | An option the constructor does not know, or a `keyPrefix` that holds `assignments:` (`field: 'keyPrefix'`), since another adapter's `deleteRole` would sweep its keys. |
+| `IAM_REDIS_ASSIGNMENT_ENCODING_INVALID` | `assignRole` is given a role or scope the set member cannot pack; see [assignment member encoding](#assignment-member-encoding). |
+| `IAM_ENGINE_SCOPE_MOVE_FAILED` | A scope move on a client without `eval`, or a server that refuses `EVAL` (`reason: 'no-eval'`). Nothing is written. |
+
+### Row validation
 
 `listPolicies`, `getPolicy`, `listRoles`, and `getRole` parse each stored blob and then run it through `parsePolicyRow` / `parseRoleRow` from `@gentleduck/iam/core/validate`. Every failure is reported through `onPolicyError` with `{ adapter: 'redis', rowId }` and the joined validator issues, and then the read throws. A row that gives a key twice in one object is refused like one that does not parse, and the report names the key: `JSON.parse` keeps the later copy with no word, so up to 6.0.0 a deny whose `effect` was given twice could read as an allow. The same goes for an attribute blob, which throws `IAM_ATTRIBUTES_CORRUPT` with `reason: 'parse-failed'`, so `{"banned":true,"banned":false}` no longer reads as not banned.
 
@@ -503,27 +556,16 @@ A blob that cannot be read is not a corrupt one. When the `GET` fails for anothe
 
 It also guards its own argument: a non-object `attrs`, one carrying a `__proto__` own key, or one holding a value JSON would give back as another, throws `IAM_ATTRIBUTES_INVALID` (`meta: { adapter: 'redis', subjectId, reason: 'not-object' | 'not-plain' | 'forbidden-key' | 'not-storable' | 'not-finite', got?, key? }`) rather than spreading a string into per-character keys or storing `null` for `Infinity`.
 
-## Pairing with the engine cache
+## Limits
 
-Redis costs a network hop per cache miss, so run it behind the engine's in-process LRU rather than in front of every check:
+- **Everything is in RAM.** A large policy set with deep rule trees costs memory that a SQL adapter with indexes does not.
+- **Keys have no TTL, and must not be evicted.** Give the store a Redis that keeps an append-only file and does not evict keys; see [key layout](#what-it-stores).
+- **No transactions, grant windows or per-grant attributes.**
+- **Several writers need `eval`** for scope moves, atomic attribute merges and, under `first-applicable`, policy order.
 
-```ts
-const engine = new IamEngine({
-  adapter: new IamRedisAdapter({ client, keyPrefix: 'iam:' }),
-  cacheTTL: 60,
-  maxCacheSize: 10_000,
-})
-```
+## Testing
 
-Hot reads never leave the process. After the TTL expires, or after an explicit invalidation, the next read hits Redis. In a multi-node deploy the piece you still need is a way to tell the *other* nodes that a policy changed: that is the [Redis invalidator](/duck-iam/integrations/invalidators/redis), which is a separate export from this adapter. Its `publish` can share this connection; its `subscribe` needs one of its own.
-
-## When to use
-
-- **Multi-instance deploys** where every node must see the same policy set without a database round trip per check.
-- **Edge and serverless** runtimes: Upstash over REST through the wrapper above, or any HTTP-shaped client wrapped to match `IamRedis.ILike`.
-- **You already run Redis,** and can give the store one that does not evict keys and keeps an append-only file; see [Key layout](#key-layout). A shared cache Redis that runs `allkeys-lru` can evict a ban. If you do not run Redis, a SQL adapter is fewer moving parts than a new stateful dependency.
-
-Reach for something else when the store is large: everything here is resident in RAM, and a six-figure policy set with deep rule trees is a real memory cost that a relational adapter with indexes handles better, or when a single instance is enough, where `IamMemoryAdapter` is faster and free.
+Give the tests a Redis of their own, or a `keyPrefix` per test run on a shared one, and delete those keys afterwards. For unit tests with no server, write a small in-memory client: the adapter calls only the commands listed in [the client interface](#the-client-interface), and the package's own tests run the shared [compliance suite](/duck-iam/adapters/custom#verify-with-the-compliance-suite) that way. Without `eval` such a client takes none of the compare-and-set paths, and a fake `eval` has to run the adapter's Lua as Redis would, so test scope moves and concurrent attribute writes against a real Redis.
 
 ## See also
 

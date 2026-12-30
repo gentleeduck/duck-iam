@@ -4,7 +4,21 @@ description: The storage layer for duck-iam - the IamAdapter.IAdapter contract m
 section: Adapters
 ---
 
-An adapter is the only thing `IamEngine` requires. It is a plain object implementing `IamAdapter.IAdapter`: twenty-three methods, thirteen required and ten optional, that read and write policies, roles, role assignments, and subject attributes. Evaluation, caching, role inheritance, scope resolution, explain traces, and timeouts all live in the engine, so an adapter never decides anything - it only stores and returns rows.
+An adapter is the only thing `IamEngine` requires. It is a plain object implementing `IamAdapter.IAdapter`: twenty-three methods, thirteen required and ten optional, that read and write policies, roles, role assignments, and subject attributes. Evaluation, caching, role inheritance, scope resolution, explain traces, and timeouts all live in the engine, so an adapter never decides anything - it only stores and returns rows. It is the only integration the engine cannot run without: the server helpers, the clients, the invalidator and the metrics aggregator are all optional.
+
+## Built-in adapters
+
+| Adapter | Subpath | Use case | Persistence | Peer dependency |
+|---|---|---|---|---|
+| [Memory](/duck-iam/integrations/adapters/memory) | `@gentleduck/iam/adapters/memory` | tests, prototypes | none, in-process | none |
+| [File](/duck-iam/integrations/adapters/file) | `@gentleduck/iam/adapters/file` | CLIs, dev fixtures, single-process apps | one JSON file | none, you pass the `fs` driver |
+| [Prisma](/duck-iam/integrations/adapters/prisma) | `@gentleduck/iam/adapters/prisma` | production on Prisma | Postgres, MySQL or SQLite | none, you pass the client |
+| [Drizzle](/duck-iam/integrations/adapters/drizzle) | `@gentleduck/iam/adapters/drizzle` | production on Drizzle | Postgres, MySQL, SQLite | `drizzle-orm` |
+| [Redis](/duck-iam/integrations/adapters/redis) | `@gentleduck/iam/adapters/redis` | distributed deployments | Redis hashes and sets | none, you pass the client |
+| [HTTP](/duck-iam/integrations/adapters/http) | `@gentleduck/iam/adapters/http` | a central authorization service | remote, whatever it fronts | none, uses `fetch` |
+| [Custom](/duck-iam/integrations/adapters/custom) | your package | anything else | your choice | your choice |
+
+Every one of them also exports a lowercase factory (`iamMemoryAdapter`, `iamFileAdapter`, `iamPrismaAdapter`, `iamDrizzleAdapter`, `iamRedisAdapter`, `iamHttpAdapter`) for callers who prefer functions to `new`. The factories take the same arguments as the constructors.
 
 ## The three stores
 
@@ -124,6 +138,7 @@ The engine treats any rejection from an adapter as a hard failure and routes it 
 | A stored **role** row will not parse | the adapter, on read, after reporting it | `IAM_UNREADABLE_ROLE` (`meta: { adapter, roleId, detail }`) - a deny can select on a role's id, so it can stop applying when the role is dropped |
 | `assignRole` names a role the store does not hold | the adapter | `IAM_ROLE_NOT_FOUND` (`meta: { adapter }` - deliberately no role id, it reaches operator logs). On HTTP your server decides, and it is `IAM_HTTP_RESPONSE_ERROR` with the server's status |
 | `assignRole` is given an option the adapter cannot store | the adapter, before writing | `IAM_ASSIGN_OPTIONS_UNSUPPORTED` (`meta: { adapter, fields: string[] }`) |
+| A grant names the scope `''` or `'*'`, or a revoke the scope `''` | the adapter, before writing | `IAM_SCOPE_INVALID` (`meta: { adapter, reason: 'empty' \| 'wildcard-on-grant' }`). A lookup may name `'*'`, which matches only a grant stored at that literal text |
 | An id, a scope or an actor is longer than its column | Drizzle, before writing | `IAM_ENGINE_PARAM_INVALID` (`meta: { name, reason: 'too-long', length }`): 191 characters on MySQL, none for `text` |
 | The table holds another spelling of the id that its column does not tell apart, such as `admin` when `ADMIN` is asked for, on MySQL before the 6.1.0 migration | Drizzle on MySQL and Prisma on any database, before a save, a delete or a scope move, and on reading attributes stored under the other spelling only | `IAM_ENGINE_PARAM_INVALID` (`meta: { name, reason: 'collides' }`). On that read every check of the subject is denied, even one that only tests roles, since a bag read as empty would pass the deny that tests it, and the subject's own attribute writes are refused. Where people choose their ids, someone else can cause that by storing attributes under such an id, until the MySQL migration runs, or on a Prisma column of your own that ignores case, until the column compares exactly |
 | `engine.withTransaction(tx)` on an adapter with no `withClient` | the **engine** | `IAM_ENGINE_ADAPTER_NOT_TRANSACTIONAL` - refuses rather than silently writing outside your transaction |
@@ -145,20 +160,6 @@ The engine calls adapters concurrently and expects them to cope; it does **not**
 - **Writes are not transactional across methods by default.** `engine.admin` calls one adapter method per operation. An adapter implementing `withClient` can join a caller's transaction through `engine.withTransaction(tx)`; drizzle and prisma do, and the other four throw there rather than writing outside it.
 - **`setSubjectAttributes` is a read-modify-write on Prisma, on Drizzle unless it keeps attributes in a Postgres `jsonb` column with `json: 'native'`, and on Redis without `eval`**, and it is not wrapped in a transaction. Two concurrent merges to the same subject can lose one of them. Redis with `eval` writes the merge as a compare-and-set, and Drizzle in that case merges in its upsert, so neither loses one. Memory and File cannot interleave two merges in one process, File takes writes from one process only, and HTTP sends one `PATCH`, so your server does the merge. Use an atomic merge in your backend if that matters (`jsonb ||`, a Mongo `$set`, a DynamoDB `UpdateExpression`).
 - **Cancellation is best-effort.** Adapters that can honour `opts.signal` should; adapters that cannot (memory, file) may ignore it. The engine releases the request either way when `adapterTimeoutMs` (default `5000`, `0` disables) elapses - the orphaned work just runs to completion in the background.
-
-## Built-in adapters
-
-| Adapter | Subpath | Use case | Persistence | Peer dependency |
-|---|---|---|---|---|
-| [Memory](/duck-iam/integrations/adapters/memory) | `@gentleduck/iam/adapters/memory` | tests, prototypes | none, in-process | none |
-| [File](/duck-iam/integrations/adapters/file) | `@gentleduck/iam/adapters/file` | CLIs, dev fixtures, single-process apps | one JSON file | none, you pass the `fs` driver |
-| [Prisma](/duck-iam/integrations/adapters/prisma) | `@gentleduck/iam/adapters/prisma` | production on Prisma | Postgres, MySQL or SQLite | none, you pass the client |
-| [Drizzle](/duck-iam/integrations/adapters/drizzle) | `@gentleduck/iam/adapters/drizzle` | production on Drizzle | Postgres, MySQL, SQLite | `drizzle-orm` |
-| [Redis](/duck-iam/integrations/adapters/redis) | `@gentleduck/iam/adapters/redis` | distributed deployments | Redis hashes and sets | none, you pass the client |
-| [HTTP](/duck-iam/integrations/adapters/http) | `@gentleduck/iam/adapters/http` | a central authorization service | remote, whatever it fronts | none, uses `fetch` |
-| [Custom](/duck-iam/integrations/adapters/custom) | your package | anything else | your choice | your choice |
-
-Every one of them also exports a lowercase factory (`iamMemoryAdapter`, `iamFileAdapter`, `iamPrismaAdapter`, `iamDrizzleAdapter`, `iamRedisAdapter`, `iamHttpAdapter`) for callers who prefer functions to `new`. The factories take the same arguments as the constructors.
 
 ## Where an adapter sits
 
