@@ -425,7 +425,9 @@ adapter pattern in full.
 export function detectCatastrophicRegex(pattern: string): { safe: boolean; reason?: string }
 ```
 
-ReDoS screen: it refuses a pattern that could keep the process busy with one value.
+ReDoS screen: it refuses a pattern that could keep the process busy with one value. A
+policy's patterns are also held to a total, since one check may run them all: see
+[the pattern budget](#the-pattern-budget).
 `validatePolicy` calls it on every `matches` condition whose value is a literal string (a
 `$`-prefixed value is skipped, because the `matches` operator refuses `$`-resolved right-hand
 sides at evaluation time anyway).
@@ -484,6 +486,23 @@ evaluator runs the same screen before it compiles a pattern, so one that got int
 another way is not run either: it throws `IAM_CONDITION_PATTERN_REFUSED`, and its policy
 denies if it holds a deny rule, else it votes `defaultEffect`.
 
+### The pattern budget
+
+Each pattern is held under 500 million steps alone, and one check may run every pattern of a
+policy on the same value. So `validatePolicy` also holds a policy or a role to at most
+`POLICY_LIMITS.matchesPerPolicy` (256) literal `matches` patterns, and to 500 million steps for
+all of them together, compile cost included. Past either it answers `LIMIT_EXCEEDED`, and a
+save is refused. A stored row past them is still read.
+
+At run time the literal patterns of every policy one check reads share the same 500 million
+steps, counted in policy order before any pattern runs. The policy that would take the check
+past them is not evaluated: it fails with `IAM_POLICY_COMPILE_FAILED`, naming the policy, and
+it denies if it holds a deny rule, else it votes `defaultEffect`. This holds in production and
+development mode, in `explain()` and in the public evaluators. The roles' policy is left out, as each role is
+held to the limit when it is saved. Up to
+6.0.0 nothing added patterns up, so one stored policy with many accepted patterns could cost
+about a second of CPU on every check.
+
 ## Exported constants
 
 Everything the module exports at runtime:
@@ -494,6 +513,7 @@ Everything the module exports at runtime:
 | `POLICY_LIMITS.actionsPerRule` | `number` | `100` | actions on one rule |
 | `POLICY_LIMITS.resourcesPerRule` | `number` | `100` | resources on one rule |
 | `POLICY_LIMITS.cartesianPerRule` | `number` | `1_000` | `actions x resources` per rule, and the target-reachability budget |
+| `POLICY_LIMITS.matchesPerPolicy` | `number` | `256` | literal `matches` patterns in one policy or role |
 | `MAX_FIELD_LENGTH` | `number` | `256` | condition `field` dot-path length |
 | `MAX_CONDITION_VALUE_LENGTH` | `number` | `1024` | string condition `value` length |
 | `MAX_UNBOUNDED_QUANTIFIERS` | `number` | `4` | unbounded quantifiers in one `matches` pattern |
