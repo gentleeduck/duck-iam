@@ -222,6 +222,15 @@ If the subject or the policies cannot be loaded, or the table cannot be built, i
 ### explain
 
 ```ts
+// An engine typed 'development'.
+explain(
+  this: IamEngine<TAction, TResource, TRole, TScope, 'development'>,
+  subjectId: string,
+  action: TAction,
+  resource: IamRequest.IResource<TResource>,
+  environment?: IamRequest.IEnvironment,
+  scope?: TScope,
+): Promise<Explain.IResult>
 explain<TSelf extends IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>>(
   // Any engine not typed production: 'development', or both modes for one whose mode follows NODE_ENV.
   this: TSelf & (TSelf extends IamEngine<any, any, any, any, 'production'> ? never : unknown),
@@ -245,7 +254,7 @@ const trace = await engine.explain('user-1', 'delete', {
 console.log(trace.summary)
 ```
 
-The `this` parameter refuses an engine typed `IamEngine<..., 'production'>` at compile time. An engine typed `'development'`, or `AccessControl.Mode` because its mode follows `NODE_ENV`, may call it. At runtime it throws in production mode regardless of the static type.
+The `this` parameter refuses an engine typed `IamEngine<..., 'production'>` at compile time. An engine typed `'development'`, or `AccessControl.Mode` because its mode follows `NODE_ENV`, may call it. At runtime it throws in production mode regardless of the static type. The first signature names the engine's own unions, so a server helper that infers them from the engine refuses a typo: `iamGuard(engine, 'delte', 'post')` is a type error on a typed engine. In 6.0.0 such a call compiled, and the misspelt guard never matched.
 
 | Condition | Throws |
 | --- | --- |
