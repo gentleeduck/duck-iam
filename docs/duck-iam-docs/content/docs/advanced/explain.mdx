@@ -387,7 +387,10 @@ policy casts the Indeterminate vote instead:
 | allow rules only | the engine `defaultEffect` | `Policy evaluation error - defaulted to <effect> (indeterminate)` |
 
 The policy generated from your roles is the exception: each of its rules is a grant of its own,
-so it leaves out the one that failed and answers with the rest.
+so it leaves out the one that failed and answers with the rest. The same goes when the role
+permissions the check holds would take it past [the pattern budget](/duck-iam/advanced/validation#the-pattern-budget):
+each of its rules whose conditions hold a pattern is traced unmatched, with the refusal as its
+`conditionError`, as the engine leaves those permissions out.
 
 Some policies cannot be evaluated although every condition can. They cast the same vote, and
 the reason names the cause after `Policy evaluation error: `, since no rule carries a

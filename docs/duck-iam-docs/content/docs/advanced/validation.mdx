@@ -512,10 +512,23 @@ At run time the literal patterns of every policy one check reads share the same 
 steps, counted in policy order before any pattern runs. The policy that would take the check
 past them is not evaluated: it fails with `IAM_POLICY_COMPILE_FAILED`, naming the policy, and
 it denies if it holds a deny rule, else it votes `defaultEffect`. This holds in production and
-development mode, in `explain()` and in the public evaluators. The roles' policy is left out, as each role is
-held to the limit when it is saved. Up to
+development mode, in `explain()` and in the public evaluators. Up to
 6.0.0 nothing added patterns up, so one stored policy with many accepted patterns could cost
 about a second of CPU on every check.
+
+The role permissions a check holds share the same budget: those for its action and resource, of
+the roles the subject holds, at a scope where they hold, each conditions object once however many
+held roles pass it on. They are charged where the engine reads the roles: before the policies, or
+after them under `'first-applicable'`, where the roles' policy goes last. So a policy that would
+take the check past the budget together with them is not evaluated, as above. When the role
+permissions would take the check past it, every held permission whose conditions hold a pattern
+abstains, which can only lose access, and `onPolicyError` gets one `IAM_POLICY_COMPILE_FAILED`
+for `__rbac__`. A permission without a pattern still allows. `explain()` shows the permissions
+that abstain unmatched, each with the refusal as its `conditionError`. A conditions object
+charged once also runs once a check. Up to 6.0.0 the role permissions were left out, as each
+role is held to the limit when it is saved, so a subject holding two roles each just under it
+cost twice what one check may spend. An app that sees the error should give such a permission a
+narrower pattern.
 
 ## Exported constants
 

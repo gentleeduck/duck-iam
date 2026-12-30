@@ -1213,9 +1213,22 @@ evaluated: it fails with `IAM_POLICY_COMPILE_FAILED`, naming the policy, and is
 Indeterminate, so it denies if it holds a deny rule and else votes
 `defaultEffect`. This holds in production and development mode, in `explain()`
 and in the public evaluators; the fast path hands such a policy to the
-interpreter (`patternsNeedInterpreter`). The roles' policy is left out, as the
-table reads each grant on its own and each role is held to the limit when it is
-saved. `validatePolicy` holds a policy or a role to 256 literal patterns
+interpreter (`patternsNeedInterpreter`). The role permissions a check holds are
+charged too, where the engine reads the roles' policy, so before the policies,
+or after them under `'first-applicable'`: those for its action and resource, of
+roles the subject holds, at a scope where they hold, each conditions object once
+however many held roles pass it on (`heldGrantsRefusal` in the interpreter, the
+same count in the compiled table). When they would take the check past the
+budget, nothing of them is charged and every held permission whose conditions
+hold a pattern abstains (`heldGrantsGate`), which can only lose access, as role
+permissions only allow; `onPolicyError` gets one `IAM_POLICY_COMPILE_FAILED` for
+`__rbac__`, and a permission without a pattern still allows. `explain()` asks the
+same gate and traces each such rule unmatched, with the refusal as its
+`conditionError`. A conditions object charged once runs once a check, its
+answer or its error kept for the other grants and rules that share it. Up to
+6.0.0 the roles' policy was left out, as each role is held to the limit when it
+is saved, so a subject holding two roles each just under it cost twice what one
+check may spend. `validatePolicy` holds a policy or a role to 256 literal patterns
 (`POLICY_LIMITS.matchesPerPolicy`) and to the same 500 million steps for all of
 them together, compile cost included, so a save past either is refused, while a
 stored row past them is still read. Up to 6.0.0 nothing added patterns up, so ten

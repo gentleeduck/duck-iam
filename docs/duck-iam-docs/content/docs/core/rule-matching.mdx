@@ -174,6 +174,8 @@ A field that is there and of a type the operator cannot compare throws `IAM_COND
 
 The evaluator catches each one and reports it through `onPolicyError`. The policy still votes: deny if it carries any deny rule, otherwise `defaultEffect`. Refusing rather than answering `false` is deliberate: a `deny` rule guarded by `matches` must not flip to allow on an oversized input.
 
+One check also holds every pattern it reads to one budget of 500 million steps: the patterns of the policies it reads, and those of the role permissions it holds, each conditions object once. A policy that would take the check past it is not evaluated, and votes as above. Held role permissions that would take it past abstain, which can only lose access, and `onPolicyError` gets `IAM_POLICY_COMPILE_FAILED` for `__rbac__`. See [the pattern budget](/duck-iam/advanced/validation#the-pattern-budget).
+
 Compiled patterns live in an LRU of `REGEX_CACHE_MAX` (256) entries. Refused ones are remembered beside it: the first 256 a cache meets, after which a new one is judged each time the cache is asked. A check keeps what the cache answered, compiled or refused, with the condition that holds the pattern, so a policy with more distinct patterns than the LRU holds still compiles and judges each one once, not on every check. A pattern that does not compile is refused before the guard runs. Each engine instance owns its own regex cache (`iamCreateEvalCaches()`), and the process-wide one and its refusals are cleared by `iamClearRegexCache()`, or by `iamFlushSharedCaches()` together with the path cache. Both come from `@gentleduck/iam`.
 
 ## When a rule does not fire
