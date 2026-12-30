@@ -2009,11 +2009,42 @@ Points where the admin layer is load-bearing for the engine's own guarantees:
 - **Batch writes pre-validate every row** before writing any. A caller who fixes
   a malformed row and retries would otherwise double-apply every row that had
   already landed.
-- **A batch that throws part-way still settles.** `settlePartialBatch`
-  invalidates *every requested* subject (the set-based adapters cannot say how
-  far they got, and dropping a cache entry that did not need it costs one reload
-  where keeping one costs a wrong answer) and emits events only for rows known to
-  have landed.
+- **A batch is whole to a check, or refused.** `runRoleBatch` writes through
+  the adapter's `assignRoleMany` or `revokeRoleMany` where it has one, which
+  must be all or nothing to a reader. Without one, outside `withTransaction`
+  (`transactional`), a batch that gives one subject more than one role
+  (`iamSubjectWithManyRoles`, which compares subjects with `iamFoldedId`) is
+  refused before any write with `IAM_ENGINE_BATCH_NOT_ATOMIC`
+  (`meta: { subjectId, constraint }`): written row by row, a check between two
+  rows saw a grant without the ban beside it. Drizzle refuses such a batch
+  itself where it opens no transaction, and Prisma where `$transaction` runs no
+  interactive one.
+- **A batch that throws part-way still settles.** `settlePartialBatch` drops
+  every cached subject (the set-based adapters cannot say how far they got, and
+  dropping a cache entry that did not need it costs one reload where keeping one
+  costs a wrong answer) and emits events only for rows known to have landed.
+- **A move the engine makes itself adds before it removes.** With no
+  `updateAssignmentScope`, `moveRoleScopes` reads and checks every move first
+  (`prepareMove`: the grant boundary, the held grant, `assertWritableGrant` of
+  both ends), then `runMoves` writes every grant at its new scope, then takes
+  every old one, then reads each moved grant at its new scope and writes it
+  again where missing (`confirmNew`). A subject holds the role at one scope or
+  both all along. Outside a transaction a batch that moves more than one role
+  of a subject, and a move between two spellings of one scope (`scopesAlike`),
+  are refused with `IAM_ENGINE_SCOPE_MOVE_FAILED` and `reason: 'not-atomic'`.
+  A failed add takes back the adds before it: `'restored'` when the store
+  refused it before writing and all were taken back, else `'unsettled'`. After
+  a failure past the adds nothing more is written: `settledAfterFailure` only
+  reads, and `meta.unsettled` lists every move not done, `heldAtNeither: true`
+  on one read as held at neither scope. `emitProgress` sends an event for each
+  write that landed. `'lost'` is no longer thrown.
+- **Saves are last-writer-wins.** `savePolicy` and `saveRole` replace the row
+  with no version check, so a stale copy saved puts back what another admin
+  removed. `deleteRole` takes the role from every holder and every `inherits`,
+  for good: no save or import brings the grants back.
+- **`setAttributes` caps the merged bag.** It reads the stored bag and refuses,
+  with `too-many-keys`, a call that would take it past 256 keys; a call that adds
+  no key still lands, and a bag the store reads as corrupt counts as empty.
 - **`'*'` is refused as an assignment scope** on the grant direction and accepted
   on the lookup direction — a revoke addresses a row that already exists, and an
   operator holding `'*'` rows written before the guard has to be able to delete
@@ -2063,7 +2094,8 @@ Points where the admin layer is load-bearing for the engine's own guarantees:
   better-sqlite3 and `bun:sqlite` run the callback synchronously, so the import
   runs outside the transaction: better-sqlite3 throws `Transaction function
   cannot return a promise` and rolls back at once, and `bun:sqlite` commits at
-  once. A
+  once. Prisma's D1 adapter, and a drizzle `sqlite-proxy` that keeps no
+  connection per transaction, take a transaction and roll nothing back. A
   snapshot id held twice is written once, as its last row (`lastOfEachId`), so
   the reorder cannot put an allow-only version after a deny of the same id; the
   counts and events count it once. The policy steps need the stored policies:
@@ -2085,11 +2117,17 @@ Points where the admin layer is load-bearing for the engine's own guarantees:
   admin of `withTransaction` (`transactional`), whose rollback puts the row
   back in its place; outside one `assertOrderKept` throws
   `IAM_ENGINE_IMPORT_ORDER_NEEDS_TRANSACTION` before any write, naming the
-  first policy it would move by its place. `keepOrder: true` asks for the
-  snapshot's order under any combine. Outside a transaction it keeps the safe
-  steps, and refuses a snapshot they cannot keep: a move, or a new policy
-  listed before one with a lower step, such as an allow before a deny. In a
-  transaction it writes the snapshot's order, moves included.
+  first policy it would move by its place. Where the driver's rollback undoes
+  nothing, `movePolicy` saves the stored policy back when the delete or the
+  save after it fails, so the deny is not lost. `keepOrder: true` asks for the
+  snapshot's order under any combine, in either mode. Outside a transaction it
+  keeps the safe steps, and refuses a snapshot they cannot keep: a move, or a
+  new policy listed before one with a lower step, such as an allow before a
+  deny. In a transaction it writes the snapshot's order, moves included.
+  Without it, an engine on another combine keeps a stored policy's place and
+  puts a new id last, so a new deny can land behind a stored allow, and a
+  first-applicable engine reading the store allows. Import such a store with
+  that engine, or with `keepOrder: true`, in `withTransaction`.
 - **Text that is not well-formed is refused where a store would keep it as other
   text.** `assignRole`, `assignRoles`, `updateAssignmentScope` and
   `moveRoleScopes` refuse such a subject id, role id or scope to grant, and
@@ -2141,15 +2179,27 @@ Points where the admin layer is load-bearing for the engine's own guarantees:
 ### `withTransaction(client)`
 
 ```ts
-let pending
-await db.transaction(async (tx) => {
-  const perms = iam.withTransaction(tx)
-  await perms.admin.assignRole(userId, 'admin', orgId)
-  await tx.insert(members).values({ userId, orgId })
-  pending = perms.pending
-})
-await pending.flush()   // invalidate + broadcast only after the commit
+try {
+  const pending = await db.transaction(async (tx) => {
+    const perms = iam.withTransaction(tx)
+    await perms.admin.assignRole(userId, 'admin', orgId)
+    await tx.insert(members).values({ userId, orgId })
+    return perms.pending
+  })
+  await pending.flush()   // invalidate + broadcast only after the commit
+} catch (err) {
+  iam.cache.invalidate()   // the COMMIT may have landed: clear every cache, here and on the peers
+  throw err
+}
 ```
+
+A failed `COMMIT` is an unknown outcome, not a rollback: the writes may have
+landed, and the callback never hands back `pending`. The `catch` clears every
+cache and publishes `{ kind: 'all' }`; after a real rollback that costs a
+reload. better-sqlite3 and `bun:sqlite` cannot hold this async callback:
+better-sqlite3 throws `Transaction function cannot return a promise` and the
+writes go on outside the transaction, and `bun:sqlite` commits each write at
+once. On those drivers write through `engine.admin` without a transaction.
 
 Throws when the adapter has no `withClient`, rather than silently leaving the
 writes outside the caller's transaction.
@@ -2171,18 +2221,32 @@ a row the rollback undid, so call `discard()`: it clears, on this engine alone,
 what the transaction's writes touched (`ISharedTarget.rolledBack` in
 `engine.bound.ts`). `flush()` goes through `ISharedTarget.committed`, which clears
 and publishes and resolves once every publish has; a publish that throws or
-rejects fails the entry, so `flush()` keeps it for a retry.
+rejects fails the entry, so `flush()` keeps it for a retry. On one connection
+shared by the process an open transaction takes in every statement the process
+sends, from other requests too: its rollback undoes their writes, a ban that
+already resolved included, `discard()` cannot mend that, and their reads see its
+middle state. Give each transaction a connection of its own, make other
+statements wait while one is open, or do not use `withTransaction` there.
 
 A nested transaction, `perms.engine.withTransaction(sp)`, is built over the same
 shared engine, not over `perms.engine`. Each of its writes also reaches the outer
 admin's sink, clearing the outer view and recording into the outer `pending`, so
-the outer flush after the commit covers the nested writes whether or not the
-nested `pending` was flushed. Before 6.0.1 the nested writes cleared only
-`perms.engine` and never reached the shared engine or its peers.
+the outer flush after the commit clears the shared caches for the nested
+writes whether or not the nested `pending` was flushed. Before 6.0.1 the nested
+writes cleared only `perms.engine` and never reached the shared engine or its
+peers. Only the outermost flush, after the real commit, clears the shared
+caches, publishes and sends events. A nested flush, once its savepoint is
+released, hands its events to the outer `pending`; a nested discard, after a
+rollback to the savepoint, drops them and takes back what an earlier flush
+handed up. The outer flush sends no event of a nested `pending` neither flushed
+nor discarded, and logs that it found one.
 
-The constructor copies its config once (`{ ...input }`) and reads every field from
-the copy, and `withTransaction` builds from that copy, so a field changed on the
-caller's object afterwards, `mode` say, reaches neither. The `hooks` object is
+The constructor reads each option once, by name, wherever the config holds it
+(`readEngineConfig`), so a config built from a class with getters or from
+`Object.create(defaults)` keeps every option, and refuses a key it does not
+read with `IAM_ENGINE_INVALID_CONFIG`. `withTransaction` builds from that copy,
+so a field changed on the caller's object afterwards, `mode` say, reaches
+neither. The `hooks` object is
 shared by reference, as the engine reads it in place
 (`a-transaction-and-the-shared-engine.test.ts`).
 

@@ -1046,16 +1046,31 @@ grant that ask for different windows are refused the same way. It clears the
 rows whose end has passed, then runs one multi-row insert per chunk (§5.3). A
 role deleted while the batch runs makes it throw `IAM_ROLE_NOT_FOUND`: on
 Postgres and SQLite the rows it wrote are deleted first, and on MySQL, which
-names no rows it wrote, the grants of the other roles stay. One subtlety worth
-stating: a multi-row insert builds its
+names no rows it wrote, the grants of the other roles stay.
+
+The batch runs in one transaction of the adapter's own on Postgres and MySQL, a
+savepoint inside one of yours (`_atomically`), so a check sees all of it or
+none. Inside it each role is read with a lock, `FOR SHARE` on Postgres and
+`FOR UPDATE` on MySQL, so a `deleteRole` made meanwhile waits for the commit and
+takes the batch's grants with it; the roles are read again after the commit
+(`_refuseIfRoleGone`). Where no transaction opens, on SQLite, whose
+better-sqlite3 and `bun:sqlite` drivers refuse an async callback, and on a
+driver that opens none, such as neon-http and the Postgres proxy, a batch in
+more than one statement that gives one subject more than one role is refused
+before any write with `IAM_ENGINE_BATCH_NOT_ATOMIC`, and on MySQL so is any batch
+of more than one row. On a transaction of yours, through `withClient(tx)`, it
+runs. One subtlety worth stating: a multi-row insert builds its
 column list from the value objects, so if *any* row names an actor, **every** row
 carries `createdBy` — `null` where it has none (`index.ts`). Otherwise no row
 carries the column at all.
 
 ### 7.4 `revokeRoleMany`
 
-With `ops.or`, one `DELETE` whose `WHERE` is an OR of the per-triple conditions.
-Without it, one `DELETE` per row — same rows removed, more statements. A row with
+With `ops.or`, one `DELETE` for each 250 rows whose `WHERE` is an OR of the
+per-triple conditions. Without it, one `DELETE` per row — same rows removed,
+more statements. It runs in one transaction as `assignRoleMany` does (§7.3), with
+the same refusal where none opens. `engine.admin.revokeRole` goes through it with
+one row, so its event carries `changed` on Postgres and SQLite. A row with
 no `scope` revokes the role in every scope; a scoped row revokes only its own,
 and `''` is a scope like any other, distinct from the unscoped row's `NULL` (and
 refused by the scope guard anyway).
@@ -1065,8 +1080,9 @@ refused by the scope guard anyway).
 Moves a grant to a different scope with one `UPDATE`, preserving the row's `id`
 and `created_at` instead of delete + create. Returning `false` means "no such
 grant", judged by the write, so a move that a revoke raced answers `false` too,
-and the engine then writes nothing. It revokes and assigns only for an adapter
-that has no `updateAssignmentScope` at all.
+and the engine then writes nothing. Only for an adapter that has no
+`updateAssignmentScope` at all does the engine move a grant itself, as a grant at
+the new scope and then a revoke at the old one.
 
 Drizzle (`index.ts`):
 
@@ -1310,7 +1326,8 @@ without changing its constructor.
 | --- | --- | --- |
 | `getSubjectGrantBoundary` | yes | **no** |
 | `assignRoleMany` | yes, one insert per chunk | yes, per row in one `$transaction`; row by row where `$transaction` refuses an interactive one, taking back the rows written when a row is refused |
-| `revokeRoleMany` | yes | **no** (engine loops) |
+| `revokeRoleMany` | yes | **no** (engine loops, and refuses one subject with many roles outside a transaction) |
+| Batch with no transaction to open | refused with `IAM_ENGINE_BATCH_NOT_ATOMIC` when it is more than one statement for one subject with many roles, or more than one row on MySQL | refused with `IAM_ENGINE_BATCH_NOT_ATOMIC` when it gives one subject many roles |
 | `updateAssignmentScope` | yes (needs `ops.isNull`) | yes |
 | `withClient` | yes | yes |
 | Temporal grants (`startsAt`/`expiresAt`) | stored and enforced | **refused at the write** |
@@ -1372,17 +1389,41 @@ inspected by the engine — it goes straight to the adapter, which is the only
 layer that knows what a drizzle db or a Prisma `tx` actually is.
 
 ```ts
-const pending = await db.transaction(async (tx) => {
-  const perms = engine.withTransaction(tx)
-  await perms.admin.assignRole(userId, 'admin', orgId)
-  await tx.insert(members).values({ userId, orgId })
-  return perms.pending
-})
-await pending.flush()   // invalidate and broadcast only after the commit
+let perms: ReturnType<typeof engine.withTransaction> | undefined
+try {
+  const pending = await db.transaction(async (tx) => {
+    perms = engine.withTransaction(tx)
+    await perms.admin.assignRole(userId, 'admin', orgId)
+    await tx.insert(members).values({ userId, orgId })
+    return perms.pending
+  })
+  await pending.flush()   // invalidate and broadcast only after the commit
+} catch (err) {
+  perms?.pending.discard()   // on one SQLite connection, a row the rollback undid may be cached here
+  engine.cache.invalidate()   // the COMMIT may have landed: clear every cache, here and on the peers
+  throw err
+}
 ```
 
-The README's "Transactions" section is accurate and this document agrees with it
-in full. Three points it makes that this layer is responsible for:
+A failed `COMMIT` is an unknown outcome, not a rollback: the writes may have
+landed, and the callback never hands back `pending`, so the `catch` clears every
+cache and publishes `{ kind: 'all' }`. better-sqlite3 and `bun:sqlite` run a
+transaction synchronously and cannot hold this async callback: better-sqlite3
+throws `Transaction function cannot return a promise` and the writes go on
+outside the transaction, and `bun:sqlite` commits each write at once. Prisma's D1
+adapter, and a drizzle `sqlite-proxy` that keeps no connection per transaction,
+take a transaction and roll nothing back. On those drivers write through
+`engine.admin` without a transaction.
+
+On one connection shared by the process, as one SQLite connection behind a
+proxy, an open transaction takes in every statement the process sends, from
+other requests too: its rollback undoes their writes, a ban that already
+resolved included, `discard()` cannot mend that, and their reads see its middle
+state. Give each transaction a connection of its own, make other statements wait
+while one is open, or do not use `withTransaction` there.
+
+The README's "Transactions" section agrees with this one. Three points it makes
+that this layer is responsible for:
 
 1. **`withTransaction` throws without `withClient`.** Memory, file, redis and
    http do not implement it — they have no transaction to join — and the engine

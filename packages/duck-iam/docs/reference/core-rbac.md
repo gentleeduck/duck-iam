@@ -879,22 +879,49 @@ the caller's transaction, by the transaction-bound adapter. What is deferred is
 telling anyone about it.
 
 ```typescript
-let pending
-await db.transaction(async (tx) => {
-  const perms = engine.withTransaction(tx)
-  await perms.admin.assignRole(userId, 'admin', orgId)
-  await tx.insert(members).values({ userId, orgId })
-  pending = perms.pending
-})
-await pending.flush()   // invalidate, broadcast and emit only after the commit
+try {
+  const pending = await db.transaction(async (tx) => {
+    const perms = engine.withTransaction(tx)
+    await perms.admin.assignRole(userId, 'admin', orgId)
+    await tx.insert(members).values({ userId, orgId })
+    return perms.pending
+  })
+  await pending.flush()   // invalidate, broadcast and emit only after the commit
+} catch (err) {
+  engine.cache.invalidate()   // the COMMIT may have landed: clear every cache, here and on the peers
+  throw err
+}
 ```
+
+A failed `COMMIT` is an unknown outcome, not a rollback, and the callback never
+hands back `pending`, so the `catch` clears every cache and publishes
+`{ kind: 'all' }`. better-sqlite3 and `bun:sqlite` cannot hold this async
+callback: better-sqlite3 throws `Transaction function cannot return a promise`
+and the writes go on outside the transaction, and `bun:sqlite` commits each
+write at once. On those drivers write through `engine.admin` without a
+transaction.
 
 Why: a rollback must not evict every node's cache for a write that did not
 happen, and must not emit `role.assigned` for a grant the database threw away.
 `pending.discard()` is the explicit rollback path. It also clears, on the shared
 engine alone and with no broadcast, what the buffered entries name, for a shared
 engine that read on the transaction's connection, as on one SQLite connection,
-and cached a row the rollback undid. Call it on rollback in that setup.
+and cached a row the rollback undid. Call it on rollback in that setup. It cannot
+mend the rest of that setup: on one connection shared by the process an open
+transaction takes in every statement the process sends, from other requests
+too, so its rollback undoes their writes, a ban that already resolved included,
+and their reads see its middle state. Give each transaction a connection of its
+own, make other statements wait while one is open, or do not use
+`withTransaction` there.
+
+A nested transaction, `perms.engine.withTransaction(sp)`, has a `pending` of its
+own. Its invalidations also reach the outer `pending` at each write. Only the
+outermost flush, after the real commit, clears the shared caches, publishes and
+emits. Flushing the nested `pending` once its savepoint is released hands its
+events to the outer one; discarding it after a rollback to the savepoint drops
+them and takes back what an earlier flush handed up. The outer flush sends no
+event of a nested `pending` neither flushed nor discarded, and logs that it
+found one.
 
 Reads on the bound view still see the transaction's own uncommitted writes,
 because `buildBoundEngine` gives the local engine *fresh, empty* caches
@@ -908,8 +935,10 @@ buffer records it for the shared caches.
 
 ```typescript
 function createPending<TRole extends string = string, TScope extends string = string>(
-  target: Pending.ICacheSink<TRole>,
+  target: IFlushTarget<TRole>,
   onMutation?: (event: IamEngineTypes.IMutationEvent<TRole, TScope>) => void | Promise<void>,
+  forget?: Pending.ICacheSink<TRole>,
+  on: { readonly discard?: () => void; readonly flush?: () => void } = {},
 ): {
   cache: Pending.ICacheSink<TRole>
   mutations: Pending.IMutationSink<TRole, TScope>
@@ -919,7 +948,11 @@ function createPending<TRole extends string = string, TScope extends string = st
 
 `ICacheSink` and `IMutationSink` are exactly the structural shapes `createAdmin`
 expects for its second argument, which is what lets a buffering sink stand in for
-a real engine with no change to `createAdmin`.
+a real engine with no change to `createAdmin`. `target` is where `flush()` sends
+each entry; a call may return the broadcast, and a rejection keeps the entry.
+`forget` gets each entry `discard()` drops, and `on.discard` and `on.flush` run at
+each `discard()` and at the start of each `flush()`, as a nested transaction uses
+them.
 
 `Pending.Effects` is what a consumer holds (`src/core/pending/pending.types.ts`):
 
@@ -1076,12 +1109,14 @@ The answer does not depend on the order the driver returned its rows in.
 
 ### Atomicity
 
-**A batch is not atomic on its own.** What it is:
+**A batch is whole to a check only in one statement or one transaction.** What
+it is:
 
 | Guarantee | Holds? |
 | --- | --- |
-| every row validated before any is written | yes — a pre-pass, which on the per-row path also asks `getRole` once per distinct role, where `storesGrantWindows` is `false` refuses a window, and asks the adapter's `assertWritableGrant` of every row |
-| all rows land or none, standalone | **no**, except where the adapter has a set-based form |
+| every row validated before any is written | yes — a pre-pass, which on the per-row path also asks `getRole` once per distinct role, where `storesGrantWindows` is `false` refuses a window, and asks the adapter's `assertWritableGrant` of every row; a row with a field the engine does not read is refused with `UNKNOWN_FIELD` |
+| all rows land or none, standalone | through the adapter's `assignRoleMany` or `revokeRoleMany`, which the contract makes all or nothing to a reader; **no** on the per-row path |
+| one subject's rows seen together, standalone | on the per-row path a batch that gives one subject more than one role is refused before any write with `IAM_ENGINE_BATCH_NOT_ATOMIC` (`meta: { subjectId, constraint }`); rows for different subjects, or one role at several scopes, are written row by row |
 | all rows land or none, inside your transaction | yes — a throw aborts your transaction |
 | the subject caches cleared once | yes: every cached subject, once a batch, however many rows it has |
 
@@ -1104,7 +1139,7 @@ landed.
 When the write loop throws part-way, `settlePartialBatch`
 (`engine.libs.ts`) runs before the error propagates:
 
-- **Every requested subject is invalidated**, not just the landed ones. On the
+- **Every cached subject is dropped**, not just the landed ones. On the
   set-based path the adapter cannot say how far it got, and dropping a cache
   entry that did not need it costs one reload where keeping one costs a wrong
   answer. Letting the throw skip invalidation left the engine answering from a
@@ -1125,7 +1160,16 @@ When the write loop throws part-way, `settlePartialBatch`
 | drizzle (pg/sqlite) | one lookup per row (an elapsed duplicate is deleted), then one multi-row `INSERT … ON CONFLICT DO NOTHING … RETURNING`; one `DELETE` with an `OR`ed `WHERE … RETURNING` | reported |
 | drizzle (mysql) | same statements, the insert an `ON DUPLICATE KEY UPDATE` that changes nothing | **absent** — no `RETURNING` |
 | drizzle without `ops.or` | `revokeRoleMany` degrades to one `DELETE` per row | reported |
-| prisma, memory, file, redis, http | not implemented — `createAdmin` loops the single-row methods | **absent** |
+| prisma | `assignRoleMany` in one interactive `$transaction`, rows read and created one by one; no `revokeRoleMany`, so `createAdmin` loops `revokeRole` | **absent** |
+| memory, file, redis, http | not implemented — `createAdmin` loops the single-row methods | **absent** |
+
+Drizzle runs both methods in one transaction of its own on Postgres and MySQL,
+a savepoint inside yours, and reads each role with `FOR SHARE` (Postgres) or
+`FOR UPDATE` (MySQL) inside it. Where no transaction opens, on SQLite and on a
+driver such as neon-http, it refuses a batch in more than one statement that
+gives one subject more than one role, and on MySQL any batch of more than one
+row, with `IAM_ENGINE_BATCH_NOT_ATOMIC`. Prisma refuses such a batch the same
+way where `$transaction` runs no interactive transaction.
 
 `assignRoleMany` returns *indices into `rows`* rather than a subset of `rows`, so
 two rows asking for the same write stay distinguishable and an implementation is
@@ -1134,28 +1178,40 @@ not silently required to return the very objects it was handed. `null` means
 extra round trip. See `src/core/types/adapter.ts` for the full contract and
 [`adapters-sql.md`](./adapters-sql.md) for the SQL.
 
-`moveRoleScopes` has no set-based form to fall back *from*: it delegates per row
-to the single-row move, which uses `adapter.updateAssignmentScope` when present
-and emulates it with revoke + assign otherwise. The emulation checks the grant
-actually exists first (`holdsGrant`) — falling through on a `false` return
-created the grant for a subject who held nothing. If the revoke lands and the
-re-grant throws, every cached subject is dropped before the error propagates,
-so the failed move does not also leave a stale allow. The emulation reads the role
-list as a list of ids, matched exactly, and refuses one answered as text; carries
-the grant's attributes from `getSubjectScopedRoles`; and refuses with
+`moveRoleScopes` has no set-based form to fall back *from*. Where the adapter
+has `updateAssignmentScope`, as every shipped one does, it calls that per row.
+Otherwise the engine moves the grants itself, in two stages. `prepareMove` reads
+and checks every move before the first write: it checks the grant actually
+exists (`heldGrant`), since falling through on a `false` return created the
+grant for a subject who held nothing; reads the role list as a list of ids,
+matched exactly, and refuses one answered as text; carries the grant's
+attributes from `getSubjectScopedRoles`; and refuses with
 `IAM_ENGINE_SCOPE_MOVE_FAILED` before writing: `'time-boxed'` while
 `getSubjectGrantBoundary`, read before the grant, reports a window ahead, since
-no read answers which grant has it; `'window-unknown'` with no such method unless
-the adapter declares `storesGrantWindows: false`; `'unscoped'` for any unscoped grant,
-as the revoke with no scope would take the role at every scope, and no read can
-show there is no scoped grant to lose. It then asks the adapter's `assertWritableGrant`, where it has one, of the
-new grant and of the old one it would put back, and throws that refusal with nothing written. A failed re-grant throws the same code with the failure as `cause` after a
-`role.revoked` event. A refusal raised before any write (`refusedWrite`, a list
-of codes and of HTTP statuses) gets the old grant put back (`'restored'`, or
-`'lost'`). Any other failure may still land, so nothing is put back
-(`'unsettled'`) (`a-scope-move-without-an-update.test.ts`). Each half drops every cached
-subject, as a store whose id column ignores case may hold the grant under another
-spelling of the id, and a check between the halves caches the subject anew.
+no read answers which grant has it; `'window-unknown'` with no such method
+unless the adapter declares `storesGrantWindows: false`; `'unscoped'` for any
+unscoped grant, as the revoke with no scope would take the role at every scope,
+and no read can show there is no scoped grant to lose; and `'not-atomic'`
+outside a transaction for a move between two spellings of one scope
+(`scopesAlike`), or a batch that moves more than one role of one subject. It
+asks the adapter's `assertWritableGrant`, where it has one, of both ends, and
+throws that refusal with nothing written.
+
+`runMoves` then writes every grant at its new scope, then takes every old one,
+then reads each moved grant at its new scope and writes it again where it is
+missing (`confirmNew`), so a subject holds the role at one scope or both all
+along. A failed add takes back the adds before it (`undoAdd`): `'restored'`
+when the store refused it before writing (`refusedWrite`, a list of codes and
+of HTTP statuses) and every earlier add was taken back, else `'unsettled'`.
+After a failure past the adds nothing more is written, since writing a missing
+grant again could land it before the ban beside it: `settledAfterFailure` only
+reads, and the error's `meta.unsettled` lists every move not done, with
+`heldAtNeither: true` on one read as held at neither scope. `emitProgress` sends
+an event for each write that landed, a `role.scope-changed` for a move done.
+`'lost'` is no longer thrown (`a-scope-move-without-an-update.test.ts`). Each
+write drops every cached subject, as a store whose id column ignores case may
+hold the grant under another spelling of the id, and a check between the
+writes caches the subject anew.
 
 ### Events
 
