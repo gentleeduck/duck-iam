@@ -1189,9 +1189,9 @@ return 1`
   /**
    * Moves the subject's grant of `roleId` at `fromScope` to `toScope`, and only that grant, in one Lua script on the
    * master. Answers `false`, writing nothing, when the subject holds no such grant.
-   * SECURITY: the engine moved a grant here as a revoke and a grant, after reads that follow `scaleReads`. With no
-   * scope the revoke took the role at every scope, so a scoped ban a replica had not seen yet went with it. Here the
-   * grant is taken away by its own members, in the script that adds the moved one.
+   * SECURITY: up to 6.0.0 the engine moved a grant here as a revoke and a grant, after reads that follow `scaleReads`.
+   * With no scope the revoke took the role at every scope, so a scoped ban a replica had not seen yet went with it.
+   * Here the grant is taken away by its own members, in the script that adds the moved one.
    * SECURITY: without `eval`, or when the server refuses it, the move is refused with nothing written
    * (`IAM_ENGINE_SCOPE_MOVE_FAILED`, `reason: 'no-eval'`). In separate commands no order is safe: removed first, a
    * failed add lifted a ban with nothing to say so; added first, taking the add back once the old grant had gone could

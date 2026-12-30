@@ -48,6 +48,8 @@ export const IAM_ERRORS = {
    * The engine config cannot be used. `field` names the option, as `'hooks.onDeny'` for a hook, or `'config'` for a
    * config that is no object. For an option or a hook the engine does not read, `got` is `'unknown option'` or
    * `'unknown hook'`, and `nearest` the one it was most likely meant as: `'hooks'` for a hook given at the top level.
+   * The constructors of the memory, file, HTTP, Redis and Drizzle adapters and of the Redis invalidator throw it too,
+   * for an option they do not read or a value they cannot use, such as a Redis `keyPrefix` holding `assignments:`.
    */
   IAM_ENGINE_INVALID_CONFIG: detail<{
     field: string
@@ -69,6 +71,10 @@ export const IAM_ERRORS = {
   IAM_BUILDER_RULE_UNCONFIGURED: detail<{ ruleId: string }>(500),
   IAM_BUILDER_ARGUMENT_INVALID: detail<{ method: string; reason: 'not-text' | 'wildcard'; got: string }>(500),
   IAM_ENGINE_PARAM_INVALID: detail<{
+    /**
+     * The argument or field refused, as `'subjectId'`, `'rows[2]'` or `'roles[3].id'`. A grant whose three ids together
+     * pass what one entry of a Postgres index holds names all three: `'subjectId, roleId, scope'`.
+     */
     name: string
     reason: 'empty' | 'too-long' | 'collides'
     got?: string
@@ -94,7 +100,8 @@ export const IAM_ERRORS = {
    * wider than either side allows: a stored policy it must delete to move, or a save the safe order would put first.
    * Nothing is written. Run the import in `withTransaction`, whose rollback undoes a failed one, on a driver whose
    * transaction holds. Not on better-sqlite3 or `bun:sqlite`, Prisma's D1 adapter, or a drizzle sqlite-proxy that keeps
-   * no connection per transaction: there a rollback undoes nothing, and a failed move leaves the policy missing.
+   * no connection per transaction: there a rollback undoes nothing. A failed move saves the stored policy back, and
+   * leaves it missing only when that save fails too.
    */
   IAM_ENGINE_IMPORT_ORDER_NEEDS_TRANSACTION: detail<{ policyId: string; place: string }>(409),
   IAM_ENGINE_PRELOAD_VALIDATION_FAILED: detail<{ count: number; problems: readonly string[] }>(500),
@@ -230,9 +237,14 @@ export const IAM_ERRORS = {
     scope?: string
   }>(502),
   /**
-   * A Postgres `timestamptz` the Drizzle schema cannot read as one instant: text in DateStyle `SQL`, whose day and
-   * month swap places between DMY and MDY, or a zone named by an abbreviation other than UTC or GMT, such as `CST`,
-   * which is China's and US Central's. Set the session's DateStyle to `ISO`. The read fails, so the check is denied.
+   * A grant's `startsAt` or `expiresAt` the Drizzle adapter cannot read as one instant, on any dialect. On Postgres the
+   * schema reads a `timestamptz` only as the text DateStyle `ISO` prints, with a numeric offset, so text in another
+   * style is refused: `SQL`, whose day and month swap places between DMY and MDY, or one that names the zone, such as
+   * `CST`, which is China's and US Central's. Set the session's DateStyle to `ISO`. Elsewhere it is a bound that reads
+   * as no date, such as
+   * a hand-written `'infinity'` or INT64 max in a SQLite `integer` column, a zone-less text a `datetime` column of your
+   * own cannot place, or a MySQL zero date. The read fails, so the check is denied. `got` is the text, cut at 64
+   * characters, or the value's type.
    */
   IAM_DRIZZLE_TIMESTAMP_UNREADABLE: detail<{ got: string }>(500),
   /**

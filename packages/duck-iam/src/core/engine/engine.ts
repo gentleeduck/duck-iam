@@ -615,9 +615,11 @@ const NO_SUBJECT: IamRequest.ISubject = Object.freeze({
 const DEFAULT_MAX_CONCURRENT_SUBJECT_LOADS = 512
 
 /**
- * Clears the process-global regex and dot-path caches used by direct `evaluate()` calls and `explain()`, of every copy
- * of this package the process loaded, such as the ESM and the CommonJS build.
- * NOTE: engine checks use per-instance caches this does not touch, so it is not a multi-tenancy measure.
+ * Clears the process-global regex and dot-path caches used by direct `evaluate()` and `explainEvaluation()` calls that
+ * pass no caches of their own, of every copy of this package the process loaded, such as the ESM and the CommonJS
+ * build.
+ * NOTE: an engine's checks and its `explain()` use per-instance caches this does not touch, so it is not a
+ * multi-tenancy measure.
  */
 export function iamFlushSharedCaches(): void {
   iamClearSharedCaches()
@@ -2556,14 +2558,25 @@ export class IamEngine<
    * clears them; a row written with `client` itself after a read is not seen.
    *
    * ```ts
-   * const pending = await db.transaction(async (tx) => {
-   *   const perms = iam.withTransaction(tx)
-   *   await perms.admin.assignRole(userId, 'admin', orgId)
-   *   await tx.insert(members).values({ userId, orgId })
-   *   return perms.pending
-   * })
-   * await pending.flush() // invalidate and broadcast only after the commit
+   * try {
+   *   const pending = await db.transaction(async (tx) => {
+   *     const perms = iam.withTransaction(tx)
+   *     await perms.admin.assignRole(userId, 'admin', orgId)
+   *     await tx.insert(members).values({ userId, orgId })
+   *     return perms.pending
+   *   })
+   *   await pending.flush() // invalidate and broadcast only after the commit
+   * } catch (err) {
+   *   iam.cache.invalidate() // the COMMIT may have landed: clear every cache, here and on the peers
+   *   throw err
+   * }
    * ```
+   *
+   * A failed COMMIT is an unknown outcome, not a rollback, and the callback never hands back `pending`, so the `catch`
+   * clears every cache. better-sqlite3 and `bun:sqlite` cannot hold an async callback: better-sqlite3 throws, and the
+   * writes go on outside the transaction, and `bun:sqlite` commits each write at once. Prisma's D1 adapter, and a
+   * drizzle sqlite-proxy that keeps no connection per transaction, roll nothing back. On those drivers write through
+   * `engine.admin` without a transaction.
    *
    * A rollback needs no cleanup, unless this engine reads on the transaction's connection, as on one SQLite
    * connection: then call `pending.discard()`, which clears here what the transaction wrote, as this engine may have

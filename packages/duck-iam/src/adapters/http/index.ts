@@ -1341,7 +1341,7 @@ export class IamHttpAdapter<
   }
   /**
    * Throws, as `assignRole` would, for a grant this adapter cannot write. The engine asks it of both ends of a scope
-   * move it makes as a revoke and a grant, and of every row of a grant batch, before its first write.
+   * move it makes as a grant and a revoke, and of every row of a grant batch, before its first write.
    */
   assertWritableGrant(subjectId: string, roleId: TRole, scope?: TScope, opts?: IamAdapter.IAssignOptions): void {
     iamAssertAssignableScope('http', scope)

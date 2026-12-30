@@ -267,7 +267,12 @@ export namespace IamEngineTypes {
     readonly roleId: TRole
   }
 
-  /** A role definition was deleted. */
+  /**
+   * A role definition was deleted.
+   * NOTE: the delete also took the role from every subject that held it, at every scope, and out of the `inherits` of
+   * every other role. No `role.revoked` or `role.saved` is sent for those, so list the holders first to keep who lost
+   * it.
+   */
   export interface IRoleDeletedEvent<TRole extends string = string> extends IMutationBase {
     readonly type: 'role.deleted'
     readonly roleId: TRole
@@ -289,7 +294,8 @@ export namespace IamEngineTypes {
 
   /**
    * A role was revoked from a subject.
-   * NOTE: the row is hard-deleted, so this event is the only record of the revocation.
+   * NOTE: the row is hard-deleted, so this event is the only record of the revocation. It echoes the call: with no
+   * `scope`, the role was taken at every scope, scoped bans included, and the event does not list them.
    */
   export interface IRoleRevokedEvent<TRole extends string = string, TScope extends string = string>
     extends IMutationBase {
@@ -483,6 +489,8 @@ export namespace IamEngineTypes {
     /**
      * Ms to wait for a promise a hook returns. Defaults to `5_000`; `0` waits indefinitely.
      * On expiry `beforeEvaluate` fails the evaluation (`onError`, then deny); other hooks are logged and left running.
+     * A `permissions()` batch waits on its `afterEvaluate`, `onDeny` and `onError` calls this long in all, not once per
+     * check.
      */
     readonly hookTimeoutMs?: number
     /**
