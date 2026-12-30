@@ -672,3 +672,37 @@ function revokeFailsWith(
     },
   })
 }
+
+// With no timeout the admin call took the unbounded path, which handed back an adapter method's plain value, and an
+// admin write over an adapter that answers synchronously rejected after it had landed.
+describe('an admin write with adapterTimeoutMs 0 over an adapter that answers synchronously', () => {
+  it('resolves once the write lands, and the check that follows sees it', async () => {
+    const inner = new IamMemoryAdapter({ assignments: {}, policies: [POLICY], roles: ROLES })
+    const held = new Map<string, string[]>()
+    const adapter = new Proxy(inner, {
+      get(target, prop, receiver) {
+        if (prop === 'assignRole') {
+          return (subjectId: string, roleId: string) => {
+            held.set(subjectId, [...(held.get(subjectId) ?? []), roleId])
+            void IamMemoryAdapter.prototype.assignRole.call(inner, subjectId, roleId)
+          }
+        }
+        if (prop === 'revokeRole') {
+          return (subjectId: string, roleId: string) => {
+            held.set(
+              subjectId,
+              (held.get(subjectId) ?? []).filter((r) => r !== roleId),
+            )
+            void IamMemoryAdapter.prototype.revokeRole.call(inner, subjectId, roleId)
+          }
+        }
+        return Reflect.get(target, prop, receiver)
+      },
+    })
+    const engine = new IamEngine({ adapter, adapterTimeoutMs: 0, mode: 'production' })
+
+    await expect(engine.admin.assignRole('u1', ROLES[0]?.id ?? '')).resolves.toBeUndefined()
+    await expect(engine.admin.revokeRole('u1', ROLES[0]?.id ?? '')).resolves.toBeUndefined()
+    expect(held.get('u1')).toEqual([])
+  })
+})
