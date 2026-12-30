@@ -287,3 +287,98 @@ describe('IamHttpAdapter writes and the signal their options carry', () => {
     expect(fetch).toHaveBeenCalledTimes(1)
   })
 })
+
+// SECURITY: a request already on the wire is left to its own timeoutMs, so the engine still hears when a write it gave
+// up on lands, and clears its caches then. Aborted, a revoke the server applied late left the grant cached.
+describe('IamHttpAdapter writes already sent when their signal aborts', () => {
+  it('lets the request run on under timeoutMs, and settles with its answer', async () => {
+    const seen: boolean[] = []
+    const fetch = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      await new Promise((r) => setTimeout(r, 30))
+      seen.push(init?.signal?.aborted === true)
+      return new Response(null, { status: 204 })
+    })
+    const adapter = new IamHttpAdapter({ baseUrl: 'https://api.example.com', fetch, timeoutMs: 1000 })
+    const ctrl = new AbortController()
+    const write = adapter.revokeRole('u', 'admin', undefined, { signal: ctrl.signal })
+    await new Promise((r) => setTimeout(r, 5))
+    ctrl.abort(new Error('gave up'))
+    await expect(write).resolves.toBeUndefined()
+    expect(seen).toEqual([false])
+  })
+})
+
+// SECURITY: a caller that gave up, as a client that disconnected, counted as a server that failed, so enough of them
+// opened the circuit and every check was refused while the server was well.
+describe('IamHttpAdapter circuit breaker and a caller that gives up', () => {
+  const hanging = () => new Promise<Record<string, string>>(() => {})
+
+  it('does not open for writes whose caller gave up before they were sent', async () => {
+    const fetch = vi.fn(async () => new Response(null, { status: 204 }))
+    let hang = true
+    const adapter = new IamHttpAdapter({
+      baseUrl: 'https://api.example.com',
+      circuitBreakerThreshold: 2,
+      fetch,
+      headers: () => (hang ? hanging() : {}),
+      timeoutMs: 0,
+    })
+    for (let i = 0; i < 3; i++) {
+      const ctrl = new AbortController()
+      const write = adapter.assignRole('u', 'admin', undefined, { signal: ctrl.signal })
+      await new Promise((r) => setTimeout(r, 2))
+      ctrl.abort(new Error('gave up'))
+      await expect(write).rejects.toThrow('gave up')
+    }
+    hang = false
+    await adapter.assignRole('u', 'admin')
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('frees the half-open probe a caller gave up on, without counting it', async () => {
+    let fail = true
+    const fetch = vi.fn(async () => {
+      if (fail) throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } })
+      return new Response(null, { status: 204 })
+    })
+    let hang = false
+    const adapter = new IamHttpAdapter({
+      baseUrl: 'https://api.example.com',
+      circuitBreakerCooldownMs: 20,
+      circuitBreakerThreshold: 1,
+      fetch,
+      headers: () => (hang ? hanging() : {}),
+      retries: 0,
+    })
+    await expect(adapter.assignRole('u', 'admin')).rejects.toThrow()
+    await new Promise((r) => setTimeout(r, 30))
+    hang = true
+    const ctrl = new AbortController()
+    const probe = adapter.assignRole('u', 'admin', undefined, { signal: ctrl.signal })
+    await new Promise((r) => setTimeout(r, 2))
+    ctrl.abort(new Error('gave up'))
+    await expect(probe).rejects.toThrow('gave up')
+    hang = false
+    fail = false
+    await expect(adapter.assignRole('u', 'admin')).resolves.toBeUndefined()
+  })
+
+  it('CONTROL: still opens for requests that time out on the server', async () => {
+    const fetch = vi.fn(
+      (_url: string | URL | Request, init?: RequestInit) =>
+        new Promise<Response>((_, reject) =>
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason)),
+        ),
+    )
+    const adapter = new IamHttpAdapter({
+      baseUrl: 'https://api.example.com',
+      circuitBreakerThreshold: 2,
+      fetch,
+      retries: 0,
+      timeoutMs: 5,
+    })
+    for (let i = 0; i < 2; i++) await expect(adapter.assignRole('u', 'admin')).rejects.toThrow('timed out')
+    await expect(adapter.assignRole('u', 'admin')).rejects.toThrow('IAM_HTTP_CIRCUIT_OPEN')
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
+})

@@ -485,7 +485,9 @@ export namespace IamHttp {
      * not, since a second copy could land after a later write. A write has one `timeoutMs` for all its tries, from
      * the call's start, and nothing goes out past it, as the engine has most likely reported it failed by then; with
      * `timeoutMs: 0` a write is tried once. A call stops trying, its backoff included, once the caller's signal aborts,
-     * a write's `opts.signal` among them, and a call whose signal has aborted is not sent at all.
+     * a write's `opts.signal` among them, and a call whose signal has aborted is not sent at all. A write already sent
+     * runs on under `timeoutMs`; a read is aborted. A call the signal stopped before anything was sent is not counted
+     * by the circuit breaker.
      */
     retries?: number
     /** Base backoff in ms: retry N waits `backoffMs * 2^(N-1)` (capped at 60 s) plus jitter. Defaults to `100`. */
@@ -751,6 +753,8 @@ type IAnswer<T> =
   | { readonly kind: 'value'; readonly value: T }
   | { readonly kind: 'error'; readonly error: unknown }
   | { readonly kind: 'cut'; readonly error: unknown }
+  /** The caller's signal ended the attempt before anything was sent: no answer the server owed, so not counted. */
+  | { readonly kind: 'stopped'; readonly error: unknown }
 
 /** The half-open probe of the circuit breaker, by identity: when it started, on the steady clock. */
 interface IProbe {
@@ -979,6 +983,16 @@ export class IamHttpAdapter<
     this._cbProbe = null
   }
 
+  /**
+   * A call ended before anything was sent, as its caller gave up: frees `probe`, the half-open slot, counting neither
+   * way, so the next call probes.
+   * SECURITY: counted as a failure, callers that gave up, as clients that disconnected, opened the circuit while the
+   * server was well, and every check was refused.
+   */
+  private _releaseProbe(probe: IProbe | null): void {
+    if (probe !== null && this._cbProbe === probe) this._cbProbe = null
+  }
+
   /** A call got no answer from the server; see {@link IamHttpAdapter._onCircuitSuccess}. */
   private _onCircuitFailure(probe: IProbe | null): void {
     if (probe !== null && this._cbProbe !== probe) return
@@ -1097,6 +1111,10 @@ export class IamHttpAdapter<
         if (callerGaveUp() || pastDeadline()) giveUp(err)
         continue
       }
+      if (answer.kind === 'stopped') {
+        this._releaseProbe(probe)
+        throw this._safe(answer.error)
+      }
       // A read whose body was cut off after the status is retried like one that got no answer. When the caller gave
       // up, the status counts as the server's answer, as it did before the body was part of the attempt.
       if (answer.kind === 'cut' && !isWrite && !callerGaveUp()) {
@@ -1165,17 +1183,24 @@ export class IamHttpAdapter<
     // after the server was back. A call whose signal ends first is refused, and nothing is sent.
     const timeout = this._timeout(deadline)
     const controllers = [readOpts?.signal, timeout.signal].filter((s): s is AbortSignal => !!s)
-    const signal = anySignal(controllers)
+    const beforeSent = anySignal(controllers)
+    // SECURITY: the caller's signal holds a write back until it is sent, and no longer. One on the wire runs on under
+    // `timeoutMs` alone, so the engine still hears when it lands and clears its caches then: aborted, a revoke the
+    // server applied later left the grant cached until `cacheTTL`. A read stops at either.
+    const signal = init?.method !== undefined ? timeout.signal : beforeSent
     try {
       let own: Record<string, string>
       try {
-        if (signal?.aborted) throw signal.reason
+        if (beforeSent?.aborted) throw beforeSent.reason
         const given = typeof this._headers === 'function' ? this._headers() : (this._headers ?? {})
-        own = sendableHeaders(await untilAborted(Promise.resolve(given), signal))
-        if (signal?.aborted) throw signal.reason
+        own = sendableHeaders(await untilAborted(Promise.resolve(given), beforeSent))
+        if (beforeSent?.aborted) throw beforeSent.reason
         // Once more on the clock, for a timer that has not run yet, as when `headers()` held the event loop.
         if (deadline !== undefined && iamSteadyNow() >= deadline) throw this._timedOut()
       } catch (err) {
+        // The caller gave up, and nothing went out: the server owed no answer, so the breaker does not count it.
+        if (readOpts?.signal?.aborted === true && timeout.signal?.aborted !== true)
+          return { kind: 'stopped', error: err }
         // Nothing has gone out yet, so even a write may be tried again.
         throw notSent(err)
       }

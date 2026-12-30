@@ -46,9 +46,10 @@ export namespace IamAdapter {
   /**
    * The signal of a write: aborted when its caller gave up on it, the engine at `adapterTimeoutMs` or the caller's own
    * `opts.signal`. An adapter that can still hold the write back should honour it, sending nothing once it aborted.
-   * `IamHttpAdapter` does: it sends no request whose signal aborted, a `headers()` still pending included, and aborts
-   * the fetch in flight. The other shipped adapters ignore it, and so may yours: a write already in the store's hands
-   * cannot be called back.
+   * `IamHttpAdapter` does: it sends no request whose signal aborted, a `headers()` still pending included. A request
+   * already sent runs on under its own timeout, so the engine still hears when it lands, and a caller's abort is not
+   * counted as a server failure. The other shipped adapters ignore it, and so may yours: a write already in the store's
+   * hands cannot be called back.
    * SECURITY: a write the engine reported as timed out could still be sent, and land after a later revoke of the same
    * grant. Since 6.0.1.
    */

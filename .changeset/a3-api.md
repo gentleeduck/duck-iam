@@ -68,8 +68,11 @@ the HTTP adapter, after a `headers()` it waited on answered, and could land afte
 Write options now take an optional `signal` (the new `IamAdapter.IWriteOptions`, which `IAssignOptions` and
 `IActorOptions` extend, and an optional `opts` on `deletePolicy` and `deleteRole`). The engine hands a single admin
 write, and each row of a batch it writes one at a time, a signal that aborts at `adapterTimeoutMs` or when the caller's
-own `opts.signal` does; a write whose signal has already aborted is not started, and a signal that is no `AbortSignal`
-is refused with `IAM_VALIDATION_FAILED`. `IamHttpAdapter` sends no request whose signal aborted, a pending `headers()`
-included, and aborts the one in flight. The other shipped adapters ignore it. Moves, `import` and an adapter's own batch
-methods take none. Nothing to change in an app; it may pass `signal` to stop a write it no longer wants. A custom
-adapter may read `opts.signal` and send nothing once it aborted, or ignore it.
+own `opts.signal` does, with every option read by name, so one a class getter or a prototype gives still reaches the
+adapter. A write whose signal has already aborted is not started, and a signal that is no `AbortSignal` is refused with
+`IAM_VALIDATION_FAILED`. `IamHttpAdapter` sends no request whose signal aborted, a pending `headers()` included. A
+request already sent runs on under its `timeoutMs`, so the engine still hears when it lands and clears its caches then,
+and a call the signal stopped before anything was sent does not count against the circuit breaker, so callers that give
+up cannot open it. The other shipped adapters ignore the signal. Moves, `import` and an adapter's own batch methods take
+none. Nothing to change in an app; it may pass `signal` to stop a write it no longer wants. A custom adapter may read
+`opts.signal` and send nothing once it aborted, or ignore it.

@@ -487,7 +487,8 @@ export namespace IamEngineTypes {
      * An adapter that ignores the signal still frees the caller, but its call runs on in the background.
      * Covers `engine.admin` as well as the decision path. A single admin write, and each row of a batch the engine
      * writes one at a time, hands the adapter `opts.signal`, aborted at the timeout or when the caller's own `signal`
-     * aborts; an adapter that ignores it, as every shipped one but HTTP does, runs on, so retries must stay idempotent.
+     * aborts. The HTTP adapter then sends nothing more, but a request it already sent runs on, as a write does on an
+     * adapter that ignores the signal, every other shipped one; so retries must stay idempotent.
      * Moves, `import` and an adapter's own batch methods take no signal. Inside a transaction the admin is unbounded on
      * purpose, and only the caller's signal reaches the adapter.
      */

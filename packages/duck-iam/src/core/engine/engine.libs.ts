@@ -1230,14 +1230,31 @@ function eitherSignal(
   }
 }
 
-/** `opts` with `signal` in it; `opts` as given when there is no signal, so a write's options stay as the caller made them. */
+/**
+ * `opts` with `signal` in it, each field of `known` read by name; `opts` as given when there is no signal, so a write's
+ * options stay as the caller made them.
+ * SECURITY: a spread copies own fields only, so an `expiresAt` a class getter or a prototype gave was dropped, and the
+ * grant was written with no end. Read as the validators read them, they all reach the adapter.
+ */
 function withSignal<TOpts extends IamAdapter.IWriteOptions>(
   opts: TOpts | undefined,
   signal: AbortSignal | undefined,
+  known: IamKnownOptions<TOpts>,
 ): TOpts | undefined {
   if (signal === undefined || opts?.signal === signal) return opts
-  return { ...opts, signal } as TOpts
+  const copy: Record<string, unknown> = {}
+  if (opts !== undefined) {
+    for (const key of Object.keys(known)) {
+      const value: unknown = Reflect.get(opts, key)
+      if (value !== undefined) copy[key] = value
+    }
+  }
+  copy.signal = signal
+  return copy as TOpts
 }
+
+/** The fields of an admin write's options that take only an actor and a signal. */
+const ACTOR_OPTION_FIELDS: IamKnownOptions<IamEngineTypes.IActorOptions> = { actor: true, signal: true }
 
 const IMPORT_OPTION_FIELDS: IamKnownOptions<IamEngineTypes.IImportOptions> = { keepOrder: true, mode: true }
 
@@ -3021,7 +3038,12 @@ export function createAdmin<
       const [policies, roles] = await storedRowsToCount()
       await assertStoreFits('policy', rowsAfterWrite(policies, [row]), roles)
       await writeThenInvalidate(
-        () => runWrite((signal) => adapter.savePolicy(row, withSignal(opts, signal)), 'admin.savePolicy', opts?.signal),
+        () =>
+          runWrite(
+            (signal) => adapter.savePolicy(row, withSignal(opts, signal, ACTOR_OPTION_FIELDS)),
+            'admin.savePolicy',
+            opts?.signal,
+          ),
         () => engine.cache.invalidatePolicies(),
       )
       await emitter()?.({ type: 'policy.saved', at: Date.now(), policyId: row.id, ...actorOf(opts) })
@@ -3057,7 +3079,12 @@ export function createAdmin<
       // SECURITY: every subject, not only those holding `row.id`: a store whose id column ignores case rewrote the role
       // stored as `staff` for `STAFF`.
       await writeThenInvalidate(
-        () => runWrite((signal) => adapter.saveRole(row, withSignal(opts, signal)), 'admin.saveRole', opts?.signal),
+        () =>
+          runWrite(
+            (signal) => adapter.saveRole(row, withSignal(opts, signal, ACTOR_OPTION_FIELDS)),
+            'admin.saveRole',
+            opts?.signal,
+          ),
         () => engine.cache.invalidateRoles(),
       )
       await emitter()?.({ type: 'role.saved', at: Date.now(), roleId: row.id, ...actorOf(opts) })
@@ -3086,7 +3113,7 @@ export function createAdmin<
       await writeThenInvalidate(
         () =>
           runWrite(
-            (signal) => adapter.assignRole(subjectId, roleId, scope, withSignal(opts, signal)),
+            (signal) => adapter.assignRole(subjectId, roleId, scope, withSignal(opts, signal, GRANT_OPTION_FIELDS)),
             'admin.assignRole',
             opts?.signal,
           ),
@@ -3116,7 +3143,7 @@ export function createAdmin<
           runWrite(
             async (signal): Promise<readonly number[] | null | undefined> => {
               if (many) return await many.call(adapter, [row])
-              await adapter.revokeRole(subjectId, roleId, scope, withSignal(opts, signal))
+              await adapter.revokeRole(subjectId, roleId, scope, withSignal(opts, signal, REVOKE_OPTION_FIELDS))
               return undefined
             },
             'admin.revokeRole',
@@ -3162,7 +3189,8 @@ export function createAdmin<
         'admin.assignRoleMany',
         (r) =>
           runWrite(
-            (signal) => adapter.assignRole(r.subjectId, r.roleId, r.scope, withSignal(r.opts, signal)),
+            (signal) =>
+              adapter.assignRole(r.subjectId, r.roleId, r.scope, withSignal(r.opts, signal, GRANT_OPTION_FIELDS)),
             'admin.assignRole',
             r.opts?.signal,
           ),
@@ -3179,7 +3207,8 @@ export function createAdmin<
         'admin.revokeRoleMany',
         (r) =>
           runWrite(
-            (signal) => adapter.revokeRole(r.subjectId, r.roleId, r.scope, withSignal(r.opts, signal)),
+            (signal) =>
+              adapter.revokeRole(r.subjectId, r.roleId, r.scope, withSignal(r.opts, signal, REVOKE_OPTION_FIELDS)),
             'admin.revokeRole',
             r.opts?.signal,
           ),
@@ -3259,7 +3288,7 @@ export function createAdmin<
       await writeThenInvalidate(
         () =>
           runWrite(
-            (signal) => adapter.setSubjectAttributes(subjectId, attrs, withSignal(opts, signal)),
+            (signal) => adapter.setSubjectAttributes(subjectId, attrs, withSignal(opts, signal, ACTOR_OPTION_FIELDS)),
             'admin.setSubjectAttributes',
             opts?.signal,
           ),

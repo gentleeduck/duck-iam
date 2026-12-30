@@ -429,17 +429,17 @@ describe('a write the store applies after the adapter gave up on it', () => {
       name: 'it gives up first, and the store applies the write more than adapterTimeoutMs after that',
       settledAt: 30,
     },
-    // The engine times out first, at 40 ms, and its signal aborts the request then, though the adapter's own timeout is
-    // 150. The store, which had the request, applies the revoke at 100, within three times adapterTimeoutMs of when it
-    // went out. The check at 90 reads the grant and caches it, and the clear twice adapterTimeoutMs after the failure,
-    // at 120 ms, drops it.
+    // The engine times out first, at 40 ms, and clears again at 120. Its signal aborts then, but the request is on the
+    // wire, so the adapter goes on until its own timeout, at 150, and the store applies the revoke at 200. The check at
+    // 170 reads the grant, which the store still holds, and caches it. A failure that settles late gets a clear of its
+    // own twice adapterTimeoutMs later, at 230 ms, which drops it.
     {
-      applyMs: 100,
+      applyMs: 200,
       answer: 'when-applied',
-      checkAt: [41, 90],
+      checkAt: [41, 170],
       http: { retries: 0, timeoutMs: 150 },
-      name: "its own timeout is longer than adapterTimeoutMs, so the engine's signal ends it",
-      settledAt: 40,
+      name: 'its own timeout is longer than adapterTimeoutMs, and it gives up before the store applies',
+      settledAt: 150,
     },
   ] as const
 
@@ -752,6 +752,48 @@ describe('an admin write the engine gave up on', () => {
     await expect(engine.admin.assignRole('u1', 'reader', undefined, { signal: ctrl.signal })).rejects.toThrow('gave up')
     await expect(engine.admin.revokeRole('u1', 'writer', undefined, { signal: ctrl.signal })).rejects.toThrow('gave up')
     expect(seen).toHaveLength(1)
+  })
+
+  // SECURITY: the options were copied with the signal added by their own fields only, so an `expiresAt` a class getter or
+  // a prototype gave was dropped, and the grant was written with no end.
+  const end = new Date(Date.now() + 60_000)
+  it.each([
+    [
+      'a class getter',
+      () =>
+        new (class {
+          get expiresAt() {
+            return end
+          }
+        })() as IamAdapter.IAssignOptions,
+    ],
+    ['a prototype', () => Object.create({ expiresAt: end }) as IamAdapter.IAssignOptions],
+  ])('hands the adapter an expiresAt given through %s, beside the signal', async (_what, given) => {
+    const seen: { expiresAt: unknown; signal: boolean }[] = []
+    const inner = new IamMemoryAdapter({ roles: ROLES })
+    const recording = new Proxy(inner, {
+      get(target, prop, receiver) {
+        const value = Reflect.get(target, prop, receiver)
+        if (prop !== 'assignRole' || typeof value !== 'function') return value
+        return async (...args: unknown[]) => {
+          const opts = args[3] as IamAdapter.IAssignOptions | undefined
+          seen.push({ expiresAt: opts?.expiresAt, signal: opts?.signal instanceof AbortSignal })
+        }
+      },
+    })
+    await new IamEngine({ adapter: recording, mode: 'production' }).admin.assignRole('u1', 'writer', undefined, given())
+    expect(seen).toEqual([{ expiresAt: end, signal: true }])
+    // A store that cannot end a grant refuses it, rather than keep it for good.
+    const memory = new IamEngine({ adapter: inner, mode: 'production' })
+    await expect(memory.admin.assignRole('u1', 'writer', undefined, given())).rejects.toMatchObject({
+      code: 'IAM_ASSIGN_OPTIONS_UNSUPPORTED',
+    })
+    await expect(
+      memory.admin.assignRoles([{ opts: given(), roleId: 'writer', subjectId: 'u1' }]),
+    ).rejects.toMatchObject({
+      code: 'IAM_ASSIGN_OPTIONS_UNSUPPORTED',
+    })
+    expect(await inner.getSubjectRoles('u1')).toEqual([])
   })
 
   it('refuses a signal that is no AbortSignal, before anything is written', async () => {

@@ -41,8 +41,9 @@ compatibility and name the parameter `_opts` to say so.
 ### 1.1 Every method
 
 Every write's options carry an optional `signal` (`IWriteOptions`, since 6.0.1), aborted when the engine gives up
-at `adapterTimeoutMs` or the caller's own signal aborts. `IamHttpAdapter` sends nothing once it aborted and aborts
-the request in flight; the other shipped adapters ignore it, and a custom adapter may too.
+at `adapterTimeoutMs` or the caller's own signal aborts. `IamHttpAdapter` sends nothing once it aborted, and lets a
+request already sent run on under `timeoutMs`, so the engine still hears when it lands; the other shipped adapters
+ignore it, and a custom adapter may too.
 
 | Method | Signature | Required | Contract |
 | --- | --- | --- | --- |
