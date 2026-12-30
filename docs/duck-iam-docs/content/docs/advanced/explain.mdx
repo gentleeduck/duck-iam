@@ -303,6 +303,7 @@ interface IPolicyTrace {
   readonly policyName: string
   readonly algorithm: AccessControl.CombiningAlgorithm
   readonly targetMatch: boolean
+  readonly applicable?: boolean
   readonly rules: readonly IRuleTrace[]
   readonly result: AccessControl.Effect
   readonly reason: string
@@ -326,12 +327,13 @@ The exact `reason` strings:
 
 | Situation | `reason` |
 |---|---|
-| Targets excluded the request | `Policy "<id>" targets do not match. Defaulted to <defaultEffect>` |
+| Targets excluded the request | `Policy "<id>" targets do not match. Not applicable.`, with `applicable: false` |
 | `deny-overrides` or `allow-overrides` picked a deny | `Denied by rule "<ruleId>"` |
 | `deny-overrides` or `allow-overrides` picked an allow | `Allowed by rule "<ruleId>"` |
 | `first-match` picked a rule | `First match: rule "<ruleId>" (<effect>)` |
 | `highest-priority` picked a rule | `Highest priority: rule "<ruleId>" (p=<priority>)` |
-| No rule matched, or none is about the request | `No matching rules. Defaulted to <defaultEffect>` |
+| No rule is about the action and resource | `Policy "<id>" has no rule for this action/resource. Not applicable.`, with `applicable: false` |
+| Rules are about the request, but none matched | `No matching rules. Defaulted to <defaultEffect>` |
 | The policy could not be evaluated | See [when a condition cannot be traced](#when-a-condition-cannot-be-traced) |
 
 `first-match` is not "the first rule in the array": it scans the matched rules and keeps the
