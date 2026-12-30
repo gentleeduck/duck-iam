@@ -103,7 +103,7 @@ The value parameter of a builder method is typed `... | DotPath.FlexibleDollarPa
 | `contains(field, value)` | no - `value: string` | yes | A `$`-string compiles as a plain string and resolves normally |
 | `matches(field, regex)` | no - `regex: string` | **refused** | See the security note below |
 | `gt` / `gte` / `lt` / `lte` | no - `value: number` | n/a | Use `check(field, 'gt', '$path')` for a dynamic bound |
-| `in(field, values)` | element type allows `$` | **no** | See the gotcha below |
+| `in(field, values)` | element type allows `$` | **no** | `validatePolicy` warns. See the gotcha below |
 | `exists(field)` | no value parameter | n/a | The opposite is `check(field, 'not_exists')` |
 | `role` / `roles` / `scope` / `scopes` | no - constrained to `TRole` / `TScope` | n/a | These emit fixed field paths |
 | `isOwner(ownerField?)` | argument is the *field*, not the value | yes | Always emits `value: '$subject.id'` |
@@ -113,7 +113,7 @@ The value parameter of a builder method is typed `... | DotPath.FlexibleDollarPa
 </Callout>
 
 <Callout tone="warning" title="$ inside an in() array is not resolved">
-`in(field, values)` types its array elements as `FieldValue | FlexibleDollarPaths`, so `w.in('subject.attributes.tier', ['$resource.attributes.tier'])` compiles. At runtime `resolveValue` only inspects the value when it is a string, and the value here is an array - so each element is compared literally and the check asks whether the tier equals the literal text `$resource.attributes.tier`. Use `check(field, 'eq', '$path')` for a dynamic single value, or keep `in` arrays literal.
+`in(field, values)` types its array elements as `FieldValue | FlexibleDollarPaths`, so `w.in('subject.attributes.tier', ['$resource.attributes.tier'])` compiles. At runtime `resolveValue` only inspects the value when it is a string, and the value here is an array - so each element is compared literally and the check asks whether the tier equals the literal text `$resource.attributes.tier`. Use `check(field, 'eq', '$path')` for a dynamic single value, or keep `in` arrays literal. `validatePolicy` warns with `UNRESOLVABLE_VALUE` for an element that starts with `$` and names a root, and says it is compared as that text; `build()` and the compiler still accept it.
 </Callout>
 
 ## Common patterns
