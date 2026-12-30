@@ -179,8 +179,8 @@ A literal `value: null` is an author explicitly testing for null and still works
 - **Missing fields** resolve to `null`. Use `exists` / `not_exists` to test presence rather than `eq`/`neq` against `null`.
 
 ```ts
-// A number from the database, for a numeric condition. NULL stays null, which the check reads as missing, and a value
-// a number cannot hold exactly is refused rather than rounded.
+// A number from the database, for a numeric condition. NULL stays null, which the check reads as missing, and an
+// integer past Number.MAX_SAFE_INTEGER is refused rather than rounded. A decimal keeps about 15 significant digits.
 function dbNumber(value: string | number | null): number | null {
   if (value === null) return null
   const n = typeof value === 'number' ? value : value.trim() === '' ? Number.NaN : Number(value)
@@ -192,6 +192,8 @@ function dbNumber(value: string | number | null): number | null {
 ```
 
 A missing amount fails an allow such as `amount lte 1000`, and does not fire a deny such as `amount gt 1000`. Write the gate as the allow when a row may have no amount.
+
+A decimal is rounded to the nearest number: `'1000.0000000000000001'` reads as `1000`, so `amount gt 1000` does not fire on it. Keep money in whole cents, a safe integer, when a limit must hold to the last digit.
 
 ## Regex safety (`matches`)
 
