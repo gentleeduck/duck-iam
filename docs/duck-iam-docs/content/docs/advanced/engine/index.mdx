@@ -147,7 +147,7 @@ Enrichment is additive and never revokes: a role already on `subject.roles` is d
 
 ### Construction guards
 
-Fourteen checks run in the constructor body, plus two more inside `IamLRUCache`'s constructor when the caches are built. All are boot-time: a bad config is a failed start, not a surprise on the first request. Every one throws the coded `IamError` `IAM_ENGINE_INVALID_CONFIG` (`meta: { field, got, ... }`) unless the table below names a different code.
+Sixteen checks run in the constructor body, plus two more inside `IamLRUCache`'s constructor when the caches are built. All are boot-time: a bad config is a failed start, not a surprise on the first request. Every one throws the coded `IamError` `IAM_ENGINE_INVALID_CONFIG` (`meta: { field, got, ... }`) unless the table below names a different code.
 
 <Callout tone="warning" title="defaultEffect 'allow' needs an explicit opt-in in every mode">
   `defaultEffect: 'allow'` throws unless `allowFailOpen: true` is also passed - in
@@ -158,9 +158,11 @@ Fourteen checks run in the constructor body, plus two more inside `IamLRUCache`'
 
 | Condition | Code | Meta |
 | --- | --- | --- |
+| a key `IConfig` does not declare, such as `cacheTtl`, or an own field of a config class that is no option | `IAM_ENGINE_INVALID_CONFIG` | `{ field, got: 'unknown option', constraint, nearest? }`. `nearest` names the option the key most likely means. A hook put at the top, beside `hooks`, gets `nearest: 'hooks'`. Up to 6.0.0 such a key was ignored |
+| a `hooks` that is no object, a key in it that names no hook, or a hook that is no function | `IAM_ENGINE_INVALID_CONFIG` | `{ field, got, constraint, nearest? }`, with `field` such as `hooks.beforeEvaluat` and `nearest` the hook it most likely means |
 | `mode` not `'development'` or `'production'` | `IAM_ENGINE_INVALID_CONFIG` | `{ field: 'mode', got, allowed }` |
-| `scopeMode` not `'flat'` or `'hierarchical'` | `IAM_ENGINE_INVALID_CONFIG` | `{ field: 'scopeMode', got, allowed }` |
-| `scopeCombine` not `'union'` or `'override'` | `IAM_ENGINE_INVALID_CONFIG` | `{ field: 'scopeCombine', got, allowed }` |
+| `scopeMode` not `'flat'` or `'hierarchical'`, `null` included | `IAM_ENGINE_INVALID_CONFIG` | `{ field: 'scopeMode', got, allowed }` |
+| `scopeCombine` not `'union'` or `'override'`, `null` included | `IAM_ENGINE_INVALID_CONFIG` | `{ field: 'scopeCombine', got, allowed }` |
 | `policyCombine` not `'and'`, `'allow-overrides'`, or `'first-applicable'` | `IAM_ENGINE_INVALID_CONFIG` | `{ field: 'policyCombine', got, allowed }` |
 | `mode: 'production'` with `policyCombine: 'first-applicable'` | `IAM_ENGINE_POLICY_COMBINE_INCOMPATIBLE` | `{ mode, policyCombine }` |
 | `allowFailOpen` present and not a boolean, such as the text `'false'` | `IAM_ENGINE_INVALID_CONFIG` | `{ field: 'allowFailOpen', got, allowed }` |
