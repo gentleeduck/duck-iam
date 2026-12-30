@@ -36,14 +36,15 @@ check `res.writableEnded`.
 took any truthy answer as a yes. In development mode `engine.check()` answers a decision object, which is truthy even
 when it denies, so `authorize: (req) => engine.check(...)` let every caller into the admin API. So did a Hono or Next
 `authorize` that answered a 403 `Response`, and a Nest one that returned `new UnauthorizedException()`. Now only
-`true`, a non-blank string, or an object that may name the caller admits. Anything else is refused with 401: a number,
+`true`, or an object that names the caller, such as `{ id }`, admits. A bare string, a subject id included, admits only
+with `allowStringActor: true` on the router; see the entry "An admin `authorize` must say who acts". Anything else is refused with 401: a number,
 an array, a blank string, an `Error`, a boxed primitive such as `new Boolean(false)`, an object with an `allowed`, `ok`,
 `success` or `decision` field (a decision, a `Response`, a result object, an `explain()` result), and a plain object
 that is empty or holds only booleans (a `permissions()` map). The first such answer logs one `console.warn` that says
 what to return instead. If your `authorize` returns `engine.check(...)`, return `engine.can(...)`, which is a boolean in
-both modes, or the subject id when it allows. If it returns a number such as a database's `1`, compare it, as in
+both modes, or `{ id }` when it allows. If it returns a number such as a database's `1`, compare it, as in
 `row.is_admin === 1`. If it returns your own user object and that object has one of those fields, or holds only
-booleans, it is now refused: return the user's id instead.
+booleans, it is now refused: return `{ id: user.id }` instead.
 
 **The Express, Hono, Next and Nest gates await an async extractor.** `getAction`, `getResource`, `getEnvironment`,
 `getScope` and `getResourceId` are typed as synchronous, but one that is `async` in plain JavaScript or through a cast

@@ -75,9 +75,9 @@ a value that is not a boolean is refused at setup with `IAM_SERVER_OPTION_INVALI
 **The notice for an admin `authorize` that answers `true` says what to return.** It now says to return the actor, such
 as `{ id }`, when the caller is allowed, and still `false` otherwise.
 
-**`createIamSubjectCan` takes the scope by name.** Its positional form took the scope, the environment and the
-attributes after the id, so a call that skipped one put the next in its place. `can.with(action, resourceType,
-{ resourceId, scope, environment, attributes })` names each; a key it does not read is refused. The positional form
+**`createIamSubjectCan` takes the scope by name.** Its positional form took the scope and the attributes after the id,
+so a call that skipped one put the next in its place. `can.with(action, resourceType, { resourceId, scope, attributes })`
+names each; a key it does not read, `environment` included, is refused. The positional form
 still works and is deprecated.
 
 **A throwing `onDenied` on Hono and Next goes to `onError`.** An `onDenied` that threw answered the fixed 500 there,

@@ -21,9 +21,10 @@ against what its directory lists. `fs.realpathSync.native` alone is not enough o
 request spelled it. A hard link is a second real path, so only the record id covers it. If you serve files from macOS,
 Windows or such a Linux mount with rules on the file's path, check which id your rules name.
 
-**A Next middleware rule does not see where a rewrite goes.** Middleware runs before the rewrites in `next.config`, so a
-`/admin` rule does not cover the admin page that a rewrite serves at `/dashboard`, nor the server actions on that page,
-nor a route handler that a rewrite reaches. The Next page and the server reference now say so. If your app rewrites a
-path to a guarded page or route handler, give each rewrite source a rule of its own inside the middleware's `matcher`,
-or check where the code runs: in the page and its server actions with `checkIamAccess`, and in a route handler with
-`withIamAccess`.
+**A Next middleware rule does not see where a rewrite goes, and never gates a server action.** Middleware runs before
+the rewrites in `next.config`, so a `/admin` rule does not cover the admin page that a rewrite serves at `/dashboard`,
+nor a route handler that a rewrite reaches. Nor does a rule guard a server action: Next runs an action posted to any
+page whose Server Components import its module, not only to its own page. The Next page and the server reference now
+say so. If your app rewrites a path to a guarded page or route handler, give each rewrite source a rule of its own
+inside the middleware's `matcher`, or check where the code runs: in the page with `checkIamAccess`, and in a route
+handler with `withIamAccess`. Check inside every server action with `checkIamAccess`, on the org or row it takes.

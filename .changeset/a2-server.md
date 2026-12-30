@@ -33,7 +33,10 @@ the new `allowStringActor: true` on the router, if `authorize` returns the subje
 
 After the upgrade, check your admin `authorize`. If it returns a string, return `{ id }` or set `allowStringActor`. If
 it returns a user entity of a class, such as an ORM row, or an object whose id sits in another field, set
-`getMutationActor` to pick the id, or return `{ id }`.
+`getMutationActor` to pick the id, or return `{ id }`. A router of your own built on `iamRunAdminAuthz` or
+`iamIsNameableActor` reads neither option from the router: pass `{ allowStringActor: true }` or `getMutationActor` as
+the fourth argument of `iamRunAdminAuthz`, or the second of `iamIsNameableActor`, or return `{ id }`, or every admin
+request answers 401.
 
 **The Express middleware applies a deny on a literal id in any case.** This is a security weakness that 6.0.0 has.
 Express serves a literal route such as `/users/export` in any case, so `/users/EXPORT` ran it, but the check read the
@@ -110,7 +113,8 @@ A one-argument `authorize` keeps working. If your gate checks the target, read i
 `/files/*`, Express 5's `/files/*rest`, Hono's `/files/*` and `/files/:path{.+}`, a Next `[...path]`, and a Nest `*`
 mid-path such as `files/*/raw`, the guard read only `params.id`, so the check ran with no id and a deny on
 `secret.txt` never fired. When the route names no `:id`, the guards now read the one part of it that spans segments,
-wherever it sits and whatever it is called. A route whose id the guard cannot read is refused through `onError`
+wherever it sits and whatever it is called. Under Express's `mergeParams`, a parent's `:id` beside a child route's own
+wildcard is refused rather than read, since it is not the part the handler acts on. A route whose id the guard cannot read is refused through `onError`
 instead of being checked with no id: two wildcards, a wildcard with text attached such as `/files/report-*`, a RegExp
 route, a list of routes that read differently, or a Hono `*` that does not end the route. If such a route answers 500
 after the upgrade, name its wildcard `id` or pass `getResourceId`. An Express guard mounted with `app.use` on a path

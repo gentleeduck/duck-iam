@@ -14,7 +14,9 @@ whether an operator may impersonate a user with no attributes, so no policy coul
 other. The admin router samples on the Express, Nest and Next pages checked only the session's role, which under
 impersonation is the target's. Support acting as an admin could call the admin routes and grant themselves admin.
 The impersonation sample now passes the roles the target holds, and a policy refuses targets that hold an admin
-role. Every admin `authorize` sample refuses an acting session. If you copied these samples, check both places.
+role. It loads the target before the start check and checks the stored id, not the spelling sent, and it asks again on
+every request while the session acts, since a grant that starts later, or a target promoted to admin, comes after the
+start check. Every admin `authorize` sample refuses an acting session. If you copied these samples, check both places.
 
 **A row looked up inside a claimed scope must have that org exactly.** The server pages, `SECURITY.md` and the
 production guide said to look a row up inside the org the request names and answer 404 when it is not there. A
