@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
 import { MAX_STORABLE_DEPTH } from '../../../shared/storable'
-import { hasIamErrorCode, type IamError, metaOf } from '../../errors'
+import { fail, hasIamErrorCode, type IamError, metaOf } from '../../errors'
 import type { AccessControl, IamPrimitives } from '../../types'
 import { type IamValidate, validatePolicy, validateRole } from '../../validate'
 import { IamEngine } from '../engine'
@@ -257,6 +257,38 @@ describe('engine.admin input validation', () => {
       const meta = await attributesParamInvalid(engine.admin.setAttributes('user-1', bag(200, 57)))
       expect(meta).toEqual({ count: 257, reason: 'too-many-keys' })
       expect(Object.keys(await adapter.getSubjectAttributes('user-1'))).toHaveLength(200)
+    })
+
+    // SECURITY: a bag already past the cap, stored before it or by a race, refused every call, so a write that takes
+    // access away, as `suspended: true` on a key it holds, or a clear, could not land.
+    it('on a bag already past the cap, writes a key it holds, and refuses only a new one', async () => {
+      const { adapter, engine } = buildEngine()
+      const stored = Object.fromEntries(Array.from({ length: 300 }, (_, i) => [`k${i}`, i]))
+      adapter.getSubjectAttributes = async () => ({ ...stored })
+      const write = vi.spyOn(adapter, 'setSubjectAttributes')
+
+      await engine.admin.setAttributes('user-1', { k5: 'suspended', k6: null })
+      const meta = await attributesParamInvalid(engine.admin.setAttributes('user-1', { k400: true }))
+      expect([write.mock.calls.length, meta]).toEqual([1, { count: 301, reason: 'too-many-keys' }])
+    })
+
+    // A bag the store cannot read is repaired by writing it; refused for the read, it could no longer be.
+    it('writes over a stored bag the store reads as corrupt, counting only the call', async () => {
+      const { adapter, engine } = buildEngine()
+      const read = adapter.getSubjectAttributes.bind(adapter)
+      const corrupt = fail('IAM_ATTRIBUTES_CORRUPT', { adapter: 'memory', reason: 'parse-failed', subjectId: 'user-1' })
+      adapter.getSubjectAttributes = vi.fn().mockRejectedValueOnce(corrupt).mockImplementation(read)
+
+      await engine.admin.setAttributes('user-1', { suspended: true })
+      expect(await adapter.getSubjectAttributes('user-1')).toEqual({ suspended: true })
+    })
+
+    it('CONTROL: refuses the call where the stored bag cannot be read for another reason', async () => {
+      const { adapter, engine } = buildEngine()
+      adapter.getSubjectAttributes = async () => {
+        throw new Error('connection reset')
+      }
+      await expect(engine.admin.setAttributes('user-1', { suspended: true })).rejects.toThrow('connection reset')
     })
 
     it('CONTROL: writes again, or clears, keys of a full bag', async () => {

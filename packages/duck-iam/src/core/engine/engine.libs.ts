@@ -3060,10 +3060,19 @@ export function createAdmin<
       assertOptionalNonEmptyStringParam('actor', opts?.actor)
       // SECURITY: the cap counted one call's keys, and the write merges, so calls of new keys grew one subject's bag
       // without bound, and every check of the subject walks it. The keys the bag holds after the merge are counted,
-      // a key cleared with `null` among them, as some stores keep it. Two writers at once can still pass it together.
-      const stored = await run((o) => adapter.getSubjectAttributes(subjectId, o), 'admin.getSubjectAttributes')
+      // a key cleared with `null` among them, as some stores keep it, and only a call that adds keys past the cap is
+      // refused: a bag already past it still takes writes to its keys and clears, as a `suspended: true`. A bag the
+      // store reads as corrupt counts as empty, so a write can repair it; the call's own keys are capped above. Two
+      // writers at once, or a read from a replica that lags, can still pass it together.
+      const stored = await run((o) => adapter.getSubjectAttributes(subjectId, o), 'admin.getSubjectAttributes').catch(
+        (err: unknown) => {
+          if (hasIamErrorCode(err, 'IAM_ATTRIBUTES_CORRUPT')) return {}
+          throw err
+        },
+      )
+      const held = Object.keys(stored ?? {}).length
       const count = new Set([...Object.keys(stored ?? {}), ...Object.keys(attrs)]).size
-      if (count > MAX_ATTRIBUTE_KEYS) {
+      if (count > MAX_ATTRIBUTE_KEYS && count > held) {
         throwIamError('IAM_ENGINE_ATTRIBUTES_PARAM_INVALID', { reason: 'too-many-keys', count })
       }
       await writeThenInvalidate(
