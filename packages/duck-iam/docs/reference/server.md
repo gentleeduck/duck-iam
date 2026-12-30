@@ -162,7 +162,7 @@ Every surface can be told. *How* differs, and the difference is the part worth r
 | `createIamSubjectCan` | 5th argument of the returned checker |
 | `engine.permissions()` | `attributes` on each check (see [`core-engine.md`](./core-engine.md) §3.4) |
 
-Values must be `AttributeValue`: `null` means absent, `undefined` is rejected.
+Values must be `AttributeValue`. `null` and `undefined` both read as absent, as a missing key does.
 
 It stays opt-in because supplying attributes costs the load the guard exists to skip. Without the callback the guard remains the coarse gate on type, id and scope, and the attribute-dependent rule belongs in `engine.can(...)` after the fetch. `src/server/__tests__/guard-resource-attributes.test.ts` puts all eight surfaces through one archived-post policy and pins both halves: the default lets the read through, the supplied attributes refuse it, and a control shows the deny is the engine's rather than any integration's.
 
@@ -184,7 +184,7 @@ The id is the other half of the same request, and it is easier to get wrong beca
 
 Three things follow from that table.
 
-On a nested route the default names the wrong row. `/orgs/:id/posts/:postId` guarded with `iamGuard(engine, 'read', 'post')` sends the **org's** id as `resource.id`, so a rule like "deny reading post `42`" is answered about an org that happens to be numbered differently, and an ownership rule comparing `resource.id` to something the subject owns compares the wrong two things. Name the param: `{ getResourceId: (req) => req.params.postId }`.
+On a nested route the default names the wrong row. `/orgs/:id/posts/:postId` guarded with `iamGuard(engine, 'read', 'post')` sends the **org's** id as `resource.id`, so a rule like "deny reading post `42`" is answered about an org that happens to be numbered differently, and an ownership rule comparing `resource.id` to something the subject owns compares the wrong two things. Name the param: `{ getResourceId: (req) => iamResourceIdOf(req.params?.postId) }`. `req.params` is optional on the guard's request type, hence the `?.`.
 
 In Next.js middleware there is no id at all unless you extract one. `createIamNextMiddleware` matches a path prefix and knows the rule's `resource`, not which instance the path names, so a rule reading `resource.id` silently sees none, the same fail-open shape as an attribute rule with no `getResourceAttributes`. It has no default because only the rule's own path shape says which segment is the id.
 
@@ -192,11 +192,13 @@ A catch-all route, `/files/*id` in Express 5 or `[...id]` in Next, hands over th
 
 Nest's `@Get('files/*')` hands over the path without an `id`. On Fastify it is the text `params['*']`. On Express 5, Nest's `LegacyRouteConverter` renames the route `/files/{*path}`, the name its own warning recommends, and a trailing `+` `/files/*path`, so the path is the list `params.path`. Before 6.0.1 the Nest guard checked such a route with no id at all on either platform, and a deny on `secret.txt` never fired. Its default now reads the wildcard when the route names no `:id` (`wildcardOf`), through the same `resourceIdOf`: `params['*']`, else the one wildcard of the matched template (`request.route.path`), read by `wildcardIdOf` in `src/shared/resource-id.ts`, wherever it sits and whatever it is called (`{*path}`, `*path9` for a `*` Nest renamed mid-path, `*rest`), or Express 4's unnamed `*` as `params[0]`. The Express guard uses the same `wildcardIdOf` on `req.route.path`, and the Hono guard reads the path past the segments before a trailing `/*` of the running route (`wildcardIdOf` in `server/hono`). `wildcardIdOf` also reads a parameter whose own pattern can match a `/` (`:path(.+)`, judged by `iamPatternMayMatchSlash`, which errs towards yes), a list of routes whose entries all name the wildcard the same, and, with no route, a lone list among the params; with no route any other own param is refused, since a mount's template is not on the request. The Hono guard splits a route path as Hono's `splitRoutingPath` does, so a pattern such as `{[a-z]{2}.+}` is read whole, and refuses a parameter name with a `*` or a `?` in it (`:path*`), which the default router and `hono/tiny` match differently. A `?` that ends the route makes its last parameter optional, as Hono reads it. The Hono guard reads a `:name{pattern}` whose pattern can match a `/` the same way, and the Next `withIamAccess` default reads the one catch-all list of any name (`catchAllIdOf`). A template with two parts that span segments, a wildcard with text attached (`/files/report-*`), an Express 4 `*` beside an unnamed group, an Express 4 named one other than `:id(*)`, an unnamed group that can match a `/`, a list of routes that read differently, a RegExp route, a numbered or list parameter the template does not account for, a Hono `*` that does not end the route, or a Hono request whose running route cannot be found throws `IAM_VALIDATION_FAILED`, so the request is refused through `onError` rather than checked with no id. A parameter that is merely called `path`, such as `/files/:path`, is no wildcard and is not read. The bare `/files/` gives `''` on Fastify and no `path` on Express, which names no file: it is no id.
 
+The default reads the id only from a route it can show is the one running the guard, and refuses the request through `onError` otherwise, never checking it with no id. On Express that route holds the guard in its stack, every parameter of its template is in `req.params`, and a wildcard it reads matched something or is one the route requires. A guard mounted with `app.use`, as in front of `express.static`, runs on no route of its own, and the handler below the mount may open any part of the path, so such a guard needs `getResourceId`. A route that an earlier one left on `req.route`, an optional wildcard that matched nothing, as `/files{/*rest}` for `/files`, and a list of routes with a wildcard are refused the same way. On Hono, a guard whose pattern spans segments is refused when any route other than its twin, the same method, pattern and base path, follows it in the match, so `app.use('/posts/*', guard)` in front of `/posts/:id/comments` needs `getResourceId` too. Nest refuses `:id` beside a wildcard that matched something, as `files/:id/*`, and `withIamAccess` refuses `[id]` beside a catch-all that matched something. Up to 6.0.0 these were checked with the stale route's id, a made-up one or none.
+
 The default refuses a path that names a file in more than one way through its slashes and dots: an empty, `.` or `..` segment, or a `\`. `path.join` opens `x/../secret` as `secret`, and `path.resolve` opens `/secret` from the root, while a deny on `secret` sees neither. That holds for a plain `:id` as well, because Express, Nest and Hono decode a `%2F` in it into a `/`. `resourceIdOf` throws `IAM_VALIDATION_FAILED` before the attribute loader runs, so the check goes to `onError`. `@gentleduck/iam/server/generic` exports it as `iamResourceIdOf`, for a `getResourceId` of the app's own, which the guards pass on as it is: without it, a parameter of another name skips the refusal.
 
 Only the route's own `id` is joined. What a `getResourceId` of yours returns is passed on as it is, because a list there can also be a query parameter or a body field that was sent twice. Joined, `?id=42&id=1` would be the post `42/1`, which nothing denies, while the handler may read the first of the two. So join another catch-all parameter yourself. It is the path as the caller wrote it, too, and only the default refuses the paths above: in your own `getResourceId`, `secret/`, `/secret` and `x/../secret` are other ids than `secret`, so where the handler opens the same file for all of them, make one id out of them first.
 
-Neither the default nor `iamResourceIdOf` knows the file system. Where it ignores case, as macOS and Windows do, and Linux mounts such as a CIFS share, a vfat or exFAT disk, an ext4 casefold folder or a folder Docker mounts from a Mac, `SECRET.txt` and `secret.txt` are one file and two ids, in the default as in your own `getResourceId`, and a deny on the one misses the other. macOS ignores Unicode normalization as well, so `café.txt` written with a combining accent is a second id for the one written with `é`. Lower-casing misses what the file system folds: APFS opens `secret.txt` for `ſecret.txt`, written with a long s. Key such rules on the file's record id, or on its real path relative to the root the files are served from, with each name spelled as the disk stores it. `fs.realpathSync.native` gives that spelling on macOS and Windows, where it asks the file system for each name. On Linux it keeps each name as the request spelled it, so also refuse a name that `fs.readdirSync` does not list for its directory, as the sample in the server overview does. A hard link is a second real path for the same file, so where the tree can hold hard links, only the record id is one id per file.
+Neither the default nor `iamResourceIdOf` knows the file system. Where it ignores case, as macOS and Windows do, and Linux mounts such as a CIFS share, a vfat or exFAT disk, an ext4 casefold folder or a folder Docker mounts from a Mac, `SECRET.txt` and `secret.txt` are one file and two ids. So the default checks an id with an upper-case letter twice, as sent and in lower case, each with the attributes `getResourceAttributes` loads for that id, and both must allow: a rule on such a file must name it in lower case. A loader that throws refuses the request. macOS ignores Unicode normalization as well, so `café.txt` written with a combining accent is the file written with `é`, and lower-casing misses what the file system folds: APFS opens `secret.txt` for `ſecret.txt`, written with a long s. So the default refuses an id that holds a character some file systems drop (a default-ignorable or format character, such as a zero-width joiner, a byte order mark or a soft hyphen), or that folding (NFKC, then lower, upper and lower case, then NFC, again) does not settle on its plain lower case within four rounds. What your own `getResourceId` returns, through `iamResourceIdOf` or not, is checked once, as given, and none of this applies to it. Key such rules on the file's record id, or on its real path relative to the root the files are served from, with each name spelled as the disk stores it. `fs.realpathSync.native` gives that spelling on macOS and Windows, where it asks the file system for each name. On Linux it keeps each name as the request spelled it, so also refuse a name that `fs.readdirSync` does not list for its directory, as the sample in the server overview does. A hard link is a second real path for the same file, so where the tree can hold hard links, only the record id is one id per file.
 
 `src/server/__tests__/guard-resource-id.test.ts` drives all five surfaces against one policy denying post `42`: the default refuses it on `/posts/:id`, lets it through when the route calls the param `:postId`, and refuses it again once `getResourceId` names that param. It refuses it as well when the id comes as the list `['42']`.
 
@@ -216,18 +218,29 @@ The scope is the fourth dimension of the request, alongside action, resource typ
 
 The fixed scope wins wherever both are given, so an existing `{ scope: 'admin' }` keeps its meaning and `getScope` is the fallback for routes that do not name one.
 
-Running unscoped is not neutral. A scoped assignment — `assignRole('u1', 'editor', { scope: 'org-1' })` — only enriches the subject when the request carries a matching scope, so the grant does not apply and the check fails closed. A rule conditioned on `scope` is the other direction: the field resolves to `null`, the condition does not match, and a **deny** in that shape silently never fires. On the canonical multi-tenant route, `/orgs/:orgId/posts/:id`, the tenant is right there in the path and the guard has to be told to read it:
+Running unscoped is not neutral. A scoped assignment — `assignRole('u1', 'editor', { scope: 'org-1' })` — only enriches the subject when the request carries a matching scope, so the grant does not apply and the check fails closed. A rule conditioned on `scope` is the other direction. A condition that needs a value is false with no scope, so a **deny** in that shape silently never fires. A negated one (`neq`, `nin`, `not_contains`, `not_exists`) is true with no scope, so an allow written that way, such as `scope neq 'org-1'`, lets an unscoped request through: pair it with `exists('scope')`. On the canonical multi-tenant route, `/orgs/:orgId/posts/:id`, the tenant is right there in the path and the guard has to be told to read it:
 
 ```ts
 app.delete('/orgs/:orgId/posts/:postId', iamGuard(engine, 'delete', 'post', {
-  getResourceId: (req) => req.params.postId,
-  getScope: (req) => req.params.orgId,
-}), handler)
+  getResourceId: (req) => iamResourceIdOf(req.params?.postId),
+  getScope: (req) => req.params?.orgId,
+  // The post is looked up inside the org the path names, and its own org must be that text exactly.
+  getResourceAttributes: async (_req, { resourceId, scope }) => {
+    const found = resourceId && scope ? await posts.find({ orgId: scope, id: resourceId }) : null
+    const post = found?.orgId === scope ? found : null
+    return { ownerId: post?.ownerId ?? null }
+  },
+}), async (req, res) => {
+  const post = await posts.find({ orgId: req.params.orgId, id: req.params.postId })
+  if (!post || post.orgId !== req.params.orgId) return res.status(404).json({ error: 'Not found' })
+  await posts.remove(post.id)
+  res.json({ deleted: post.id })
+})
 ```
 
 `ctx.scope` on `getResourceAttributes` is the resolved scope, so an attribute loader can fetch the row from the right tenant.
 
-A scope the request names, `:orgId` in the path, a header such as `x-org-id`, a query or a body field, is only a claim. The client picks it, and it picks one where it holds a role. So the record must belong to the scope it is checked in. The guards name the record by its id and never load it, so they cannot see which tenant it is in, and a role in one tenant passes the check for a row of another. Look the row up inside `ctx.scope`, in `getResourceAttributes` and in the handler, and answer 404 when it is not there. Or return the row's own tenant from `getResourceAttributes` and deny in a policy when it differs from `$scope`: a row with no tenant is denied too. Taking the scope from the session keeps the client from naming it, and the record must still be in it.
+A scope the request names, `:orgId` in the path, a header such as `x-org-id`, a query or a body field, is only a claim. The client picks it, and it picks one where it holds a role. So the record must belong to the scope it is checked in. The guards name the record by its id and never load it, so they cannot see which tenant it is in, and a role in one tenant passes the check for a row of another. Look the row up inside `ctx.scope`, in `getResourceAttributes` and in the handler, compare its own org with the scope exactly, as text, and answer 404 when it is not there or differs: a column that ignores case or trims finds the row for another spelling of the org, such as `ACME`, where a ban held in `acme` does not apply. Or return the row's own tenant from `getResourceAttributes` and deny in a policy when it differs from `$scope`: a row with no tenant is denied too. Taking the scope from the session keeps the client from naming it, and the record must still be in it.
 
 `src/server/__tests__/guard-scope.test.ts` drives all five surfaces against one policy denying scope `org-1`: unscoped the deny misses, `getScope` reading `:orgId` fires it, a fixed `scope` still works, and a fixed scope beats `getScope`.
 
@@ -249,8 +262,10 @@ const app = express()
 app.use(express.json())
 app.use(session())                       // whatever populates req.user
 
-// A) Blanket check on every request: action from the method, resource from the path.
-app.use(iamAccessMiddleware(engine, {
+// A) Blanket check on every request under /api: action from the method, resource from the path below the mount.
+// It reads `/api/posts/1` as the type `posts`, so a role or policy written on `post` never applies here: name
+// resources as the paths name them, or pass `getResource`.
+app.use('/api', iamAccessMiddleware(engine, {
   getUserId: (req) => req.user?.id ?? null,
   // env.ip is undefined unless you say which hop is the client:
   getEnvironment: (req) => ({ ...iamExtractEnvironment(req), ip: trustedClientIp(req) }),
@@ -260,17 +275,22 @@ app.use(iamAccessMiddleware(engine, {
 app.delete('/posts/:id', iamGuard(engine, 'delete', 'post'), deletePost)
 app.post('/admin/users', iamGuard(engine, 'manage', 'user', { scope: 'admin' }), createUser)
 
-// C) The admin API. `authorize` is mandatory; construction throws without it.
-app.use('/api/access-admin', iamAdminRouter(engine, {
-  // An impersonated session belongs to the target: refuse it, since no policy runs before `authorize`.
-  authorize: (req) => (req.user?.role === 'admin' && !req.user.actingAs ? { id: req.user.id } : false),
+// C) The admin API, outside /api, so the blanket check does not run on it first. `authorize` is mandatory;
+// construction throws without it. It reads and writes the whole store, so it is for platform admins only.
+app.use('/access-admin', iamAdminRouter(engine, {
+  // Ask the engine, with no scope, so a suspension or a ban on the admin applies and an org admin is refused. An
+  // impersonated session belongs to the target, so refuse it: no policy runs before `authorize`.
+  authorize: async (req) =>
+    req.user && !req.user.actingAs && (await engine.can(req.user.id, 'manage', { type: 'access-admin', attributes: {} }))
+      ? { id: req.user.id }
+      : false,
   onAdminMutation: (e) => auditLog.write(e),
 })(Router))
 ```
 
 `iamAccessMiddleware` (`src/server/express/index.ts`) defaults: `getUserId` reads `req.user?.id`, `getResource` is `iamDefaultResource(req.path)`, refusing a type with an upper-case letter (Express serves `/ADMIN/1` from `/admin/:id`, and a router made with `express.Router()` ignores case even when the app sets `case sensitive routing`) and checking an id with an upper-case letter once more in lower case, where both must allow (`canInEitherCase`, which `canFolding` runs on the synchronous path and on the one that awaits an async extractor's answer: Express serves the literal route `/users/export` for `/users/EXPORT`, and the middleware runs before the route is matched, so it can neither tell a literal segment from a `:id` nor see how the route spells its literal; a rule on a literal id must be written in lower case, a literal route is better guarded with `iamGuard`, and an allow tied to one mixed-case id needs a `getResource` of the app's own, which turns the second check off), `getAction` is `iamActionForMethod(req.method)`, `getEnvironment` is `iamExtractEnvironment`, `onDenied` is 403 `{error:'Forbidden'}`, `onError` is 500 `{error:'Internal server error'}`. No user → 401 `{error:'Unauthorized'}` before the engine is consulted. Allowed → `next()`.
 
-`iamGuard` is the same shape with `action` and `resourceType` fixed and the resource id read from `req.params?.id`. Its options are four of the middleware's, `getUserId`, `getEnvironment`, `onDenied` and `onError`, plus `scope`, `getScope`, `getResourceId` and `getResourceAttributes` (§2.6 to §2.8).
+`iamGuard` is the same shape with `action` and `resourceType` fixed and the resource id read from `req.params?.id`, or the route's wildcard, of the route running the guard; mounted with `app.use` it has no such route and needs `getResourceId` (§2.7). Its options are four of the middleware's, `getUserId`, `getEnvironment`, `onDenied` and `onError`, plus `scope`, `getScope`, `getResourceId` and `getResourceAttributes` (§2.6 to §2.8).
 
 In TypeScript the gates need a cast where they are mounted: `iamGuard(engine, 'delete', 'post') as unknown as RequestHandler`. The package does not depend on Express, so `Req`, `Res` and `ExpressRouterLike` are its own small types, and Express's `Request` is not assignable to `Req`. The examples here leave the cast out; it changes nothing at runtime.
 
@@ -288,7 +308,7 @@ Three express-specific decisions:
   `proceed-runs-outside-the-guard.test.ts` runs the same assertion against all
   three adapters.
 - **`onError` is not handed `next`.** It used to be, and the obvious handler to write with it — `(err, req, res, next) => next()` — resumes the request with no decision made, i.e. fails open on the exact path where the decision could not be computed. `iamGuard`'s default was also `next(err)`, which with no app error handler and `NODE_ENV !== 'production'` makes finalhandler write `err.stack` into the response body. Both now answer a fixed 500. `src/server/__tests__/cross-adapter.test.ts` asserts `onError.mock.calls[0].length === 3`.
-- **Every hook is awaited and caught.** `onDenied`, `onError` and the admin router's `onUnauthorized` and `onError` go through `hookFailure` (`src/server/express/index.ts`). Up to 6.0.0 they were called without either: Express 4 ignores the promise a middleware returns, so a hook that threw stopped the process under Node's default rule for an unhandled rejection, and on Express 5 an `async` hook that rejected did the same, since nothing awaited it. A failing `onDenied` or `onUnauthorized` now hands its error to `onError`, as the gate's own errors go there, and a failing `onError` gets the default 500, its error logged. When `onError` is the default (`defaultOnError`), the hook's error is logged first, as `iamHookOr` logs a hook that throws on Hono and Next; otherwise a broken hook is a 500 nobody can explain. An `onError` the app passes gets the error instead, and nothing is logged. The gate's own errors are not logged on the default either. A hook that fails after it answered keeps its answer. One that fails halfway through it, with the headers sent and the response not ended, has the response destroyed (`answeredBeforeFailing`): ending it would pass the half-written body off as a complete answer, and leaving it would keep the client waiting. The error never goes to `next(err)`, for the stack trace finalhandler would print. What a hook or an extractor throws becomes an `Error` through `toError` (`src/core/errors/normalize.ts`), which never throws: a value `String()` cannot turn into text, such as an object with no prototype, or one `instanceof` cannot read, such as a Proxy whose `getPrototypeOf` throws, becomes an `Error` that reads `a value that cannot be turned into text`. Up to 6.0.0 the conversion threw again inside the gate's catch, and on Express 4 that stopped the process. The Hono, Next and Nest gates and `iamRunAccessCheck` convert with it too, so their `onError` gets that `Error` rather than being skipped. `hookFailure` hands the error on boxed, as `{ error }`, because an async function's answer is resolved as a promise is: an `Error` that is also a thenable, returned as it is, was adopted, so one whose `then` threw rejected the gate, one whose `then` never called back left the request open, and one whose `then` resolved to `undefined` read as a hook that had answered nothing. Each now gets the default 500 at once.
+- **Every hook is awaited and caught.** `onDenied`, `onError` and the admin router's `onUnauthorized` and `onError` go through `hookFailure` (`src/server/express/index.ts`). Up to 6.0.0 they were called without either: Express 4 ignores the promise a middleware returns, so a hook that threw stopped the process under Node's default rule for an unhandled rejection, and on Express 5 an `async` hook that rejected did the same, since nothing awaited it. A failing `onDenied` or `onUnauthorized` now hands its error to `onError`, as the gate's own errors go there, and a failing `onError` gets the default 500, its error logged. When `onError` is the default (`defaultOnError`), the hook's error is logged first, as `iamRefusalHookOr` (`src/shared/hook-answer.ts`) logs a throwing `onDenied` or `onUnauthorized` on Hono and Next; otherwise a broken hook is a 500 nobody can explain. An `onError` the app passes gets the error instead, and nothing is logged. The gate's own errors are not logged on the default either. A hook that fails after it answered keeps its answer. One that fails halfway through it, with the headers sent and the response not ended, has the response destroyed (`answeredBeforeFailing`): ending it would pass the half-written body off as a complete answer, and leaving it would keep the client waiting. The error never goes to `next(err)`, for the stack trace finalhandler would print. What a hook or an extractor throws becomes an `Error` through `toError` (`src/core/errors/normalize.ts`), which never throws: a value `String()` cannot turn into text, such as an object with no prototype, or one `instanceof` cannot read, such as a Proxy whose `getPrototypeOf` throws, becomes an `Error` that reads `a value that cannot be turned into text`. Up to 6.0.0 the conversion threw again inside the gate's catch, and on Express 4 that stopped the process. The Hono, Next and Nest gates and `iamRunAccessCheck` convert with it too, so their `onError` gets that `Error` rather than being skipped. `hookFailure` hands the error on boxed, as `{ error }`, because an async function's answer is resolved as a promise is: an `Error` that is also a thenable, returned as it is, was adopted, so one whose `then` threw rejected the gate, one whose `then` never called back left the request open, and one whose `then` resolved to `undefined` read as a hook that had answered nothing. Each now gets the default 500 at once.
 - **A hook that answers nothing gets the default answer, a second later.** A hook may answer after it returns: Express 5's `res.render` always calls back on a later tick, and code that answers from a callback does so later still. Until it answers, it cannot be told from one that only logs. So `answerIfSilent` waits up to `LATE_ANSWER_MS` (1000) for the response's `'finish'` or `'close'`, then sends 403, 401 or 500 for the hook's outcome if nothing has gone out and the client is still there, as `iamHookOr` does on Hono and Next. Up to 6.0.0 such a hook left the request open. Answering at once instead would make a late answer throw `ERR_HTTP_HEADERS_SENT` outside any promise chain, which stops the process. A response that does not report `headersSent` is never answered for. A file is found, and a view rendered, only after the call returns, so one a hook started near the end of the second could come after the default went out, and Express would then refuse the file, or hand a view it cannot find to its error handler, and close the connection. `answerThrough` and `answerError` therefore note a call to `sendFile`, `download`, `sendfile` or `render` from the moment they run the hook (`noteDeferredAnswers`), so one the hook makes before it returns counts too, and `answerIfSilent` gives it one more `LATE_ANSWER_MS` before it sends the default. Only refused requests go through them, so an allowed check pays nothing for it. A file or a view that takes longer than that still loses its answer to the default: Express aborts the file, whose callback gets `Request aborted`, and hands a view it cannot find to its error handler, which closes the connection.
 - **A late answer cannot stop the process.** Whenever the gate or `onError` answers for a hook, `dropLateAnswers` wraps that response's `setHeader`, `appendHeader`, `setHeaders`, `removeHeader` and `writeHead` (which Node makes throw once the headers are sent), `write` and `end` (which emit an `'error'` nothing listens for once the response has ended), and Express's `sendFile`, `download`, Express 4's deprecated `sendfile`, and `render` (`DEFERRED_METHODS`). The three file methods read `headersSent` themselves, and `render` hands on a view it cannot find. Either error goes to the callback, or without one to Express's error handler, which destroys the socket once the headers are out, so the next request on a kept-alive connection fails. A call Node or Express would refuse is dropped and logged once with `console.warn`; every other call goes through unchanged, so a hook that answers in time is untouched. The callback of a dropped file method or `render` is called on a microtask with no error, and for `render` no HTML, since one that passed an error on to `next` would reach that handler after all. One that throws, or answers a promise that rejects, is logged with `console.error`: nothing else awaits it, and either would stop the process. An error a hook's own timer throws is out of reach. One such is `stream.pipeline(source, res, callback)` called after the gate answered: the response is finished, so it throws `ERR_STREAM_UNABLE_TO_PIPE` at once, and the `stream/promises` form rejects with it. Up to 6.0.0 no default was sent, so a late stream still went out. Starting the stream in time is not enough either: `awaitingAnswer` reads `headersSent`, which a stream sets with its first chunk, so one whose first chunk comes after `LATE_ANSWER_MS` gets the default, and its pipeline ends with `ERR_STREAM_PREMATURE_CLOSE`. The `stream/promises` form rejects with it, and nothing catches that rejection unless the hook awaits or catches the promise. A hook that streams must send its headers within `LATE_ANSWER_MS`, as `res.flushHeaders()` before the pipe does, or await the pipeline in an `async` hook, which the gate waits for, and must check `res.writableEnded` before a stream it starts later, as the Express integration page says.
 - **Nothing follows an answer the app sent itself.** An extractor, a CSRF check, `authorize`, `getMutationActor` or a middleware in front, such as a request timeout, may answer the request through `res` or `req.res`. `answeredAlready` reads `headersSent` after each of them: then the gates send no 401, run no `onDenied` and call no `next()`, and the admin router runs no operation and sends no second answer, whatever `authorize` returned. `onError` still runs, since it reports as well. The first time at each place a `console.warn` says so. It reads `headersSent`, not `awaitingAnswer`, so a client that left before an allowed check still gets its write. Up to 6.0.0 the gates wrote their 401 anyway, which on Express 4 threw outside anything that catches and stopped the process, and an `authorize` that answered 403 and named the caller let the write run. Nest's admin operations and guard read `req.res` the same way on Express.
@@ -301,27 +321,34 @@ Three express-specific decisions:
 import { Hono } from 'hono'
 import { iamAccessMiddleware, iamGuard, iamBindAdminRouter } from '@gentleduck/iam/server/hono'
 
-const app = new Hono<{ Variables: { userId: string } }>()
+const app = new Hono<{ Variables: { userId: string; actingAs?: string } }>()
 
-// Upstream auth middleware must call c.set('userId', ...). Nothing else is read.
+// Upstream auth middleware must call c.set('userId', ...). Nothing else is read by the gates.
 app.use('*', async (c, next) => {
   const session = await readSession(c)
-  if (session) c.set('userId', session.userId)
+  if (session) {
+    c.set('userId', session.userId)
+    if (session.actingAs) c.set('actingAs', session.actingAs)
+  }
   await next()
 })
 
-// Either one middleware for a mount. It reads `/api/posts/1` as the type `posts`, so name resources as the
-// paths name them, or pass `getResource`, or every request is refused.
+// Either one middleware for a mount. It reads `/api/posts/1` as the type `posts`, so a role or policy written on
+// `post` never applies here: name resources as the paths name them, or pass `getResource`.
 app.use('/api/*', iamAccessMiddleware(engine))
 
 // Or a guard per route, which names the type itself. On a route under both, each must allow.
 app.delete('/posts/:id', iamGuard(engine, 'delete', 'post'), deletePost)
 
+// The admin router reads and writes the whole store, so it is for platform admins only, outside /api.
 const admin = new Hono()
 iamBindAdminRouter(admin, engine, {
-  authorize: (c) => {
-    const user = c.get('adminUser')
-    return user ? { id: user.id } : false
+  // Ask the engine, with no scope, so a suspension or a ban on the admin applies and an org admin is refused, and
+  // refuse a session acting as someone else.
+  authorize: async (c) => {
+    const userId = c.get('userId')
+    if (typeof userId !== 'string' || c.get('actingAs')) return false
+    return (await engine.can(userId, 'manage', { type: 'access-admin', attributes: {} })) ? { id: userId } : false
   },
   onAdminMutation: (e) => auditLog.write(e),
 })
@@ -377,14 +404,24 @@ class IamGuard implements CanActivate {
   // The engine is captured once; `canActivate` is the returned closure.
   canActivate = iamNestAccessGuard(engine, {
     getUserId: (req) => req.user?.id ?? req.session?.identityId ?? null,
-    // The tenant the session is in, not one the request names (§2.8).
-    getScope: (req) => (typeof req.session?.tenantId === 'string' ? req.session.tenantId : undefined),
+    // The tenant the session is in, not one the request names (§2.8). A numeric id is sent as text, and a session
+    // with no tenant fails the request: `undefined` would run the check unscoped, past a ban held in the tenant.
+    getScope: (req) => {
+      const tenantId = req.session?.tenantId
+      if (typeof tenantId === 'number') return String(tenantId)
+      if (typeof tenantId !== 'string' || tenantId === '') throw new Error('the session names no tenant')
+      return tenantId
+    },
   })
 }
 
 @UseGuards(IamGuard)
 @Controller('posts')
 class PostsController {
+  // Above `:id`, which Nest would otherwise match first for `/posts/health`.
+  @Get('health')
+  health() { return { ok: true } }  // NO decorator — see §5.3
+
   @Get(':id')
   @IamAuthorize({ action: 'read', resource: 'post' })
   find(@Param('id') id: string) { /* ... */ }
@@ -392,9 +429,6 @@ class PostsController {
   @Delete(':id')
   @IamAuthorize({ infer: true })   // action from DELETE, resource from the route
   remove(@Param('id') id: string) { /* ... */ }
-
-  @Get('health')
-  health() { return { ok: true } }  // NO decorator — see §5.3
 }
 ```
 
@@ -406,7 +440,12 @@ The admin API is a record of handlers rather than a router, because Nest owns ro
 @Controller('admin')
 class IamAdminController {
   private h = createIamAdminOperations(engine, {
-    authorize: (req) => (req.user?.role === 'admin' ? { id: req.user.id } : false),
+    // Ask the engine, with no scope, so a suspension or a ban on the admin applies and an org admin is refused.
+    // An impersonated session belongs to the target, so refuse it.
+    authorize: async (req) =>
+      req.user && !req.user.actingAs && (await engine.can(req.user.id, 'manage', { type: 'access-admin', attributes: {} }))
+        ? { id: req.user.id }
+        : false,
     onAdminMutation: (e) => auditLog.write(e),
   })
 
@@ -421,6 +460,11 @@ class IamAdminController {
   @Delete('subjects/:id/roles/:roleId')
   revokeRole(@Req() req, @Param('id') id: string, @Param('roleId') roleId: string) {
     return this.h.revokeRole(req, id, roleId)
+  }
+
+  @Delete('subjects/:id/roles/:roleId/scopes/:scope')
+  revokeScopedRole(@Req() req, @Param('id') id: string, @Param('roleId') roleId: string, @Param('scope') scope: string) {
+    return this.h.revokeScopedRole(req, id, roleId, scope)
   }
 }
 ```
@@ -448,26 +492,29 @@ The decorator writes the metadata **twice**: through `Reflect.defineMetadata(IAM
 | `scope` | `string?` | Wins over the guard's `getScope`. |
 | `infer` | `boolean?` | When `true`, action comes from the HTTP method and resource from the route. |
 
-Reading order in `getHandlerMeta` (`src/server/nest/index.ts`): if `'__accessMeta' in handler`, which walks the prototype chain of the handler function, take that; otherwise consult `Reflect.getMetadata`. A function whose own prototype carries `__accessMeta` is decided by it, and the reflect entry is not read. The walk does not reach a base class: a subclass method that overrides a decorated one is a new function whose prototype is `Function.prototype`, so it carries no metadata and is allowed unless it has its own `@IamAuthorize`. Nest registers a route for such an override only when it repeats the route decorator, so repeat `@IamAuthorize` there too.
+Reading order in `getHandlerMeta` (`src/server/nest/index.ts`): if `'__accessMeta' in handler`, which walks the prototype chain of the handler function, take that; otherwise consult `Reflect.getMetadata`. A function whose own prototype carries `__accessMeta` is decided by it, and the reflect entry is not read. The walk does not reach a base class: a subclass method that overrides a decorated one is a new function whose prototype is `Function.prototype`, so it carries no metadata and is allowed unless it has its own `@IamAuthorize`. Nest registers a route for such an override only when it repeats the route decorator, so repeat `@IamAuthorize` there too. A handler that carries neither, because a decorator above `@IamAuthorize` wrapped the method in a new function and copied none of its metadata, gets what `@IamAuthorize` gave the method at its place on the controller (`lostMetaOf`); up to 6.0.0 it was read as undecorated and ran unchecked. A wrapper that put a requirement of its own on the new function makes two requirements, which the guard denies (§5.3).
 
 ### 5.3 What happens with no metadata — and with unreadable metadata
 
 These are two different answers, and conflating them was a live bypass.
 
 ```ts
-const { meta, present } = getHandlerMeta(handler)
+const { meta, present } = getHandlerMeta(handler, controller)
 if (!present) return true            // No @IamAuthorize decorator: allow.
-if (meta === undefined) return onError(new Error('...not readable...; denying.'), request)
+// `refuses` tells onError, then denies, whatever onError answers.
+if (meta === undefined) return refuses(new Error('...not readable...; denying.'), request)
 ```
 
 - **No decorator → the guard returns `true`.** An undecorated controller method is not this package's business. `@Get('health') health()` above is unguarded, and that is by design: the guard is opt-in per handler even when applied globally with `@UseGuards`. This is the case people get wrong. Applying `iamNestAccessGuard` app-wide does **not** protect anything; it protects exactly the handlers carrying `@IamAuthorize`. A handler that loses its decorator in a refactor becomes public with no error, no log, and no failing test unless one is written for that route specifically.
 - **`undefined` counts as absent.** That is what an unset reflect key answers, and it is indistinguishable from no decorator.
-- **Present but unreadable → deny, through `onError`.** `null`, `false`, `0`, `''`, a string, a number, an array, `{action: 1}`, `{resource: {}}`, `{scope: 7}`, `{infer: 'true'}` and `{infer: 1}` are all refused, and the engine is never consulted. Previously the guard's `if (!meta) return true` could not tell "no decorator" from "decorator carrying `null`", so a broken decorator opened the route instead of closing it; and a `scope` arriving as a number went straight into `engine.can` as the tenant to answer for. The refusal is routed through `onError` so an operator sees which handler is broken rather than hunting a silent 403 — the message contains `@gentleduck/iam:nest`. `src/server/nest/__tests__/nest-authorize-meta-validation.test.ts` is the whole table.
+- **Present but unreadable → deny, whatever `onError` answers.** `null`, `false`, `0`, `''`, a string, a number, an array, `{action: 1}`, `{resource: {}}`, `{scope: 7}`, `{infer: 'true'}` and `{infer: 1}` are all refused, and the engine is never consulted. Previously the guard's `if (!meta) return true` could not tell "no decorator" from "decorator carrying `null`", so a broken decorator opened the route instead of closing it; and a `scope` arriving as a number went straight into `engine.can` as the tenant to answer for. The refusal is reported to `onError` so an operator sees which handler is broken rather than hunting a silent 403 — the message contains `@gentleduck/iam:nest` — but its answer is not taken. Up to 6.0.0 it was, so an `onError` that answers `true`, to let requests through while a store is down, let every request to such a route through, signed-out ones included. `src/server/nest/__tests__/nest-authorize-meta-validation.test.ts` is the whole table.
+
+  The guard refuses the same way, whatever `onError` answers: `duck-iam:authorize` metadata set on the controller class, as `@SetMetadata` sets it, which the guard does not read; a handler with two requirements, its `@IamAuthorize` and metadata a decorator above it set; a decorated handler on a context other than HTTP, such as a microservice, a gateway or GraphQL, where the request is not a request; and a request it refuses on reading, `IAM_VALIDATION_FAILED` for the request, such as a route id it cannot check, from the default reader, `iamResourceIdOf` or the engine.
 
   Up to 6.0.0 `isAuthorizeMeta` took an array for an object: `[]` read as `{}` and was denied without `onError`, and `Object.assign(['x'], { action, resource })` was checked as that object. It now refuses `Array.isArray` first.
 - **One `@IamAuthorize` per handler.** TypeScript applies stacked decorators to the one descriptor, bottom first, and each wrote over the last, so only the top one was checked. The decorator now throws `IAM_SERVER_OPTION_INVALID` (`option: 'meta'`, `reason: 'decorated-twice'`) when the handler already carries metadata as the guard reads it (`rawHandlerMeta`: its `__accessMeta`, else the Reflect entry), at class definition. The Reflect entry counts so that a logging or caching decorator between the two, which wraps the method and copies its Reflect metadata onto the new function, does not hide the first. An override in a subclass is another function and takes its own.
 
-`isAuthorizeMeta` is deliberately permissive about *extra* keys — a caller adding their own annotation is not refused — and strict about the four the guard reads. A near miss of one of the four (`metaNearMiss`: one letter away in any case, such as `actions` or `Action`, or `type` and `resourceType` for `resource`) is refused: `IamAuthorize` throws `IAM_SERVER_OPTION_INVALID` (`reason: 'unknown-option'`, `option` the key) when the class is defined, and `isAuthorizeMeta` answers no, so the guard goes to `onError`. The check is allocation-free, since the guard runs it per request.
+`isAuthorizeMeta` is deliberately permissive about *extra* keys — a caller adding their own annotation is not refused — and strict about the four the guard reads. A near miss of one of the four (`metaNearMiss`: one letter away or two letters side by side swapped, in any case, such as `actions`, `Action` or `actoin`, or `type` and `resourceType` for `resource`) is refused: `IamAuthorize` throws `IAM_SERVER_OPTION_INVALID` (`reason: 'unknown-option'`, `option` the key) when the class is defined, and `isAuthorizeMeta` answers no, so the guard goes to `onError`. The check is allocation-free, since the guard runs it per request.
 
 **Unknown option keys.** Every setup, `iamAccessMiddleware`, `iamGuard`, the admin routers, `iamNestAccessGuard`, `createIamAdminOperations`, `withIamAccess`, `createIamNextMiddleware` and each of its rules, calls `iamAssertKnownOptions` (`src/server/generic/known-options.ts`) once, when it is built. A key outside the setup's record (`IamKnownOptions<T>`, checked against the options type by the compiler) throws `IAM_SERVER_OPTION_INVALID` with `reason: 'unknown-option'`, `option` the key, and the nearest known key in `meta.detail`; options that are not an object throw it with `reason: 'not-an-object'`.
 
@@ -477,10 +524,14 @@ if (meta === undefined) return onError(new Error('...not readable...; denying.')
 
 ```mermaid
 flowchart TD
-    A["canActivate(context)"] --> B{"handler carries<br/>__accessMeta or reflect entry?"}
+    A["canActivate(context)"] --> M{"requirement on the controller class,<br/>or two on the handler?"}
+    M -->|yes| REF["onError(Error) hears it; deny whatever it answers"]
+    M -->|no| B{"handler carries<br/>__accessMeta or reflect entry?"}
     B -->|no / undefined| ALLOW["return true"]
-    B -->|yes| C{"isAuthorizeMeta(raw)?"}
-    C -->|no| ERR["onError(Error) — default false"]
+    B -->|yes| T{"context.getType() is 'http'?"}
+    T -->|no| REF
+    T -->|yes| C{"isAuthorizeMeta(raw)?"}
+    C -->|no| REF
     C -->|yes| D["getUserId(request)"]
     D --> E{"iamIsSubjectId?"}
     E -->|no| DENY["throw onUnauthorized(request) — default 401"]
@@ -491,16 +542,16 @@ flowchart TD
     H --> I
     I --> J["attributes = await getResourceAttributes?.(request, {action, resource, resourceId, scope}) ?? {}"]
     J --> K["engine.can(userId, action, {type, id: getResourceId(request), attributes}, env, scope)"]
-    K -.->|throws| ERR
+    K -.->|throws| ERR["onError(Error), default false<br/>IAM_VALIDATION_FAILED for the request: deny whatever it answers"]
 ```
 
 `getScope`, `getResourceId` and `getEnvironment` are typed as synchronous too, but each answer is checked with `isThenable` and awaited at once when it is a promise, inside the check's `try`, as on the other adapters. Up to 6.0.0 the engine took the promise for the value, and a rejection went unhandled.
 
 The error builders are awaited before they are thrown: `throw await onUnauthorized(request)` in the guard, and `onForbidden`, `onUnauthorized`, `onError` and `asThrowable` in `createIamAdminOperations`. Up to 6.0.0 one that was `async` in plain JavaScript or through a cast threw its promise, which Nest's filter answers with a 500 whatever it resolves to, and a promise that rejected went unhandled. A builder that fails now throws its own error.
 
-Guard defaults (`src/server/nest/index.ts`): `getUserId` is `req.user?.id ?? req.user?.sub ?? null`; `getEnvironment` is `iamExtractEnvironment(req)` (so `ip` is `undefined` even though express-backed Nest has `req.ip`); `getResourceId` is `resourceIdOf(req.params?.id ?? wildcardOf(req))`, the path a wildcard route matched when the route names no `:id` (§2.7); `onUnauthorized` builds an `Error` with `status`/`statusCode` 401; `onError` returns `false`. The guard allows on an `onError` answer of `true` alone, awaited (`allowsOnError`): Nest lets a request through on any truthy answer, and a hook that only logs often returns one, as winston's `logger.error()` returns the logger.
+Guard defaults (`src/server/nest/index.ts`): `getUserId` is `req.user?.id ?? req.user?.sub ?? null`; `getEnvironment` is `iamExtractEnvironment(req)` (so `ip` is `undefined` even though express-backed Nest has `req.ip`); `getResourceId` is `resourceIdOf(req.params?.id ?? wildcardOf(req))`, the path a wildcard route matched when the route names no `:id` (§2.7); `onUnauthorized` builds an `Error` with `status`/`statusCode` 401; `onError` returns `false`. For a failure, such as a store that is down, the guard allows on an `onError` answer of `true` alone, awaited (`allowsOnError`); a refusal (§5.3) is denied whatever it answers: Nest lets a request through on any truthy answer, and a hook that only logs often returns one, as winston's `logger.error()` returns the logger.
 
-A missing subject id throws what `onUnauthorized` returns, so a client sees 401 for "not logged in" and Nest's 403 for a denied check, as on the other adapters. `getResourceAttributes` receives the resolved `{ action, resource, resourceId, scope }` because the right attributes depend on which resource and scope the check runs against; values must be `AttributeValue`, so use `null` for "absent", never `undefined`.
+A missing subject id throws what `onUnauthorized` returns, so a client sees 401 for "not logged in" and Nest's 403 for a denied check, as on the other adapters. `getResourceAttributes` receives the resolved `{ action, resource, resourceId, scope }` because the right attributes depend on which resource and scope the check runs against; values must be `AttributeValue`, and `null` and `undefined` both read as absent.
 
 ### 5.5 `inferResource`
 
@@ -566,11 +617,13 @@ const perms   = await getIamPermissions(engine, session.userId, [{ action: 'upda
 
 Both take the environment: `checkIamAccessWith(engine, subjectId, action, resource, { resourceId?, scope?, environment?, attributes? }?)` and `getIamPermissions(engine, subjectId, checks, environment?)`. `checkIamAccess(engine, subjectId, action, resource, resourceId?)` keeps its positional tail, `scope?, environment?, attributes?`, as a deprecated overload: attributes moved one place left land in the environment, and a scope in the id, without an error. The named tail is its own function, never an object in the id's place, so `checkIamAccess(…, body.id)` cannot be handed the caller's scope or attributes; the engine refuses an id that is not text. `checkIamAccessWith` checks the tail with `iamAssertKnownOptions` (`CHECK_OPTIONS`). `IamRequest.IEnvironment` types `scope` as `never`, and `refuseScopeInEnvironment` (`src/shared/environment-scope.ts`) throws `IAM_VALIDATION_FAILED` for an environment that holds one, on the settled environment of every server path: the Express and Hono gates on their synchronous and promise paths (`canFolding`, `canOnceSettled`), the Nest guard, `withIamAccess`, `createIamNextMiddleware`, `checkIamAccess`, `checkIamAccessWith`, `getIamPermissions`, `generateIamPermissionMap` and `createIamSubjectCan`. The engine does not refuse one: a condition may read `environment.scope` from an environment that reaches it past the type. A Server Component has no `Request` to derive one from, so build it from `headers()` yourself. Omit it and only `environment.now`, injected by the engine, is available, so a rule keyed on `environment.userAgent`, `environment.ip` or a custom key reads as a non-match — a deny on the environment is inert here while the same policy fires in middleware. `attributes` is the same story for the row; see §2.6.
 
-### 6.3 Edge Middleware — `createIamNextMiddleware`
+### 6.3 The proxy — `createIamNextMiddleware`
 
 ```ts
-// middleware.ts
+// proxy.ts, on the nodejs runtime. Before Next 16, name it middleware.ts, export the function as `middleware`
+// and add `runtime: 'nodejs'` to `config`.
 import { NextResponse } from 'next/server'
+import { iamNormalizePathname } from '@gentleduck/iam/server/generic'
 import { createIamNextMiddleware } from '@gentleduck/iam/server/next'
 
 const mw = createIamNextMiddleware(engine, {
@@ -578,16 +631,23 @@ const mw = createIamNextMiddleware(engine, {
     { pattern: '/admin', resource: 'admin' },              // action inferred from the method
     { pattern: /^\/orgs\/[^/]+\/billing/, resource: 'billing' }, // the same, so a POST is checked as create
   ],
-  // The org the path names, such as `acme` in `/orgs/acme/billing`. It is only a claim: the record the
-  // page shows must belong to it (section 2.8).
-  getScope: (req) => /^\/orgs\/([^/]+)\/billing(?:\/|$)/.exec(new URL(req.url).pathname)?.[1],
+  // The org the path names, such as `acme` in `/orgs/acme/billing`, read from the decoded path the rule matched,
+  // so `/orgs/%61cme/billing` is checked in `acme`, the org Next serves. It is only a claim: the record the page
+  // shows must belong to it, and its own org must be that text exactly (section 2.8).
+  getScope: (req) => /^\/orgs\/([^/]+)\/billing(?:\/|$)/.exec(iamNormalizePathname(new URL(req.url).pathname))?.[1],
   getUserId: async (req) => (await getServerSession(req))?.user?.id ?? null,
 })
 
-export const middleware = async (req: Request) => (await mw(req)) ?? NextResponse.next()
+export async function proxy(req: Request) {
+  return (await mw(req)) ?? NextResponse.next()
+}
+
+export const config = { matcher: ['/admin/:path*', '/orgs/:path*'] }
 ```
 
-A rule's fixed `action` is used for every method under its pattern. A server action posts to the page's own path, so with `action: 'read'` a reader could run the billing page's actions. Leave `action` out unless the paths only read. A fixed `scope` is one scope for every org: write the one the grants use, or take it from the path with `getScope` as above.
+A rule's fixed `action` is used for every method under its pattern. Leave `action` out unless the paths only read. A fixed `scope` is one scope for every org: write the one the grants use, or take it from the path with `getScope` as above. Read the org from the path as the rule saw it: the raw `new URL(req.url).pathname` keeps `%61cme` as it was sent, and a ban held in `acme` does not apply to a check in `%61cme`. `iamNormalizePathname` decodes it once, as the middleware does before it matches a rule, and a path that still holds a `%` after that is refused before `getScope` runs.
+
+A proxy rule never gates a server action. Next runs an action posted to any page whose module imports it in a Server Component, whatever path the post names, so a rule on the billing page does not cover the billing actions. Check inside every action, with `checkIamAccessWith` on the org or the row the action takes (§6.2).
 
 It returns `Response | null` — `null` means "no opinion, carry on". Order inside (`src/server/next/index.ts`):
 
@@ -611,7 +671,8 @@ One platform limit worth knowing: `new Request(url)` resolves dot segments while
 
 ```ts
 // app/api/admin/policies/route.ts
-const h = createIamAdminHandlers(engine, { authorize: (req) => isAdminToken(req) })
+// Return who it is, not `true`: `{ id }` names the caller in the audit event and on the write itself.
+const h = createIamAdminHandlers(engine, { authorize: async (req) => ((await isAdminToken(req)) ? { id: 'admin-token' } : false) })
 export const GET = h.listPolicies
 export const PUT = h.savePolicy
 
@@ -620,6 +681,9 @@ export const POST = h.assignRole
 
 // app/api/admin/subjects/[id]/roles/[roleId]/route.ts
 export const DELETE = h.revokeRole
+
+// app/api/admin/subjects/[id]/roles/[roleId]/scopes/[scope]/route.ts
+export const DELETE = h.revokeScopedRole
 ```
 
 Each handler is `(req: Request, ctx: { params: Promise<P> | P }) => Promise<Response>`, so it drops straight into a route file.
@@ -628,7 +692,7 @@ Each handler is `(req: Request, ctx: { params: Promise<P> | P }) => Promise<Resp
 
 ## 7. The admin request contract
 
-All four adapters expose the same six operations over the same shapes, and `src/server/__tests__/admin-cross-adapter.test.ts` and `admin-request-validation-parity.test.ts` drive identical requests through all four and require one answer.
+All four adapters expose the same seven operations over the same shapes, and `src/server/__tests__/admin-cross-adapter.test.ts` and `admin-request-validation-parity.test.ts` drive identical requests through all four and require one answer.
 
 ### 7.1 Endpoints
 
@@ -639,13 +703,14 @@ All four adapters expose the same six operations over the same shapes, and `src/
 | replace a policy | `PUT /policies` | `h.savePolicy` | `ops.savePolicy(req, body)` | `IPolicy` document | `{ ok: true }` |
 | replace a role | `PUT /roles` | `h.saveRole` | `ops.saveRole(req, body)` | `IRole` document | `{ ok: true }` |
 | grant a role | `POST /subjects/:id/roles` | `h.assignRole` | `ops.assignRole(req, subjectId, body)` | `{ roleId: string, scope?: string }` | `{ ok: true }` |
-| revoke a role | `DELETE /subjects/:id/roles/:roleId` | `h.revokeRole` | `ops.revokeRole(req, subjectId, roleId)` | — | `{ ok: true }` |
+| revoke a role in every scope | `DELETE /subjects/:id/roles/:roleId` | `h.revokeRole` | `ops.revokeRole(req, subjectId, roleId)` | — | `{ ok: true }` |
+| revoke a role in one scope | `DELETE /subjects/:id/roles/:roleId/scopes/:scope` | `h.revokeScopedRole` | `ops.revokeScopedRole(req, subjectId, roleId, scope)` | — | `{ ok: true }` |
 
 Nest returns the value rather than a `Response`; its controller serializes it.
 
 `engine.admin` has more than this — `getPolicy`, `deletePolicy`, `getRole`, `deleteRole`, `updateAssignmentScope`, `setAttributes`, and the batch methods (`assignRoles`, `revokeRoles`, `moveRoleScopes`) — and **none of them is exposed over HTTP**. A deployment that needs them wires its own handler against the engine.
 
-**`DELETE /subjects/:id/roles/:roleId` revokes the role in every scope.** All four adapters call `engine.admin.revokeRole(subjectId, roleId)` with no third argument, and the adapter contract for an omitted scope is "remove EVERY assignment for this role across all scopes" (`src/adapters/memory/index.ts`, matching redis/drizzle/prisma). There is no way to revoke one scoped grant through the admin router; use `engine.admin.revokeRole(subjectId, roleId, scope)` directly.
+**`DELETE /subjects/:id/roles/:roleId` revokes the role in every scope.** All four adapters call `engine.admin.revokeRole(subjectId, roleId)` with no third argument, and the adapter contract for an omitted scope is "remove EVERY assignment for this role across all scopes" (`src/adapters/memory/index.ts`, matching redis/drizzle/prisma). To drop one scoped grant, send `DELETE /subjects/:id/roles/:roleId/scopes/:scope`, which calls `engine.admin.revokeRole(subjectId, roleId, scope)` and runs the CSRF check, `authorize` and the audit event as the other writes do. Up to 6.0.0 the router had no such route, and a route of your own that called the engine for it ran none of the three; remove such a route.
 
 ### 7.2 Field validation
 
@@ -658,6 +723,7 @@ Every string that arrives from a body or a path parameter goes through one of th
 | required field | not whitespace-only | `BLANK_FIELD` |
 | any field | ≤ `IAM_MAX_ADMIN_FIELD_LENGTH` (1024) | `FIELD_TOO_LONG` |
 | optional field (`scope`) | absent is fine; explicit `null` is refused | `INVALID_FIELD` |
+| `POST /subjects/:id/roles` body | `roleId` and `scope` only; any other field, such as `expiresAt` or `attributes`, is refused, since it would not be stored | `INVALID_FIELD` |
 | path parameter | present, non-empty, not blank, ≤ 1024 | `MISSING_PARAM` / `BLANK_PARAM` / `PARAM_TOO_LONG` |
 | request body bytes | parse as JSON | `MALFORMED_JSON` |
 
@@ -674,7 +740,7 @@ Three of those encode a real incident:
 ```mermaid
 flowchart TD
     REQ["admin request"] --> CSRF{"csrfCheck(req)"}
-    CSRF -->|false, or threw| F403["403 Forbidden (CSRF check failed)<br/>authorize never runs<br/>no audit event"]
+    CSRF -->|anything but true, or threw| F403["403 Forbidden (CSRF check failed)<br/>authorize never runs<br/>no audit event"]
     CSRF -->|true, or csrfCheck:false| AUTHZ["await authorize(req)"]
     AUTHZ -->|threw| PERR["phase:error → onError → 500<br/>no audit event"]
     AUTHZ -->|answered| NAME{"iamIsNameableActor?"}
@@ -691,13 +757,13 @@ flowchart TD
     MUT -->|threw anything else| S500["onError → 500 Internal server error<br/>success: false"]
 ```
 
-**CSRF is on by default and applies to reads.** `iamDefaultCsrfCheck` (`src/server/generic/index.ts`) refuses a browser request from another origin. `Sec-Fetch-Site` must be `same-origin` or `none`, so a sibling subdomain's `same-site` is refused. A browser that sends no `Sec-Fetch-Site` must send an `Origin` whose host is `Host`, the first `X-Forwarded-Host`, or the request URL's host; `Origin: null` is refused. A `POST`, `PUT` or `PATCH`, and a request whose method cannot be read, must carry `application/json` or a `+json` type: an HTML form or `navigator.sendBeacon` reaches another site with no CORS preflight, but never as JSON. Both headers are set by the user agent and cannot be forged by page script, which is what makes them worth reading; a request with neither is a non-browser caller (curl, server-to-server), and bearer tokens or mTLS decide that case. 5.x let `same-site` through, and a write with no `Sec-Fetch-Site` whatever its `Origin`, so a page on a sibling subdomain, or an old browser, could post a form as the signed-in admin. The lookup is case-insensitive across three shapes — a fetch `Headers` (via `.get`), an express/nest `Record` (own keys only, compared lowercased, first string of an array value), and a hono context (`c.req.header`). Matching only the lowercase spelling let a cross-site request through whenever the runtime preserved the wire casing.
+**CSRF is on by default and applies to reads.** `iamDefaultCsrfCheck` (`src/server/generic/index.ts`) refuses a browser request from another origin. `Sec-Fetch-Site` must be `same-origin` or `none`, so a sibling subdomain's `same-site` is refused. A browser that sends no `Sec-Fetch-Site` must send an `Origin` whose host is `Host`, the first `X-Forwarded-Host`, or the request URL's host; `Origin: null` is refused. A `POST`, `PUT` or `PATCH`, and a request whose method cannot be read, must carry `application/json`: an HTML form or `navigator.sendBeacon` reaches another site with no CORS preflight, but never as JSON. A `+json` type is refused, since Express's and Nest's body parser reads `application/json` alone. A `DELETE`, or any other method but `GET`, `HEAD` and `OPTIONS`, that carries neither `Sec-Fetch-Site` nor `Origin` must say `Content-Type: application/json` too: a method override, such as Hono's `methodOverride` in query mode, replays a no-cors `HEAD` from a page as a `DELETE`, and a `HEAD` carries no `Origin`. No page can send `application/json` without a preflight, and the package's own HTTP adapter sends it. Both headers are set by the user agent and cannot be forged by page script, which is what makes them worth reading; a request with neither is a non-browser caller (curl, server-to-server), and bearer tokens or mTLS decide that case. 5.x let `same-site` through, and a write with no `Sec-Fetch-Site` whatever its `Origin`, so a page on a sibling subdomain, or an old browser, could post a form as the signed-in admin. The lookup is case-insensitive across three shapes — a fetch `Headers` (via `.get`), an express/nest `Record` (own keys only, compared lowercased, first string of an array value), and a hono context (`c.req.header`). Matching only the lowercase spelling let a cross-site request through whenever the runtime preserved the wire casing.
 
 **Only `false` turns it off.** `iamResolveCsrfCheck(csrfCheck, { framework, fn })` takes a function as the check, `false` as off, and `undefined` or `true` as the default; anything else throws `IAM_SERVER_OPTION_INVALID` (`option: 'csrfCheck'`, `reason: 'not-a-function'`) when the router is built. Up to 6.0.0 it passed `''`, `0` or `NaN` through, and `iamRunAdminAuthz` ran the check only when it was truthy, so those turned it off with no notice; `true` was called as a function, threw, and refused every request. `iamRunAdminAuthz` now skips the check only for `null` (or `undefined`), and refuses as CSRF for any other value that is no function.
 
 **Next's `authorize` sees the target.** Next calls a handler with `(req, ctx)`, and decodes `ctx.params` (`%72oot` is `root`) while `req.url` stays encoded. `createIamAdminHandlers` settles the params first (`settledParams`), then calls `authorize(req, { operation, params })` with a frozen copy, so a gate keyed on the target reads what the write acts on, and changing the copy changes nothing. A write that reads a body (`savePolicy`, `saveRole`, `assignRole`) reads it from `req.clone()`, taken before `authorize`, so a gate that reads `req.json()` leaves the body for it. Express, Hono and Nest need neither: their gates run inside the matched route, with decoded params and a parsed or cached body.
 
-`csrfCheck: false` disables the phase; a function replaces it and may be async. For an admin UI on another origin, allow that origin as well as the default: `(req) => iamDefaultCsrfCheck(req) || ADMIN_ORIGINS.has(origin)`. A predicate that **throws** or rejects is `forbidden`, not a 500: a predicate that cannot answer has not said yes, and `authorize` is never called. Reads run the same phase as mutations — nest was the only adapter CSRF-checking reads, and the four now agree rather than three changing to match the looser one.
+`csrfCheck: false` disables the phase; a function replaces it and may be async. For an admin UI on another origin, allow that origin as well as the default: `(req) => iamDefaultCsrfCheck(req) || ADMIN_ORIGINS.has(origin)`. A predicate that **throws** or rejects is `forbidden`, not a 500: a predicate that cannot answer has not said yes, and `authorize` is never called. So is any answer but `true`. Up to 6.0.0 any truthy one passed, so `'yes'`, `{ valid: false }`, a `Response` or `iamDefaultCsrfCheck` returned uncalled let another site's request through to `authorize`; the first such answer now logs a one-time `console.warn`. Reads run the same phase as mutations — nest was the only adapter CSRF-checking reads, and the four now agree rather than three changing to match the looser one.
 
 On first admin-router construction with no `csrfCheck` supplied, one `console.info` fires per process saying what the default refuses. Passing any `csrfCheck` — including `false` — suppresses it.
 
@@ -711,7 +777,7 @@ This is the table the whole section exists for. Express, hono and next write the
 
 | Situation | Status | Body (express / hono / next) | Nest | Audit event |
 | --- | --- | --- | --- | --- |
-| CSRF predicate returns `false` | **403** | `{error:'Forbidden (CSRF check failed)'}` | throws, `statusCode: 403` (`onForbidden`) | none |
+| CSRF predicate returns anything but `true` | **403** | `{error:'Forbidden (CSRF check failed)'}` | throws, `statusCode: 403` (`onForbidden`) | none |
 | CSRF predicate throws | **403** | same | same | none |
 | `authorize` returns anything but `true` or an actor | **401** | `{error:'Unauthorized'}` (`onUnauthorized`) | throws, `statusCode: 401` (`onUnauthorized`) | none |
 | `authorize` throws | **500** | `{error:'Internal server error'}` (`onError`) | throws, `statusCode: 500`, original as `cause` | none |
@@ -753,6 +819,7 @@ namespace IamAdminAudit {
 | `PUT /roles` | `replace` | `role` | the document's `id`, via `iamAuditIdOf` |
 | `POST /subjects/:id/roles` | `create` | `role-assignment` | the `:id` path param |
 | `DELETE /subjects/:id/roles/:roleId` | `delete` | `role-assignment` | the `:id` path param |
+| `DELETE /subjects/:id/roles/:roleId/scopes/:scope` | `delete` | `role-assignment` | the `:id` path param |
 | any `GET` | — | — | no event at all |
 
 `targetId` is declared `string | undefined`, and on the two `PUT` routes it is
@@ -808,18 +875,25 @@ Rate limiting is out of scope. Compose it at the mount point: `express-rate-limi
 
 ## 8. Logging and reporting
 
-`src/server/` writes to the console in exactly six places, four in `server/generic` and two in `server/express`. None of them prints a request path, a tenant id, or a caller-supplied string of its own; one express site prints the error the app's own hook threw, as Hono and Next do with a hook that throws:
+The server integrations write to the console at the sites below: in `src/server/`, and in the two shared modules they use, `src/shared/hook-answer.ts` and `src/shared/guard-check.ts`. None of them prints a request path, a tenant id, or a caller-supplied string of its own. The hook-failure sites print the error the app's own hook threw, and `iamNoticeResourceKeys` prints the name of a key the app's own `getResource` answered:
 
 | Site | Level | Frequency |
 | --- | --- | --- |
-| `iamNoticeCsrfDefaultIfNeeded` | `console.info` | Once per process, only when no `csrfCheck` was passed. Says what the default CSRF check refuses. |
-| `noticeUnnameableActor` | `console.warn` | Once per process, when `authorize` first returns `true`, which names nobody. Prints the *shape* (`a boolean`), never the value. |
-| `noticeRefusedAnswer` | `console.warn` | Once per process, when `authorize` first returns a truthy value that is neither `true` nor an actor, and is refused. Prints the shape (`a number`, `a blank string`, `an Error`, `an object with an \`ok\` field, such as a fetch Response`, and so on) and the fix, never the value. |
-| `reportAuditHookError` | `console.error` | Per hook failure, and only when no `onAuditHookError` is configured. Prints the tag plus `err.message`. |
+| `iamNoticeCsrfDefaultIfNeeded` (generic) | `console.info` | Once per process, only when no `csrfCheck` was passed. Says what the default CSRF check refuses. |
+| `noticeUnnameableActor` (generic) | `console.warn` | Once per process, when `authorize` first returns `true`, which names nobody. Prints the *shape* (`a boolean`), never the value. |
+| `noticeRefusedAnswer` (generic) | `console.warn` | Once per process, when `authorize` first returns a truthy value that is neither `true` nor an actor, and is refused. Prints the shape (`a number`, `a blank string`, `an Error`, `an object with an \`ok\` field, such as a fetch Response`, and so on) and the fix, never the value. |
+| `noticeCsrfAnswer` (generic) | `console.warn` | Once per process, when `csrfCheck` first answers a truthy value that is not `true`, and the request is refused with 403. Prints the shape (`a function, such as \`iamDefaultCsrfCheck\` returned uncalled`, `an object`, `a string`) and the fix, never the value. |
+| `reportAuditHookError` (generic) | `console.error` | Per hook failure, and only when no `onAuditHookError` is configured. Prints the tag plus `err.message`. |
 | `logHookFailure` (express) | `console.error` | Per failure of an `onError`, of a hook that had already answered, or of an `onDenied` or `onUnauthorized` whose error goes to the default `onError`, and per throw or rejection of a dropped file method's or `render`'s callback: the errors no hook of the app's is left to handle. Prints the tag, the hook's option name and the error the app's hook threw. |
 | `dropLateAnswers` (express) | `console.warn` | Once per response, when a hook answers after the gate answered for it. Prints the tag, the method dropped and the hook's option name. |
+| `endedOrCutOff` (express) | `console.warn` | Per response, when `onError` left a response that had started unfinished and it was cut off. Prints the tag and the hook's option name. |
+| `answeredAlready` (express) | `console.warn` | Once per process for each place, when code of the app's own answered the request before a gate ended its check, or before or while the admin router ran a write. |
+| `answeredAlready` (nest) | `console.warn` | Once per process for the guard and once for the admin operations, when the request was answered through `req.res` before the check or the operation ended. |
+| `logHookFailure` (`hook-answer.ts`, hono and next) | `console.error` | Per failure of an `onError`, answered with the default 500 (`iamErrorHookOr`), and of an `onDenied` or `onUnauthorized` whose error goes to the default `onError` (`iamRefusalHookOr`). Prints the tag, what failed and the error the app's hook threw. `iamHookOr` itself logs nothing. |
+| `iamNoticeNestedAttributes` (`guard-check.ts`) | `console.warn` | Once per process for each guard or middleware, when `getResourceAttributes` answers the attributes nested under `attributes`, where no rule reads them. |
+| `iamNoticeResourceKeys` (`guard-check.ts`, express and hono middleware) | `console.warn` | Once per process for each middleware, when a `getResource` of the app's own answers a key beside `type`, `id` and `attributes`, which the engine does not read. |
 
-The three notices are per-process latches (`_CSRF_DEFAULT_NOTICED`, `_ACTOR_NOTICED`, `_ANSWER_REFUSED_NOTICED`) shared by all four adapters, since they all import the same module — mounting an express router and a hono router in one process still yields one notice each.
+The four admin notices are per-process latches (`_CSRF_DEFAULT_NOTICED`, `_ACTOR_NOTICED`, `_ANSWER_REFUSED_NOTICED`, `_CSRF_ANSWER_NOTICED`) shared by all four adapters, since they all import the same module — mounting an express router and a hono router in one process still yields one notice each.
 
 Keeping tenant ids out of the invalidator's log lines is done in `src/invalidators/redis`, not here; see [`operations.md`](./operations.md). The equivalent exposure in this area is `event.path`, and it is handled by handing the value to the operator's own hook rather than by logging it — with `redactPath` as the knob. If your audit sink lives outside your trust boundary, supply one.
 
@@ -865,8 +939,8 @@ With a real engine every gate is within 21 bytes of 6.0.0. The stub's `can` is s
 - **Do not write a condition on `environment.ip` (or any custom environment key) without wiring `getEnvironment`.** It reads as a non-match, not an error. That is an allow on a rule you wrote to deny.
 - **Do not enable `trustProxy` / `trustCloudflareHeaders` unless something in front of the app overwrites those headers on every request.** Otherwise a client sets its own `environment.ip` and satisfies an IP-conditioned grant with one header.
 - **Do not return `true` from an admin `authorize` if you want an audit trail.** It authorizes and records nobody. Return the actor.
-- **Do not return `engine.check(...)` from an admin `authorize`.** In development mode it answers a decision object, which refuses every caller after 6.0.0 and let every caller in up to it. Return `engine.can(...)`, or the subject id when it allows.
-- **Do not treat `DELETE /subjects/:id/roles/:roleId` as scoped.** It revokes the role in every scope.
+- **Do not return `engine.check(...)` from an admin `authorize`.** In development mode it answers a decision object, which refuses every caller after 6.0.0 and let every caller in up to it. Return `{ id }` when `engine.can(...)` allows, and `false` otherwise. A bare subject id is refused with 401 unless `allowStringActor` is `true`.
+- **Do not treat `DELETE /subjects/:id/roles/:roleId` as scoped.** It revokes the role in every scope. Send `DELETE /subjects/:id/roles/:roleId/scopes/:scope` to drop one scope's grant.
 - **Do not read identity from a header.** `withIamAccess` throws at construction without `getUserId`; hono's default reads only `c.set('userId')`; express reads `req.user.id`. All three are deliberate.
 - **Do not call `next()` from an express `onError`.** It is no longer offered, and the reason is that resuming a request whose decision could not be computed is a fail-open.
-- **Do not expect a 404 from the admin router.** Every refusal it produces is 400, 401, 403 or 500.
+- **Do not read every 404 on an admin path as the router's.** The router answers 404 only for a grant of a role the store does not hold (`IAM_ROLE_NOT_FOUND`). A store's other 4xx codes keep their registry status, such as 400 `IAM_SCOPE_INVALID` or 409 for a conflict. Any other 404 comes from the host's routing.
