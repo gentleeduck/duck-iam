@@ -33,7 +33,41 @@ All server exports carry the `iam` / `Iam` / `IAM_` prefix since 5.0.0. Older sn
 
 Each framework wrapper is a thin layer over the generic helpers: it borrows `IAM_METHOD_ACTION_MAP`, `iamExtractEnvironment`, and the admin CSRF/audit pipeline, and adds only the request/response plumbing.
 
-## The shared pipeline
+## Guard a route
+
+Every wrapper asks the engine once per request, before the route runs, and runs the route only on a yes. Each framework page shows its own gates under "Guard a route": a middleware that guards a whole path, and a guard that names the action and the resource for one route.
+
+### Guarding a request end to end
+
+This sequence diagram traces one request through a wrapper, the engine, and the adapter. It is the same story for all four frameworks; only the vocabulary of "continue" differs.
+
+<MermaidDiagram chart={`sequenceDiagram
+    participant C as Client
+    participant W as Framework wrapper
+    participant E as IamEngine
+    participant A as Adapter
+    participant H as Route handler
+    C->>W: DELETE /posts/42 (session cookie)
+    W->>W: getUserId, getResource, getAction, getEnvironment, getScope
+    alt no subject
+        W-->>C: 401 Unauthorized
+    else subject found
+        W->>E: can(subjectId, delete, posts 42, env, scope)
+        E->>A: getSubject and getPolicies
+        A-->>E: subject, policies
+        E->>E: evaluate policies, apply hooks
+        E-->>W: true or false
+        alt allowed
+            W->>H: continue
+            H-->>C: 200
+        else denied
+            W-->>C: 403 onDenied
+        end
+    end`} />
+
+The engine keeps what it read for one `cacheTTL`, 60 seconds by default, so most requests do not touch the adapter; see [engine methods](/duck-iam/advanced/engine/methods) and the [adapter overview](/duck-iam/integrations/adapters) for cache and batching behaviour.
+
+## How the subject and resource are read
 
 Every wrapper runs the same five extraction steps before calling the engine. This flowchart shows the pipeline and the three exits.
 
@@ -144,7 +178,7 @@ Hono is the only adapter with its own opt-in, `trustCloudflareHeaders`, which re
 It is not an error. Write a deny rule keyed on `environment.ip` on a default wiring and it never fires - the request is allowed, silently, forever. The same applies to any custom key (`environment.hour`, `environment.region`, a feature flag): the extractor sets three fields and nothing else, so `getEnvironment` is the only place those values can enter.
 </Callout>
 
-## Default failure responses
+## Errors and status codes
 
 | Situation | Express | Hono | Next.js | NestJS |
 | --- | --- | --- | --- | --- |
@@ -162,36 +196,6 @@ The route runs after the check, so its own errors are never answered as a failed
 Every guard, middleware and admin router refuses an option key it does not read when it is built, with `IAM_SERVER_OPTION_INVALID` (`reason: 'unknown-option'`). `meta.option` names the key, and `meta.detail` the one it was likely meant as, such as `getResourceAttributes` for `getAttributes`. Options that are not an object, such as a scope passed in their place, are refused the same way (`reason: 'not-an-object'`). Up to 6.0.0 such a key was ignored, and the default it left in place could allow: with no attributes loaded, a deny that reads them never fired. TypeScript catches the key only in an object literal written at the call.
 
 `getUserId` is called **inside** the check in all five entry points, so a throwing or rejecting one reaches the adapter's own `onError` rather than the framework boundary. It is the extractor most likely to do I/O - JWT verification, a session lookup, an IdP call - and an Express 4 middleware that returns a rejected promise writes nothing to the socket, so the client hung until it timed out.
-
-## Guarding a request end to end
-
-This sequence diagram traces one request through a wrapper, the engine, and the adapter. It is the same story for all four frameworks; only the vocabulary of "continue" differs.
-
-<MermaidDiagram chart={`sequenceDiagram
-    participant C as Client
-    participant W as Framework wrapper
-    participant E as IamEngine
-    participant A as Adapter
-    participant H as Route handler
-    C->>W: DELETE /posts/42 (session cookie)
-    W->>W: getUserId, getResource, getAction, getEnvironment, getScope
-    alt no subject
-        W-->>C: 401 Unauthorized
-    else subject found
-        W->>E: can(subjectId, delete, posts 42, env, scope)
-        E->>A: getSubject and getPolicies
-        A-->>E: subject, policies
-        E->>E: evaluate policies, apply hooks
-        E-->>W: true or false
-        alt allowed
-            W->>H: continue
-            H-->>C: 200
-        else denied
-            W-->>C: 403 onDenied
-        end
-    end`} />
-
-The engine keeps what it read for one `cacheTTL`, 60 seconds by default, so most requests do not touch the adapter; see [engine methods](/duck-iam/advanced/engine/methods) and the [adapter overview](/duck-iam/integrations/adapters) for cache and batching behaviour.
 
 ## Admin surfaces
 
@@ -229,6 +233,22 @@ Admin routes - reads included - refuse a browser request from another origin, a 
 </Callout>
 
 `engine.admin` has more than these seven operations - `getPolicy`, `deletePolicy`, `getRole`, `deleteRole`, `updateAssignmentScope`, `setAttributes`, `getAttributes`, `invalidateSubjects`, `export`, `import`, and the batch methods `assignRoles`, `revokeRoles`, `moveRoleScopes`. None of them is exposed over HTTP. A deployment that needs them wires its own handler against the engine.
+
+## Limits
+
+These hold on every framework. Each framework page lists its own under "Limits".
+
+- **An ambiguous path is refused,** never resolved. A dot segment, an encoded one, or a backslash gives the [refusal type](#refusal-sentinels), which no grant matches.
+- **A route that matches a whole path,** such as a catch-all, is checked with the path it matched as the id, and a guard refuses a route whose id it cannot read. A file system that ignores case opens one file under several ids; see [my route matches a whole path](#my-route-matches-a-whole-path).
+- **The subject never comes from a header.** Every `getUserId` default reads what your auth layer set, and a blank or non-string id answers 401.
+- **`environment.ip` is undefined** unless you opt in to a trusted header; see [forwarded IP](#forwarded-ip).
+- **`DELETE /subjects/:id/roles/:roleId` on the admin surfaces is unscoped;** see [admin surfaces](#admin-surfaces).
+
+## Testing
+
+Test a gate through the framework, not by calling it with a hand-made request: the guards read the route the framework matched, and refuse a request that did not come from it. Put the engine on a [memory adapter](/duck-iam/adapters/memory) with `cacheTTL: 0`, stand in for your auth layer with a middleware that sets the subject, and send a request with no subject, one without the role and one with it. Expect 401, 403 and the route's own answer.
+
+Each framework page has a sample under "Testing": [Express](/duck-iam/server/express#testing), [Hono](/duck-iam/server/hono#testing), [Next.js](/duck-iam/server/next#testing), [NestJS](/duck-iam/server/nest#testing) and [the generic helpers](/duck-iam/server/generic#testing). Test the denies your policies hold as well as the allows.
 
 ## Common questions
 

@@ -16,7 +16,7 @@ import type { IamHono } from '@gentleduck/iam/server/hono'
 
 All three runtime exports carry the `iam` prefix since 5.0.0. `accessMiddleware`, `guard`, and `bindAdminRouter` no longer resolve.
 
-## Setup
+## Set up
 
 <Steps>
 <Step>Build the engine once per isolate</Step>
@@ -58,7 +58,80 @@ Under `/api/*` the middleware reads the path below `/api`, so `/api/posts/42` is
 Hono's `methodOverride` replays the request into the app you hand it, running only that app's middleware and routes. Hand it the app that carries this gate, or the gate checks the method the client sent while the replay runs the one it asked for: a viewer's `HEAD` with `X-HTTP-Method-Override: DELETE` runs the `DELETE` handler. See [the method map](/duck-iam/integrations/server#resource-action-environment-scope).
 </Steps>
 
-## One guarded request
+## Guard a route
+
+Two gates: one middleware that guards a whole path and reads the action and the resource from each request, and a guard per route that names them.
+
+### `iamAccessMiddleware`
+
+Blanket middleware. Derives action and resource from the context.
+
+```ts
+app.use(
+  '/api/*',
+  iamAccessMiddleware(engine, {
+    getUserId: (c) => (c.get('userId') as string | undefined) ?? null,
+    // The org your auth middleware set from the session, as it set `userId`, not one the request names.
+    getScope: (c) => c.get('orgId') as string | undefined,
+    onDenied: (c) => c.json({ error: 'Forbidden', path: c.req.path }, 403),
+  }),
+)
+```
+
+<Callout tone="warning" title="A scope the request names is only a claim">
+A header such as `x-org-id` is the client's to choose, and so are the path, the query and the body, so the scope above is the org on the session. Wherever the scope comes from, the record must belong to it. This middleware names the record by its path and loads nothing, so on its own a role in one org reaches a post of another. Look the row up inside the scope in your handler, compare the row's own org with the scope exactly, as text, and answer 404 when the row is not there or its org differs: a column that ignores case finds `acme`'s row for `ACME`, and a ban held in `acme` does not apply to `ACME`. See [Where the scope comes from](/duck-iam/integrations/server#where-the-scope-comes-from).
+</Callout>
+
+Resource types come from the URL verbatim, so `/posts/42` checks `posts`, not `post`, and `/posts/search` passes `id: 'search'`. Supply `getResource` on such routes.
+
+### `iamGuard`
+
+Per-route middleware with a fixed action and resource type. The resource id is `c.req.param('id')` unless you name another source.
+
+```ts
+// Fixed action and resource; id from c.req.param('id').
+app.delete('/posts/:id', iamGuard(engine, 'delete', 'post'), (c) => c.json({ deleted: c.req.param('id') }))
+
+// Fixed scope for an admin surface.
+app.post('/admin/users', iamGuard(engine, 'manage', 'user', { scope: 'admin' }), createUser)
+
+// Hide existence instead of admitting a denial.
+app.get(
+  '/drafts/:id',
+  iamGuard(engine, 'read', 'draft', {
+    // The guard never answers 404; this is your own handler choosing to.
+    onDenied: (c) => c.json({ error: 'Not found' }, 404),
+  }),
+  readDraft,
+)
+
+// A nested route: name the parameter that holds the post, and the tenant, or the check runs on the wrong row.
+// `iamResourceIdOf` (`@gentleduck/iam/server/generic`) keeps the checks the guard makes on its own `id`.
+app.delete(
+  '/orgs/:orgId/posts/:postId',
+  iamGuard(engine, 'delete', 'post', {
+    getResourceId: (c) => iamResourceIdOf(c.req.param('postId')),
+    getScope: (c) => c.req.param('orgId'),
+    // The org in the path is the client's claim, so the post is looked up inside it, here and in the handler, and
+    // its own org must be that text exactly: a column may find it for another spelling of the org, such as `ACME`.
+    getResourceAttributes: async (_c, { resourceId, scope }) => {
+      const found = resourceId && scope ? await posts.find({ orgId: scope, id: resourceId }) : null
+      const post = found?.orgId === scope ? found : null
+      return { ownerId: post?.ownerId ?? null, status: post?.status ?? null }
+    },
+  }),
+  async (c) => {
+    // With no rule on its attributes, the guard allows a post it did not find, so this lookup keeps another org's out.
+    const orgId = c.req.param('orgId')
+    const post = await posts.find({ orgId, id: c.req.param('postId') })
+    if (!post || post.orgId !== orgId) return c.json({ error: 'Not found' }, 404)
+    await posts.delete(post.id)
+    return c.body(null, 204)
+  },
+)
+```
+
+### One guarded request
 
 This sequence diagram traces `DELETE /posts/42` through a Hono app with the auth middleware, `iamGuard`, and a downstream handler.
 
@@ -91,9 +164,9 @@ This sequence diagram traces `DELETE /posts/42` through a Hono app with the auth
 
 Everything before that (`getUserId` included) runs inside the check, so a throwing or rejecting extractor reaches this middleware's `onError` rather than the framework boundary. The extractors other than `getUserId` are typed as synchronous, but one that is `async` in plain JavaScript or through a cast is awaited too. Up to 6.0.0 the engine took its promise for the action, resource, environment or scope, so the check was denied or ran without the value, and a promise that rejected stopped the process.
 
-## `iamAccessMiddleware`
+## Options
 
-Blanket middleware. Derives action and resource from the context.
+### Middleware options
 
 ```ts
 export function iamAccessMiddleware<
@@ -123,23 +196,57 @@ A hook must answer with a `Response`. One that answers nothing, as a hook that o
 
 The 401 response is fixed at `c.json({ error: 'Unauthorized' }, 401)` and has no option. The default `getResource` leaves `resource.attributes` at `{}`. To fill it, pass `getResourceAttributes`, which may be async and loads the row by the type and id read from the path. Take owner, status and org from the row, never from the body, the query or a header, which the client writes. A loader that throws or rejects refuses the request through `onError`. Up to 6.0.0 the pages said a `getResource` of your own could not load the row; move attributes such a `getResource` adds to `getResourceAttributes`, which answers the attributes themselves. Nested under `attributes`, or set beside `type` in a `getResource`, they reach no rule, and the middleware says so once on the console.
 
+### Guard options
+
 ```ts
-app.use(
-  '/api/*',
-  iamAccessMiddleware(engine, {
-    getUserId: (c) => (c.get('userId') as string | undefined) ?? null,
-    // The org your auth middleware set from the session, as it set `userId`, not one the request names.
-    getScope: (c) => c.get('orgId') as string | undefined,
-    onDenied: (c) => c.json({ error: 'Forbidden', path: c.req.path }, 403),
-  }),
-)
+export function iamGuard<
+  TAction extends string = string,
+  TResource extends string = string,
+  TRole extends string = string,
+  TScope extends string = string,
+>(
+  engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
+  action: TAction,
+  resourceType: TResource,
+  opts?: Pick<
+    IamHono.IOptions<TScope>,
+    'getUserId' | 'getEnvironment' | 'onDenied' | 'onError' | 'trustCloudflareHeaders'
+  > & {
+    scope?: TScope
+    getScope?: (c: HonoContext) => TScope | undefined
+    getResourceId?: (c: HonoContext) => string | undefined
+    getResourceAttributes?: (
+      c: HonoContext,
+      ctx: IamResourceAttributesContext<TAction, TResource, TScope>,
+    ) => Readonly<IamPrimitives.Attributes> | Promise<Readonly<IamPrimitives.Attributes>>
+  },
+): (c: HonoContext, next: HonoNext) => Promise<Response | undefined>
 ```
 
-<Callout tone="warning" title="A scope the request names is only a claim">
-A header such as `x-org-id` is the client's to choose, and so are the path, the query and the body, so the scope above is the org on the session. Wherever the scope comes from, the record must belong to it. This middleware names the record by its path and loads nothing, so on its own a role in one org reaches a post of another. Look the row up inside the scope in your handler, compare the row's own org with the scope exactly, as text, and answer 404 when the row is not there or its org differs: a column that ignores case finds `acme`'s row for `ACME`, and a ban held in `acme` does not apply to `ACME`. See [Where the scope comes from](/duck-iam/integrations/server#where-the-scope-comes-from).
-</Callout>
+`getUserId`, `getEnvironment`, `onDenied`, `onError` and `trustCloudflareHeaders` are the middleware's own. There is no `getAction` and no `getResource`, because the action and the resource type are the arguments. The rest of the request is named by four options of the guard itself:
 
-Resource types come from the URL verbatim, so `/posts/42` checks `posts`, not `post`, and `/posts/search` passes `id: 'search'`. Supply `getResource` on such routes.
+| Option | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `scope` | `TScope` | none | Fixed scope for the route. Wins over `getScope`. |
+| `getScope` | `(c) => TScope \| undefined` | none: `scope` stays `undefined` | The scope the request names, such as `:orgId`, which is only a claim: the record must belong to it, see [Where the scope comes from](/duck-iam/integrations/server#where-the-scope-comes-from). Without either, a scoped grant does not apply and a rule reading `scope` sees none. |
+| `getResourceId` | `(c) => string \| undefined` | `c.req.param('id')`, else the path a trailing `/*` matched | Which instance the check is about. Hono gives a `*` no parameter, so on `app.get('/files/*')` the default reads the path past `/files/`, such as `secret.txt`. On `/files/:path{.+}`, whose pattern can match a `/`, it reads `path`. A `*` that does not end the route, such as `/files/*/raw`, is refused through `onError`, and so are a guard on a pattern that spans segments, as `app.use('/posts/*', guard)`, `app.use('*', guard)` or `app.use(guard)`, with any route after it other than its own twin, whatever that route's method, and `:id` beside a `*` that matched something, as `/files/:id/*`: the guard cannot prove which part of the path the handler acts on. Pass `getResourceId` there, as in front of `serveStatic`. See [My route matches a whole path](/duck-iam/integrations/server#my-route-matches-a-whole-path). An id with an upper-case letter is checked as sent and in lower case, both must allow, and an id some file systems fold further than lower case is refused. A path with an empty, `.` or `..` segment, or with a `\`, is refused. So a trailing slash on a wildcard route, as `/files/report.pdf/` on `app.get('/files/*')` or `/files/:path{.+}`, is refused through `onError`, a 500 by default, before the engine runs, as on [Nest](/duck-iam/integrations/server/nest): the guard cannot tell whether your handler opens `report.pdf/` or `report.pdf`. `iamAccessMiddleware` reads the path instead and checks that request as `report.pdf`. Link to a file without the trailing slash. Read your own through `iamResourceIdOf` from `@gentleduck/iam/server/generic` to keep that refusal. |
+| `getResourceAttributes` | `(c, { action, resource, resourceId, scope }) => Attributes \| Promise<Attributes>` | none: attributes stay `{}` | The record's own attributes. May be async, so this is where a guard can load the row. Use `null` for a value that is absent, never `undefined`. |
+
+## How the subject and resource are read
+
+| Field | Where it comes from | Override |
+| --- | --- | --- |
+| subject id | `c.get('userId')` | `getUserId` (both gates) |
+| resource type | first segment of the path below the mount point (middleware) or the `resourceType` argument (guard) | `getResource` / the argument |
+| resource id | second segment of that path (middleware) or `c.req.param('id')` (guard) | `getResource` / `getResourceId` |
+| resource attributes | `{}` | `getResourceAttributes`, may be async (both gates) |
+| action | `iamActionForMethod(c.req.method)` (middleware) or the `action` argument (guard) | `getAction` / the argument |
+| scope | none: `undefined` | `getScope` (both gates) / a fixed `scope` (guard), which wins |
+| environment | the Hono `defaultEnv` | `getEnvironment` |
+
+<Callout tone="warning" title="Identity never comes from request headers">
+Neither gate falls back to the `x-user-id` header; that fallback was removed in 2.1.0 because any unauthenticated client can send `curl -H 'X-User-Id: admin'`. The default is `c.get('userId')` only, set by upstream auth. The test `does NOT default to spoofable x-user-id header` pins this: a request carrying the header and no context value gets 401. If a trusted ingress injects a verified identity header, pass `getUserId` explicitly and validate it there.
+</Callout>
 
 ### The path the middleware reads
 
@@ -244,103 +351,6 @@ app.all('/api/*', proxy)
 
 **A literal segment below a parameter.** A literal segment of a later route does not lie below a `:param` of the mount point, nor a `:param` below a literal segment, so such a route does not make it a mount point. Under `app.use('/orgs/:orgId/*', mw, logger)`, which registers what `app.all('/orgs/:orgId/*', mw, handler)` registers, a later `app.get('/orgs/acme/posts', handler)` leaves the logger's route to decide, and that makes the middleware a route of its own: `/orgs/acme/posts` is checked as the type `orgs` with the id `acme`, and a deny on `posts` does not apply. Without the logger, or with `app.get('/orgs/:orgId/posts', handler)` instead, it is checked as `posts`. A sub-app reads it as `posts` too: `app.route('/orgs/:orgId', new Hono().use('*', mw, logger))`.
 
-## `iamGuard`
-
-Per-route middleware with a fixed action and resource type. The resource id is `c.req.param('id')` unless you name another source.
-
-```ts
-export function iamGuard<
-  TAction extends string = string,
-  TResource extends string = string,
-  TRole extends string = string,
-  TScope extends string = string,
->(
-  engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
-  action: TAction,
-  resourceType: TResource,
-  opts?: Pick<
-    IamHono.IOptions<TScope>,
-    'getUserId' | 'getEnvironment' | 'onDenied' | 'onError' | 'trustCloudflareHeaders'
-  > & {
-    scope?: TScope
-    getScope?: (c: HonoContext) => TScope | undefined
-    getResourceId?: (c: HonoContext) => string | undefined
-    getResourceAttributes?: (
-      c: HonoContext,
-      ctx: IamResourceAttributesContext<TAction, TResource, TScope>,
-    ) => Readonly<IamPrimitives.Attributes> | Promise<Readonly<IamPrimitives.Attributes>>
-  },
-): (c: HonoContext, next: HonoNext) => Promise<Response | undefined>
-```
-
-`getUserId`, `getEnvironment`, `onDenied`, `onError` and `trustCloudflareHeaders` are the middleware's own. There is no `getAction` and no `getResource`, because the action and the resource type are the arguments. The rest of the request is named by four options of the guard itself:
-
-| Option | Type | Default | Meaning |
-| --- | --- | --- | --- |
-| `scope` | `TScope` | none | Fixed scope for the route. Wins over `getScope`. |
-| `getScope` | `(c) => TScope \| undefined` | none: `scope` stays `undefined` | The scope the request names, such as `:orgId`, which is only a claim: the record must belong to it, see [Where the scope comes from](/duck-iam/integrations/server#where-the-scope-comes-from). Without either, a scoped grant does not apply and a rule reading `scope` sees none. |
-| `getResourceId` | `(c) => string \| undefined` | `c.req.param('id')`, else the path a trailing `/*` matched | Which instance the check is about. Hono gives a `*` no parameter, so on `app.get('/files/*')` the default reads the path past `/files/`, such as `secret.txt`. On `/files/:path{.+}`, whose pattern can match a `/`, it reads `path`. A `*` that does not end the route, such as `/files/*/raw`, is refused through `onError`, and so are a guard on a pattern that spans segments, as `app.use('/posts/*', guard)`, `app.use('*', guard)` or `app.use(guard)`, with any route after it other than its own twin, whatever that route's method, and `:id` beside a `*` that matched something, as `/files/:id/*`: the guard cannot prove which part of the path the handler acts on. Pass `getResourceId` there, as in front of `serveStatic`. See [My route matches a whole path](/duck-iam/integrations/server#my-route-matches-a-whole-path). An id with an upper-case letter is checked as sent and in lower case, both must allow, and an id some file systems fold further than lower case is refused. A path with an empty, `.` or `..` segment, or with a `\`, is refused. So a trailing slash on a wildcard route, as `/files/report.pdf/` on `app.get('/files/*')` or `/files/:path{.+}`, is refused through `onError`, a 500 by default, before the engine runs, as on [Nest](/duck-iam/integrations/server/nest): the guard cannot tell whether your handler opens `report.pdf/` or `report.pdf`. `iamAccessMiddleware` reads the path instead and checks that request as `report.pdf`. Link to a file without the trailing slash. Read your own through `iamResourceIdOf` from `@gentleduck/iam/server/generic` to keep that refusal. |
-| `getResourceAttributes` | `(c, { action, resource, resourceId, scope }) => Attributes \| Promise<Attributes>` | none: attributes stay `{}` | The record's own attributes. May be async, so this is where a guard can load the row. Use `null` for a value that is absent, never `undefined`. |
-
-```ts
-// Fixed action and resource; id from c.req.param('id').
-app.delete('/posts/:id', iamGuard(engine, 'delete', 'post'), (c) => c.json({ deleted: c.req.param('id') }))
-
-// Fixed scope for an admin surface.
-app.post('/admin/users', iamGuard(engine, 'manage', 'user', { scope: 'admin' }), createUser)
-
-// Hide existence instead of admitting a denial.
-app.get(
-  '/drafts/:id',
-  iamGuard(engine, 'read', 'draft', {
-    // The guard never answers 404; this is your own handler choosing to.
-    onDenied: (c) => c.json({ error: 'Not found' }, 404),
-  }),
-  readDraft,
-)
-
-// A nested route: name the parameter that holds the post, and the tenant, or the check runs on the wrong row.
-// `iamResourceIdOf` (`@gentleduck/iam/server/generic`) keeps the checks the guard makes on its own `id`.
-app.delete(
-  '/orgs/:orgId/posts/:postId',
-  iamGuard(engine, 'delete', 'post', {
-    getResourceId: (c) => iamResourceIdOf(c.req.param('postId')),
-    getScope: (c) => c.req.param('orgId'),
-    // The org in the path is the client's claim, so the post is looked up inside it, here and in the handler, and
-    // its own org must be that text exactly: a column may find it for another spelling of the org, such as `ACME`.
-    getResourceAttributes: async (_c, { resourceId, scope }) => {
-      const found = resourceId && scope ? await posts.find({ orgId: scope, id: resourceId }) : null
-      const post = found?.orgId === scope ? found : null
-      return { ownerId: post?.ownerId ?? null, status: post?.status ?? null }
-    },
-  }),
-  async (c) => {
-    // With no rule on its attributes, the guard allows a post it did not find, so this lookup keeps another org's out.
-    const orgId = c.req.param('orgId')
-    const post = await posts.find({ orgId, id: c.req.param('postId') })
-    if (!post || post.orgId !== orgId) return c.json({ error: 'Not found' }, 404)
-    await posts.delete(post.id)
-    return c.body(null, 204)
-  },
-)
-```
-
-<Callout tone="warning" title="Identity never comes from request headers">
-Neither gate falls back to the `x-user-id` header; that fallback was removed in 2.1.0 because any unauthenticated client can send `curl -H 'X-User-Id: admin'`. The default is `c.get('userId')` only, set by upstream auth. The test `does NOT default to spoofable x-user-id header` pins this: a request carrying the header and no context value gets 401. If a trusted ingress injects a verified identity header, pass `getUserId` explicitly and validate it there.
-</Callout>
-
-## Subject, scope, and environment
-
-| Field | Where it comes from | Override |
-| --- | --- | --- |
-| subject id | `c.get('userId')` | `getUserId` (both gates) |
-| resource type | first segment of the path below the mount point (middleware) or the `resourceType` argument (guard) | `getResource` / the argument |
-| resource id | second segment of that path (middleware) or `c.req.param('id')` (guard) | `getResource` / `getResourceId` |
-| resource attributes | `{}` | `getResourceAttributes`, may be async (both gates) |
-| action | `iamActionForMethod(c.req.method)` (middleware) or the `action` argument (guard) | `getAction` / the argument |
-| scope | none: `undefined` | `getScope` (both gates) / a fixed `scope` (guard), which wins |
-| environment | the Hono `defaultEnv` | `getEnvironment` |
-
 ### Forwarded-IP normalisation
 
 Hono is the only adapter with a built-in IP opt-in, `trustCloudflareHeaders`, and it is **off** by default.
@@ -382,26 +392,6 @@ iamAccessMiddleware(engine, {
   },
 })
 ```
-
-### Malformed JSON bodies
-
-Hono and Next are the two adapters that parse the admin request body themselves, *inside* the audited handler, so `iamReadJsonBody` answers a `400 { error: 'Invalid request', issues: ['MALFORMED_JSON'] }` for a truncated upload or a form post carrying `Content-Type: application/json`. Before that, the `SyntaxError` escaped into the generic catch and became a 500, telling a client to retry a request that can never succeed. Express and Nest never reach this path: there the app adds a body parser, such as `express.json()`, which parses the body before the router.
-
-The parser's own message is deliberately not repeated: it quotes the offending bytes, which is caller-controlled content on its way into an operator's log.
-
-## Error mapping
-
-| Situation | Where it is caught | Response |
-| --- | --- | --- |
-| `getUserId` returns a non-string, `''`, or a blank string | `iamIsSubjectId`, inside the check | `401 { error: 'Unauthorized' }`, not overridable |
-| `engine.can()` returns `false` | after the call | `onDenied`, default `403 { error: 'Forbidden' }` |
-| any extractor throws or rejects, `getUserId` included | inside the check | `onError`, default `500 { error: 'Internal server error' }` |
-| `engine.can()` rejects | inside the check | `onError` |
-| the downstream chain (`await next()`) throws | **not caught here** | your `app.onError` |
-
-A blank subject id is refused here, not by the engine: `engine.can` guards `length === 0`, not `trim()`, so `'   '` is a perfectly good cache key to it and any assignment stored under that key would grant its permissions. `iamIsSubjectId` closes that and answers 401.
-
-`engine.can()` does not throw on an authorisation failure: it catches adapter and policy errors, routes them to the engine's `onError` hook, and returns `false`. See [engine methods](/duck-iam/advanced/engine/methods).
 
 ## Admin router
 
@@ -481,7 +471,13 @@ The refusal happens inside the audited handler, so `onAdminMutation` fires with 
 
 A write the store refuses with an `IamError` whose code the error registry files under a 4xx answers that status with `{ error, code }`, and skips `onError`, as a validation failure does. A grant of a role the store does not hold answers `404 { error: 'Not found', code: 'IAM_ROLE_NOT_FOUND' }`, and the scope `*` on a grant `400 { error: 'Bad request', code: 'IAM_SCOPE_INVALID' }`. Up to 6.0.0 both answered 500, which invites a retry that can never succeed. The status comes from the registry by code, so any other error, one that only claims a 4xx included, is still a 500 through `onError`. A read keeps `onError` for every error, since it takes nothing from the caller.
 
-### Options
+### Malformed JSON bodies
+
+Hono and Next are the two adapters that parse the admin request body themselves, *inside* the audited handler, so `iamReadJsonBody` answers a `400 { error: 'Invalid request', issues: ['MALFORMED_JSON'] }` for a truncated upload or a form post carrying `Content-Type: application/json`. Before that, the `SyntaxError` escaped into the generic catch and became a 500, telling a client to retry a request that can never succeed. Express and Nest never reach this path: there the app adds a body parser, such as `express.json()`, which parses the body before the router.
+
+The parser's own message is deliberately not repeated: it quotes the offending bytes, which is caller-controlled content on its way into an operator's log.
+
+### Admin router options
 
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -524,6 +520,64 @@ The module touches no Node built-in (no `process`, no `Buffer`, no `crypto` impo
 A Worker can build the engine, its adapter and the Redis invalidator at its top level, outside the `fetch` handler, since 6.1.0. Workers refuse an `AbortController`, a timer or a random value while that code runs, and up to 6.0.0 the engine made an `AbortController` when it was imported and the invalidator drew its id when it was built, so such a Worker did not start.
 
 An isolate is short-lived and may be recycled between requests, so the engine's in-process caches warm per isolate. No invalidator keeps a subscription across requests on Workers, so a policy change made elsewhere reaches an isolate only when its cache entry expires. Keep `cacheTTL` short there, such as 5 seconds, and for a decision that must see a revoke at once, read the grant from the store in that request. The [Redis invalidator](/duck-iam/integrations/invalidators/redis) still publishes from a Worker, so a Node fleet on the channel hears the Worker's writes, and on Workers it reports `invalidator: { subscribed: false }` in `healthCheck()` rather than claim a subscription it does not have. Up to 6.0.0 it said it was subscribed.
+
+## Errors and status codes
+
+| Situation | Where it is caught | Response |
+| --- | --- | --- |
+| `getUserId` returns a non-string, `''`, or a blank string | `iamIsSubjectId`, inside the check | `401 { error: 'Unauthorized' }`, not overridable |
+| `engine.can()` returns `false` | after the call | `onDenied`, default `403 { error: 'Forbidden' }` |
+| any extractor throws or rejects, `getUserId` included | inside the check | `onError`, default `500 { error: 'Internal server error' }` |
+| `engine.can()` rejects | inside the check | `onError` |
+| the downstream chain (`await next()`) throws | **not caught here** | your `app.onError` |
+
+A blank subject id is refused here, not by the engine: `engine.can` guards `length === 0`, not `trim()`, so `'   '` is a perfectly good cache key to it and any assignment stored under that key would grant its permissions. `iamIsSubjectId` closes that and answers 401.
+
+`engine.can()` does not throw on an authorisation failure: it catches adapter and policy errors, routes them to the engine's `onError` hook, and returns `false`. See [engine methods](/duck-iam/advanced/engine/methods).
+
+## Limits
+
+- **The middleware reads the path below its mount point,** except in [the shapes Hono registers alike](#shapes-hono-registers-alike), where it reads the whole path. Below a mount point with a regular expression, an optional parameter or a wildcard, where the mount point ends is unknown, so every request is denied: pass `getResource` there.
+- **An ambiguous path is refused,** never resolved: a dot segment, an encoded one, or a backslash gives the reserved type `unknown`.
+- **The guard reads an id only from a route it can prove runs it.** On a pattern that spans segments, with another route after it, it refuses the request; pass `getResourceId`.
+- **`methodOverride` must replay into the app that carries the gate,** or the gate checks the method the client sent; see [Set up](#set-up).
+
+## Testing
+
+`app.request()` sends a request through the app with no server, so a test needs no port. Go through it rather than hand a gate a `Context` of your own, which carries no route and is refused. Build the engine on a [memory adapter](/duck-iam/adapters/memory) with `cacheTTL: 0`:
+
+```ts
+import { Hono } from 'hono'
+import { IamEngine } from '@gentleduck/iam'
+import { IamMemoryAdapter } from '@gentleduck/iam/adapters/memory'
+import { iamGuard } from '@gentleduck/iam/server/hono'
+
+function makeApp(userId?: string) {
+  const engine = new IamEngine({
+    adapter: new IamMemoryAdapter({
+      roles: [{ id: 'editor', name: 'Editor', permissions: [{ action: 'delete', resource: 'post' }] }],
+      assignments: { alice: ['editor'] },
+    }),
+    cacheTTL: 0,
+  })
+  const app = new Hono<{ Variables: { userId: string } }>()
+  // Stands in for your auth layer.
+  app.use('*', async (c, next) => {
+    if (userId) c.set('userId', userId)
+    await next()
+  })
+  app.delete('/posts/:id', iamGuard(engine, 'delete', 'post'), (c) => c.body(null, 204))
+  return app
+}
+
+it('answers 401 signed out, 403 without the role, and runs the route with it', async () => {
+  expect((await makeApp().request('/posts/1', { method: 'DELETE' })).status).toBe(401)
+  expect((await makeApp('bob').request('/posts/1', { method: 'DELETE' })).status).toBe(403)
+  expect((await makeApp('alice').request('/posts/1', { method: 'DELETE' })).status).toBe(204)
+})
+```
+
+Test the denies your policies hold, such as a ban, as well as the allows.
 
 ## API reference
 

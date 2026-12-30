@@ -23,18 +23,7 @@ import type { IamNext } from '@gentleduck/iam/server/next'
 
 All the runtime exports carry the `iam` prefix since 5.0.0. `withAccess`, `checkAccess`, `getPermissions`, `createNextMiddleware`, and `createAdminHandlers` no longer resolve.
 
-## Pick a layer
-
-| Helper | Where it runs | Granularity | Resource id | Environment |
-| --- | --- | --- | --- | --- |
-| `createIamNextMiddleware` | the proxy, before routing | path prefix or regex | only what `getResourceId` reads from the URL | from the request |
-| `withIamAccess` | route handler | route plus resource id | `params.id`, or `getResourceId` | from the request |
-| `checkIamAccess`, `checkIamAccessWith` | server component, server action | one explicit check | you pass it | you pass it |
-| `getIamPermissions` | layout, server component | batch for client hydration | per check | you pass it |
-
-All four call `engine.can()` or `engine.permissions()`, so all four resolve the subject through the adapter. None of them is free: the middleware is the earliest gate, not a cheaper one.
-
-## Setup
+## Set up
 
 <Steps>
 <Step>Build one engine per process, on `globalThis`</Step>
@@ -91,77 +80,24 @@ The engine keeps its own caches for `cacheTTL`, and an admin write clears them. 
 - The HTTP adapter sends every request with `cache: 'no-store'`, so Next's Data Cache does not keep the store's answers, under `fetchCache = 'default-cache'` too. Up to 6.0.0 it did, past restarts, and a revoke never reached the checks.
 - `force-cache` as a segment's `fetchCache`, `unstable_cache` and `"use cache"` keep what ran inside them for their cache life, a revoked grant included, whatever the adapter sends. Do not run the engine, `checkIamAccess` or `getIamPermissions` inside them, and do not cache a decision with them. Check on each request; under Cache Components, inside `<Suspense>`, as [the samples below](#checkiamaccess) do.
 
-## One guarded request
+## Guard a route
 
-This sequence diagram traces `DELETE /api/posts/42` through both server-side layers: the proxy first, then the wrapped route handler. Each layer runs its own `getUserId` and its own `engine.can()`.
+Four entry points: a wrapper for one route handler, a check for server components and actions, a permission map for the client, and a gate in the proxy that runs before routing.
 
-<MermaidDiagram chart={`sequenceDiagram
-    participant C as Client
-    participant M as createIamNextMiddleware
-    participant R as withIamAccess
-    participant E as IamEngine
-    participant H as Route handler
-    C->>M: DELETE /api/posts/42
-    M->>M: refuse an ambiguous path, normalise, refuse % residue
-    M->>M: find first matching rule (prefix or regex)
-    alt no rule matches
-        M-->>R: null, request continues
-    else rule matched
-        M->>M: await getUserId(req)
-        M->>E: can(id, delete, post, env, rule scope)
-        alt denied
-            E-->>M: false
-            M-->>C: 403 Forbidden
-        else allowed
-            E-->>M: true
-            M-->>R: null, request continues
-        end
-    end
-    R->>R: await getUserId(req), await ctx.params
-    R->>E: can(id, delete, post 42, env, opts scope)
-    alt allowed
-        E-->>R: true
-        R->>H: handler(req, ctx)
-        H-->>C: 200
-    else denied
-        E-->>R: false
-        R-->>C: 403 Forbidden
-    end`} />
+### Pick a layer
 
-The two layers are independent: the middleware runs before routing, so it knows no resource id unless `getResourceId` reads one from the URL, and the wrapper never sees which rule matched. A request that only the middleware protects is gated by route shape alone, and only when the proxy runs on it: see the `matcher` warning under [`createIamNextMiddleware`](#createiamnextmiddleware). A request that only `withIamAccess` protects still reaches the Next.js router. Running both is the normal arrangement: a shape check in the proxy, a precise check with `params.id` in the handler. A server action is never covered by a proxy rule, so check inside it; see [Which path a rule sees](#which-path-a-rule-sees).
+| Helper | Where it runs | Granularity | Resource id | Environment |
+| --- | --- | --- | --- | --- |
+| `createIamNextMiddleware` | the proxy, before routing | path prefix or regex | only what `getResourceId` reads from the URL | from the request |
+| `withIamAccess` | route handler | route plus resource id | `params.id`, or `getResourceId` | from the request |
+| `checkIamAccess`, `checkIamAccessWith` | server component, server action | one explicit check | you pass it | you pass it |
+| `getIamPermissions` | layout, server component | batch for client hydration | per check | you pass it |
 
-## `withIamAccess`
+All four call `engine.can()` or `engine.permissions()`, so all four resolve the subject through the adapter. None of them is free: the middleware is the earliest gate, not a cheaper one.
+
+### `withIamAccess`
 
 Wraps one app-router route handler.
-
-```ts
-export function withIamAccess<
-  TAction extends string = string,
-  TResource extends string = string,
-  TRole extends string = string,
-  TScope extends string = string,
->(
-  engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
-  action: TAction,
-  resourceType: TResource,
-  handler: (req: Request, ctx: RouteContext) => Promise<Response>,
-  opts?: IamNext.IWithAccessOptions<TScope, TAction, TResource>,
-): (req: Request, ctx: RouteContext) => Promise<Response>
-```
-
-`RouteContext` is `{ params: Promise<Record<string, string>> | Record<string, string> }`, so both the Next.js 15 promise form and the older object form are accepted; the wrapper awaits whichever it gets and reads `params.id` as the resource id, unless `getResourceId` names another one.
-
-| Option | Type | Default | Meaning |
-| --- | --- | --- | --- |
-| `getUserId` | `(req) => string \| null \| Promise<string \| null>` | **required**: the factory throws without it | Subject id. May be async, unlike Express, Hono, and NestJS. |
-| `getEnvironment` | `(req) => IamRequest.IEnvironment` | `iamExtractEnvironment({ headers: req.headers, method: req.method, url: req.url })` | `{ ip, userAgent, timestamp }`. |
-| `scope` | `TScope` | `undefined` | Fixed scope for this handler. Wins over `getScope`. |
-| `getScope` | `(req, params) => TScope \| undefined` | none: `scope` stays `undefined` | The scope the route names, such as `[orgId]`, which is only a claim: the record must belong to it, see [Where the scope comes from](/duck-iam/integrations/server#where-the-scope-comes-from). Without either, a scoped grant does not apply and a rule reading `scope` sees none. |
-| `getResourceId` | `(req, params) => string \| undefined` | `params?.id`, else the catch-all segment of any name | Which instance the check is about. By default the list that a catch-all route such as `[...id]` gives is joined with `/`. When the route names no `id`, the default reads the one catch-all segment, such as `[...path]`. Two lists among the params, and `[id]` beside a catch-all segment that matched something, as `[id]/[...rest]`, are refused through `onError`. An id with an upper-case letter is checked as sent and in lower case, both must allow, and an id some file systems fold further than lower case is refused. A path with an empty, `.` or `..` segment, or with a `\`, is refused. Read your own through `iamResourceIdOf` from `@gentleduck/iam/server/generic` to keep that refusal. What you return yourself has to be text, see [My route matches a whole path](/duck-iam/integrations/server#my-route-matches-a-whole-path). |
-| `getResourceAttributes` | `(req, { action, resource, resourceId, scope }) => Attributes \| Promise<Attributes>` | none: attributes stay `{}` | The record's own attributes. May be async, so this is where the wrapper can load the row. Use `null` for a value that is absent, never `undefined`. |
-| `onError` | `(err, req) => Response` | `Response.json({ error: 'Internal server error' }, { status: 500 })` | Runs when `ctx.params` rejects, or when an extractor or `engine.can()` throws. |
-
-The 401 (`{ error: 'Unauthorized' }`) and 403 (`{ error: 'Forbidden' }`) responses are fixed: this wrapper has neither `onUnauthorized` nor `onDenied`. `resource.attributes` is `{}` unless `getResourceAttributes` fills it.
 
 ```ts
 // app/api/posts/[id]/route.ts
@@ -220,11 +156,11 @@ The client writes the `[orgId]` in the path, as it writes every header, the quer
 `withIamAccess` throws at construction when `opts.getUserId` is omitted: the coded `IamError` `IAM_SERVER_GET_USER_ID_REQUIRED` (`meta: { framework: 'next' }`) - deriving identity from request headers is unsafe. Before 2.1.0 the default trusted the `x-user-id` request header, which any unauthenticated client can forge with `curl -H 'X-User-Id: admin'`. The test `throws at construction when getUserId is omitted` pins the current behaviour. Derive the subject from NextAuth `auth()`, Clerk, a verified JWT, or your own cookie session.
 </Callout>
 
-### Handler errors are not yours
+#### Handler errors are not yours
 
 The wrapper calls `handler(req, ctx)` after its check is over, so an error from your handler, thrown or rejected, is **not** routed through `onError`; it propagates to Next.js and becomes the framework's error response. `onError` covers only the wrapper's own work: `getUserId`, awaiting `ctx.params`, the other extractors, and `engine.can()`.
 
-## `checkIamAccess` and `checkIamAccessWith`
+### `checkIamAccess` and `checkIamAccessWith`
 
 Wrappers over `engine.can()` for server components and server actions. `checkIamAccess` takes the id by place; `checkIamAccessWith` takes everything past the resource type by name.
 
@@ -302,7 +238,7 @@ The scope is never an environment key. `{ scope: 'org-1' }` as an environment no
 
 An empty `userId` returns `false` rather than throwing, because `engine.can()` rejects a subject id that is not a string, is empty, or exceeds 1024 characters.
 
-## `getIamPermissions`
+### `getIamPermissions`
 
 Builds a permission map for client hydration. It is `generateIamPermissionMap` from the [generic module](/duck-iam/integrations/server/generic) under a Next.js name: the same arguments, the same result, one call to `engine.permissions()`.
 
@@ -360,9 +296,112 @@ The `<Suspense>` is there for [Cache Components](#checkiamaccess), as in the pag
 
 The result holds only the keys you asked for, so consume it as `IamClient.PartialPermissionMap` on the client. A rule on `environment.*` needs the `environment` argument, and a rule on `resource.attributes.*` needs `attributes` on the check itself. Without them a condition that needs a value is false and a negated one (`neq`, `nin`, `not_contains`, `not_exists`) is true, so the map can differ from what `can()` answers in the handler. `engine.permissions()` throws when `subjectId` is empty or longer than 1024 characters, when the batch exceeds 1024 checks, and with `IAM_VALIDATION_FAILED` when a check holds something other than text, such as a numeric id from a SQL row, or an action, resource, id or scope longer than 1024 characters. Pass `String(row.id)`. Up to 6.0.0 such a long check was taken, and one request could cost seconds of CPU. Key format, escaping, and staleness are on the [PermissionMap reference](/duck-iam/integrations/client/permission-map); the consuming side is [client/react](/duck-iam/integrations/client/react).
 
-## `createIamNextMiddleware`
+### `createIamNextMiddleware`
 
 Builds an `async (req) => Response | null` for the proxy, `proxy.ts` in Next 16 or `middleware.ts` before it. `null` means "not my problem, carry on".
+
+```ts
+// proxy.ts, on the nodejs runtime with the one engine from lib/engine.ts.
+// Before Next 16, name it middleware.ts, export the function as `middleware` and add `runtime: 'nodejs'` to `config`.
+import { NextResponse } from 'next/server'
+import { createIamNextMiddleware } from '@gentleduck/iam/server/next'
+import { engine } from '@/lib/engine'
+import { getUserId } from '@/lib/subject'
+
+const check = createIamNextMiddleware(engine, {
+  getUserId,
+  rules: [
+    { pattern: '/api/admin', resource: 'admin', action: 'manage' },
+    { pattern: /^\/api\/billing/, resource: 'billing', scope: 'org-acme' },
+    { pattern: '/api/posts', resource: 'post' }, // action from the HTTP method
+  ],
+})
+
+export async function proxy(req: Request) {
+  return (await check(req)) ?? NextResponse.next()
+}
+
+// Paths only: no `has` or `missing` condition on a header the client sends.
+export const config = { matcher: ['/api/:path*'] }
+```
+
+The proxy must run on every request a rule covers. A `has` or `missing` condition in the `matcher` on a header the client sends lets any caller skip every rule, pages and server actions alike. Next's Content Security Policy guide shows one: `missing: [{ type: 'header', key: 'next-router-prefetch' }, { type: 'header', key: 'purpose', value: 'prefetch' }]`, so a request that sends `Purpose: prefetch` gets the full guarded page with no check. Keep such conditions out of the IAM proxy's `matcher`: skip the prefetch inside the function, after the check, or check in the page as well.
+
+A page or route handler behind a rule must not be kept by a shared cache. Send no `public` or `s-maxage` `Cache-Control` on its answer, or a CDN answers the next caller from its copy and the proxy never runs. A route handler that answers a guarded `GET` says `Cache-Control: private, no-store`.
+
+### One guarded request
+
+This sequence diagram traces `DELETE /api/posts/42` through both server-side layers: the proxy first, then the wrapped route handler. Each layer runs its own `getUserId` and its own `engine.can()`.
+
+<MermaidDiagram chart={`sequenceDiagram
+    participant C as Client
+    participant M as createIamNextMiddleware
+    participant R as withIamAccess
+    participant E as IamEngine
+    participant H as Route handler
+    C->>M: DELETE /api/posts/42
+    M->>M: refuse an ambiguous path, normalise, refuse % residue
+    M->>M: find first matching rule (prefix or regex)
+    alt no rule matches
+        M-->>R: null, request continues
+    else rule matched
+        M->>M: await getUserId(req)
+        M->>E: can(id, delete, post, env, rule scope)
+        alt denied
+            E-->>M: false
+            M-->>C: 403 Forbidden
+        else allowed
+            E-->>M: true
+            M-->>R: null, request continues
+        end
+    end
+    R->>R: await getUserId(req), await ctx.params
+    R->>E: can(id, delete, post 42, env, opts scope)
+    alt allowed
+        E-->>R: true
+        R->>H: handler(req, ctx)
+        H-->>C: 200
+    else denied
+        E-->>R: false
+        R-->>C: 403 Forbidden
+    end`} />
+
+The two layers are independent: the middleware runs before routing, so it knows no resource id unless `getResourceId` reads one from the URL, and the wrapper never sees which rule matched. A request that only the middleware protects is gated by route shape alone, and only when the proxy runs on it: see the `matcher` warning under [`createIamNextMiddleware`](#createiamnextmiddleware). A request that only `withIamAccess` protects still reaches the Next.js router. Running both is the normal arrangement: a shape check in the proxy, a precise check with `params.id` in the handler. A server action is never covered by a proxy rule, so check inside it; see [Which path a rule sees](#which-path-a-rule-sees).
+
+## Options
+
+### `withIamAccess` options
+
+```ts
+export function withIamAccess<
+  TAction extends string = string,
+  TResource extends string = string,
+  TRole extends string = string,
+  TScope extends string = string,
+>(
+  engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
+  action: TAction,
+  resourceType: TResource,
+  handler: (req: Request, ctx: RouteContext) => Promise<Response>,
+  opts?: IamNext.IWithAccessOptions<TScope, TAction, TResource>,
+): (req: Request, ctx: RouteContext) => Promise<Response>
+```
+
+`RouteContext` is `{ params: Promise<Record<string, string>> | Record<string, string> }`, so both the Next.js 15 promise form and the older object form are accepted; the wrapper awaits whichever it gets and reads `params.id` as the resource id, unless `getResourceId` names another one.
+
+| Option | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `getUserId` | `(req) => string \| null \| Promise<string \| null>` | **required**: the factory throws without it | Subject id. May be async, unlike Express, Hono, and NestJS. |
+| `getEnvironment` | `(req) => IamRequest.IEnvironment` | `iamExtractEnvironment({ headers: req.headers, method: req.method, url: req.url })` | `{ ip, userAgent, timestamp }`. |
+| `scope` | `TScope` | `undefined` | Fixed scope for this handler. Wins over `getScope`. |
+| `getScope` | `(req, params) => TScope \| undefined` | none: `scope` stays `undefined` | The scope the route names, such as `[orgId]`, which is only a claim: the record must belong to it, see [Where the scope comes from](/duck-iam/integrations/server#where-the-scope-comes-from). Without either, a scoped grant does not apply and a rule reading `scope` sees none. |
+| `getResourceId` | `(req, params) => string \| undefined` | `params?.id`, else the catch-all segment of any name | Which instance the check is about. By default the list that a catch-all route such as `[...id]` gives is joined with `/`. When the route names no `id`, the default reads the one catch-all segment, such as `[...path]`. Two lists among the params, and `[id]` beside a catch-all segment that matched something, as `[id]/[...rest]`, are refused through `onError`. An id with an upper-case letter is checked as sent and in lower case, both must allow, and an id some file systems fold further than lower case is refused. A path with an empty, `.` or `..` segment, or with a `\`, is refused. Read your own through `iamResourceIdOf` from `@gentleduck/iam/server/generic` to keep that refusal. What you return yourself has to be text, see [My route matches a whole path](/duck-iam/integrations/server#my-route-matches-a-whole-path). |
+| `getResourceAttributes` | `(req, { action, resource, resourceId, scope }) => Attributes \| Promise<Attributes>` | none: attributes stay `{}` | The record's own attributes. May be async, so this is where the wrapper can load the row. Use `null` for a value that is absent, never `undefined`. |
+| `onError` | `(err, req) => Response` | `Response.json({ error: 'Internal server error' }, { status: 500 })` | Runs when `ctx.params` rejects, or when an extractor or `engine.can()` throws. |
+
+The 401 (`{ error: 'Unauthorized' }`) and 403 (`{ error: 'Forbidden' }`) responses are fixed: this wrapper has neither `onUnauthorized` nor `onDenied`. `resource.attributes` is `{}` unless `getResourceAttributes` fills it.
+
+### `createIamNextMiddleware` options
 
 ```ts
 export function createIamNextMiddleware<
@@ -400,34 +439,9 @@ Rule fields, each read once, by name, when the middleware is built. A rule chang
 | `action` | `TAction` | no | Falls back to `iamActionForMethod(req.method)`; an unmapped method yields the reserved refusal token, **not** `'read'`. |
 | `scope` | `TScope` | no | Fixed scope for the rule. Wins over `getScope`. |
 
-```ts
-// proxy.ts, on the nodejs runtime with the one engine from lib/engine.ts.
-// Before Next 16, name it middleware.ts, export the function as `middleware` and add `runtime: 'nodejs'` to `config`.
-import { NextResponse } from 'next/server'
-import { createIamNextMiddleware } from '@gentleduck/iam/server/next'
-import { engine } from '@/lib/engine'
-import { getUserId } from '@/lib/subject'
+## How the subject and resource are read
 
-const check = createIamNextMiddleware(engine, {
-  getUserId,
-  rules: [
-    { pattern: '/api/admin', resource: 'admin', action: 'manage' },
-    { pattern: /^\/api\/billing/, resource: 'billing', scope: 'org-acme' },
-    { pattern: '/api/posts', resource: 'post' }, // action from the HTTP method
-  ],
-})
-
-export async function proxy(req: Request) {
-  return (await check(req)) ?? NextResponse.next()
-}
-
-// Paths only: no `has` or `missing` condition on a header the client sends.
-export const config = { matcher: ['/api/:path*'] }
-```
-
-The proxy must run on every request a rule covers. A `has` or `missing` condition in the `matcher` on a header the client sends lets any caller skip every rule, pages and server actions alike. Next's Content Security Policy guide shows one: `missing: [{ type: 'header', key: 'next-router-prefetch' }, { type: 'header', key: 'purpose', value: 'prefetch' }]`, so a request that sends `Purpose: prefetch` gets the full guarded page with no check. Keep such conditions out of the IAM proxy's `matcher`: skip the prefetch inside the function, after the check, or check in the page as well.
-
-A page or route handler behind a rule must not be kept by a shared cache. Send no `public` or `s-maxage` `Cache-Control` on its answer, or a CDN answers the next caller from its copy and the proxy never runs. A route handler that answers a guarded `GET` says `Cache-Control: private, no-store`.
+`withIamAccess` and the proxy take the subject from `getUserId`, which both require, and never from a header; `checkIamAccess` and `getIamPermissions` take the id you pass. `withIamAccess` takes the action and the resource type as its arguments and the id from `getResourceId`, by default `params.id`. The proxy takes them from the rule that matches the path, and the action from the method when the rule names none. [The overview](/duck-iam/server#resource-action-environment-scope) sets these beside the other frameworks.
 
 ### Which path a rule sees
 
@@ -486,26 +500,7 @@ Normalisation itself matters for a third reason: `//admin` and `/%61dmin` both s
 `createIamNextMiddleware` calls `engine.can()`, which resolves the subject through your adapter exactly like the route-handler path. On the Edge runtime that engine is one of its own, see [Setup](#setup): its adapter must read the store the nodejs side writes, such as the HTTP adapter or an edge database driver, never the memory or file adapter. It is the earliest gate available, not a cheaper one.
 </Callout>
 
-## Error mapping
-
-| Situation | Layer | Response |
-| --- | --- | --- |
-| the path is ambiguous or holds encoding residue | middleware | `onDenied`, default `403 { error: 'Forbidden' }` |
-| no rule matches | middleware | `null`; the request continues, unauthorized |
-| `getUserId` returns a non-string, `''`, or a blank string | middleware, wrapper | `401`. Fixed in the wrapper; `onUnauthorized` in the middleware |
-| `engine.can()` returns `false` | middleware, wrapper | `403`. Fixed in the wrapper; `onDenied` in the middleware |
-| any extractor throws or rejects, `getUserId` included | middleware, wrapper | `onError`, default 500. `getScope`, `getResourceId` and `getEnvironment` are typed as synchronous, but one that is `async` in plain JavaScript or through a cast is awaited too; up to 6.0.0 the engine took its promise for the value, and a rejection stopped the process |
-| `engine.can()` rejects | middleware, wrapper | `onError`, default 500 |
-| `onDenied` or `onUnauthorized` throws or rejects | middleware, admin handlers | `onError`, default 500, and a throwing `onError` gets the fixed 500. Up to 6.0.0 the error went on to Next's own error handler, which may echo its message to the client |
-| the wrapped handler throws | wrapper | not caught; Next.js reports it |
-
-A blank subject id is refused by `iamIsSubjectId` at this layer, not by the engine: `engine.can` guards `length === 0`, not `trim()`, so `'   '` is a perfectly good cache key to it and any assignment stored under that key would grant its permissions.
-
-`getUserId` runs **inside** the check in both layers, so a throwing or rejecting one reaches `onError` rather than escaping to Next's own boundary, where it would be reported as an application error rather than an authorization one.
-
-`engine.can()` does not throw on an authorisation failure: it catches adapter and policy errors, routes them to the engine's `onError` hook, and returns `false`. See [engine methods](/duck-iam/advanced/engine/methods).
-
-## Forwarded-IP normalisation
+### Forwarded-IP normalisation
 
 `withIamAccess` and `createIamNextMiddleware` both default `getEnvironment` to `iamExtractEnvironment({ headers, method, url })`, which leaves **`environment.ip` undefined**. The forwarded headers are handed over, but the extractor declines to read them without `trustProxy`: a fetch `Request` has no socket peer to compare against, so with nothing in front of the app they are headers the client sets itself. Measured against real servers, Next echoed a plain `X-Forwarded-For: 10.0.0.1` into `environment.ip` before this changed, and a header alone satisfied an IP-conditioned admin grant.
 
@@ -610,7 +605,7 @@ export const DELETE = h.revokeScopedRole
 
 `event.path` is `new URL(req.url).pathname`, falling back to the raw `req.url` when the URL cannot be parsed. Route params are resolved before the audit wrapper runs, so a rejecting `ctx.params` produces the `onError` response and no audit event.
 
-### Options
+### Admin handler options
 
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -648,6 +643,67 @@ Next and Hono are the two adapters that parse the admin body themselves, inside 
 A write the store refuses with an `IamError` whose code the error registry files under a 4xx answers that status with `{ error, code }`, and skips `onError`, as a validation failure does. A grant of a role the store does not hold answers `404 { error: 'Not found', code: 'IAM_ROLE_NOT_FOUND' }`, and the scope `*` on a grant `400 { error: 'Bad request', code: 'IAM_SCOPE_INVALID' }`. Up to 6.0.0 both answered 500. Any other error, one that only claims a 4xx included, is still a 500 through `onError`, and a read keeps `onError` for every error, since it takes nothing from the caller.
 
 Rate limiting is out of scope; put it in the proxy in front of `/api/admin/`.
+
+## Errors and status codes
+
+| Situation | Layer | Response |
+| --- | --- | --- |
+| the path is ambiguous or holds encoding residue | middleware | `onDenied`, default `403 { error: 'Forbidden' }` |
+| no rule matches | middleware | `null`; the request continues, unauthorized |
+| `getUserId` returns a non-string, `''`, or a blank string | middleware, wrapper | `401`. Fixed in the wrapper; `onUnauthorized` in the middleware |
+| `engine.can()` returns `false` | middleware, wrapper | `403`. Fixed in the wrapper; `onDenied` in the middleware |
+| any extractor throws or rejects, `getUserId` included | middleware, wrapper | `onError`, default 500. `getScope`, `getResourceId` and `getEnvironment` are typed as synchronous, but one that is `async` in plain JavaScript or through a cast is awaited too; up to 6.0.0 the engine took its promise for the value, and a rejection stopped the process |
+| `engine.can()` rejects | middleware, wrapper | `onError`, default 500 |
+| `onDenied` or `onUnauthorized` throws or rejects | middleware, admin handlers | `onError`, default 500, and a throwing `onError` gets the fixed 500. Up to 6.0.0 the error went on to Next's own error handler, which may echo its message to the client |
+| the wrapped handler throws | wrapper | not caught; Next.js reports it |
+
+A blank subject id is refused by `iamIsSubjectId` at this layer, not by the engine: `engine.can` guards `length === 0`, not `trim()`, so `'   '` is a perfectly good cache key to it and any assignment stored under that key would grant its permissions.
+
+`getUserId` runs **inside** the check in both layers, so a throwing or rejecting one reaches `onError` rather than escaping to Next's own boundary, where it would be reported as an application error rather than an authorization one.
+
+`engine.can()` does not throw on an authorisation failure: it catches adapter and policy errors, routes them to the engine's `onError` hook, and returns `false`. See [engine methods](/duck-iam/advanced/engine/methods).
+
+## Limits
+
+- **The proxy sees the path before rewrites.** A rule does not cover a page a rewrite serves at another path; see [which path a rule sees](#which-path-a-rule-sees).
+- **An ambiguous path is refused** before rule matching, with the reserved type `unknown`; see [path refusals](#path-refusals-before-rule-matching).
+- **A rule in matcher syntax, such as `'/admin/:path*'`, is refused** when the proxy is built.
+- **`withIamAccess` reads an id only from a route it can read.** `[id]` beside a catch-all segment that matched something is refused; pass `getResourceId`.
+- **The proxy knows no resource id** unless its `getResourceId` reads one from the URL, so a check on one record belongs in the route handler or the page.
+
+## Testing
+
+A route handler is a function of a `Request`, so a test calls it with no server. Build the engine on a [memory adapter](/duck-iam/adapters/memory) with `cacheTTL: 0`, and give `getUserId` the caller the test names:
+
+```ts
+import { IamEngine } from '@gentleduck/iam'
+import { IamMemoryAdapter } from '@gentleduck/iam/adapters/memory'
+import { withIamAccess } from '@gentleduck/iam/server/next'
+
+function makeHandler(userId: string | null) {
+  const engine = new IamEngine({
+    adapter: new IamMemoryAdapter({
+      roles: [{ id: 'editor', name: 'Editor', permissions: [{ action: 'delete', resource: 'post' }] }],
+      assignments: { alice: ['editor'] },
+    }),
+    cacheTTL: 0,
+  })
+  return withIamAccess(engine, 'delete', 'post', async () => new Response(null, { status: 204 }), {
+    getUserId: () => userId,
+  })
+}
+
+const call = (userId: string | null) =>
+  makeHandler(userId)(new Request('http://localhost/api/posts/1', { method: 'DELETE' }), { params: { id: '1' } })
+
+it('answers 401 signed out, 403 without the role, and runs the handler with it', async () => {
+  expect((await call(null)).status).toBe(401)
+  expect((await call('bob')).status).toBe(403)
+  expect((await call('alice')).status).toBe(204)
+})
+```
+
+Test the proxy the same way: call the function `createIamNextMiddleware` returns with a `Request`, and expect `null` where it lets the request through.
 
 ## API reference
 

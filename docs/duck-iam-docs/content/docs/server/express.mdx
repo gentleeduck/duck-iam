@@ -16,7 +16,7 @@ import type { IamExpress } from '@gentleduck/iam/server/express'
 
 All three runtime exports carry the `iam` prefix since 5.0.0. `accessMiddleware`, `guard`, and `adminRouter` no longer resolve, and the namespace is `IamExpress`, not `Express`.
 
-## Setup
+## Set up
 
 <Steps>
 <Step>Build the engine once per process</Step>
@@ -82,85 +82,13 @@ const createAdmin = iamAdminRouter(engine, {
 app.use('/access-admin', express.json(), createAdmin(() => express.Router() as unknown as ExpressRouterLike) as unknown as Router)
 ```
 
-## One guarded request
+## Guard a route
 
-This sequence diagram traces `DELETE /posts/42` through the Express stack with `iamGuard` mounted.
+Two gates: one middleware that guards a whole prefix and reads the action and the resource from each request, and a guard per route that names them.
 
-<MermaidDiagram chart={`sequenceDiagram
-    participant C as Client
-    participant S as Session middleware
-    participant G as iamGuard
-    participant E as IamEngine
-    participant H as Route handler
-    C->>S: DELETE /posts/42
-    S->>S: set req.user
-    S->>G: next()
-    G->>G: getUserId(req)
-    alt no subject
-        G-->>C: 401 Unauthorized
-    else subject found
-        G->>G: getEnvironment(req)
-        G->>E: can(id, delete, post 42, env, scope)
-        alt allowed
-            E-->>G: true
-            G->>H: next()
-            H-->>C: 200
-        else denied
-            E-->>G: false
-            G-->>C: 403 onDenied
-        end
-        alt anything threw
-            G->>G: onError(err, req, res)
-            G-->>C: 500
-        end
-    end`} />
-
-Every extractor runs **inside** the `try`, `getUserId` included, so a throwing or rejecting one reaches `onError` rather than the framework boundary. That placement is Express-specific in its consequences: `getUserId` is the extractor most likely to do I/O - JWT verification, a session lookup, an IdP call - and an Express 4 middleware that returns a rejected promise writes nothing to the socket, so the client hung until it timed out.
-
-The other extractors are typed as synchronous, but one that is `async` in plain JavaScript or through a cast is awaited too, and its rejection reaches `onError`. Up to 6.0.0 only `getUserId` was: the engine took the promise itself for the action, resource, environment or scope, so the check was denied or ran without the value, and a promise that rejected stopped the process.
-
-The one call outside it is your route. `next()` runs after the check is over, so an error the route throws reaches Express's own error middleware. It is never answered by `onError` as if the authorization had failed.
-
-An extractor may answer the request itself, as one that redirects does, and so may a middleware in front of the gate, such as a request timeout. Then the gate sends nothing more: no 401, no `onDenied` and no `next()`, so the route does not run either. The first time, it logs a `console.warn`. `onError` still gets an error, since it reports it as well. Up to 6.0.0 the gate wrote its 401 anyway. Node throws on a second answer, and on Express 4 nothing catches that throw, so one such request stopped the process.
-
-## `iamAccessMiddleware`
+### `iamAccessMiddleware`
 
 Blanket middleware. Derives action and resource from the request, so one `app.use` covers a whole route tree.
-
-```ts
-export function iamAccessMiddleware<
-  TAction extends string = string,
-  TResource extends string = string,
-  TRole extends string = string,
-  TScope extends string = string,
->(
-  engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
-  opts?: IamExpress.IOptions<TScope, TAction, TResource>,
-): (req: Req, res: Res, next: Next) => void
-```
-
-| Option | Type | Default | Meaning |
-| --- | --- | --- | --- |
-| `getUserId` | `(req) => string \| null` | `req.user?.id ?? null` | Subject id. A falsy return is a 401 before the engine is consulted. A param loader that writes the path's user to `req.user` makes the gate act as that user: pass your own then, see [Setup](#setup). |
-| `getResource` | `(req) => IamRequest.IResource<TResource>` | first two segments of `req.path` | `{ type: parts[0], id: parts[1], attributes: {} }`. `/` at the app's root is `root`. The empty path below a mount point, such as `/api` itself under `app.use('/api', ...)`, and a request with no `req.path` get the refusal type. A type with an upper-case letter is refused, since Express serves `/ADMIN/1` from the `/admin/:id` route. An id with an upper-case letter is checked as sent and again in lower case, and both must allow. Your own `getResource` is checked as it answers, with neither case check: to add the row's attributes, pass `getResourceAttributes` instead. |
-| `getResourceAttributes` | `(req, { action, resource, resourceId, scope }) => Attributes \| Promise<Attributes>` | none: attributes stay `{}` | The row's own attributes, loaded by the type and id the default `getResource` read from the path, which keeps both case checks. May be async. An id checked in lower case as well gets the row loaded for that id. Not called for a path the middleware refuses. Beside your own `getResource` it throws `IAM_SERVER_OPTION_INVALID` (`reason: 'ignored-beside-getResource'`) when the middleware is built. |
-| `getAction` | `(req) => TAction` | `iamActionForMethod(req.method)` | Method map from the generic helpers; an unmapped method yields the reserved refusal token, **not** `'read'`. |
-| `getEnvironment` | `(req) => IamRequest.IEnvironment` | `iamExtractEnvironment` | `{ ip, userAgent, timestamp }`, with `ip` left `undefined`. |
-| `getScope` | `(req) => TScope \| undefined` | none: `scope` stays `undefined` | Multi-tenant scope. |
-| `onDenied` | `(req, res) => void` | `res.status(403).json({ error: 'Forbidden' })` | Runs when `engine.can()` returns `false`. |
-| `onError` | `(err, req, res) => void` | `res.status(500).json({ error: 'Internal server error' })` | Runs when any extractor or `engine.can()` throws, and when `onDenied` fails. **Three arguments: `next` is not passed.** |
-
-A hook may be async, and it is awaited. One that throws or rejects, as an audit write to a sink that is down does, hands its error to `onError`, where the gate's own errors go, so the request gets a 500 by default. With the default `onError`, the hook's error is logged with `console.error` first, as Hono and Next log a hook that throws; an `onError` you pass gets the error instead, and nothing is logged. When `onError` fails too, the request gets the default 500 and the error is logged with `console.error`. A hook that fails after it has answered keeps its answer, and its error is logged. One that fails halfway through its answer, after it sent the headers but before the end, has the response cut off, so the client sees the connection close instead of waiting on an answer nobody will finish. Up to 6.0.0 a hook that rejected stopped the process, and on Express 4 so did one that threw.
-
-A hook may answer after it returns, as `res.render` always does on Express 5 and as code that answers from a callback does. So a hook that returns with nothing sent gets a second to answer. If it has still sent nothing by then, as a hook that only logs or only sets a status does, the gate sends the default answer for its outcome, as Hono and Next do: 403 after `onDenied`, 500 after `onError`. Up to 6.0.0 such a hook left the request open until the client gave up. An answer that comes later still, after the gate has answered, is dropped and logged with `console.warn`. Node would refuse it with a throw nothing catches, which stops the process. A late `res.sendFile`, `res.download` or `res.render` is dropped the same way, and a callback you gave it is called without an error, and for `res.render` without HTML: Express would refuse the file, or hand a view it cannot find to its error handler, and close the connection, so the next request on it would fail. A file the hook starts to send, or a view it starts to render, within the second, before it returns or after, gets one more second before the default goes out. One that takes longer than that loses its answer to the default, and a view Express cannot find then has Express close the connection. A stream gets no such second, and starting it in time is not enough: it keeps its answer only if its headers go out within the second, which they do with its first chunk. One whose first chunk comes later gets the default, and its `stream.pipeline` ends with `ERR_STREAM_PREMATURE_CLOSE`. So a hook that streams must send its headers within the second, for example with `res.flushHeaders()` before it pipes, or be `async` and await the pipeline, since the gate waits for an async hook. The `stream/promises` form rejects with that error, so await it or catch it: left alone, it is an unhandled rejection, which stops the process under Node's default rule. Once the gate has answered, `stream.pipeline(source, res, callback)` throws `ERR_STREAM_UNABLE_TO_PIPE` at once, inside your own timer or callback, where the gate cannot catch it, and that stops the process; the `stream/promises` form rejects with it. Up to 6.0.0 the gate sent no default, so a late stream still went out. A hook that may start a stream after the second must check `res.writableEnded` first and leave the response alone when it is `true`. Nothing is sent once the client has gone.
-
-The 401 response is fixed at `{ error: 'Unauthorized' }` and has no option. The default `getResource` leaves `resource.attributes` at `{}`, because the middleware never loads the record. To fill it, pass `getResourceAttributes`, which may be async and loads the row by the type and id read from the path. Take owner, status and org from the row, never from the body, the query or a header, which the client writes. A loader that throws or rejects refuses the request through `onError`. Up to 6.0.0 the pages said to add attributes in a `getResource` of your own, and such a `getResource` loses both case checks below, so a viewer read `/api/ADMIN/1` past a deny on `admin`, and `/users/EXPORT` past a deny on `export`. Move such attributes to `getResourceAttributes`.
-
-`getResourceAttributes` answers the attributes themselves, while `getResource` answers a resource that holds them. Nested under `attributes`, as `{ attributes: { locked: true } }`, or set beside `type` in a `getResource`, as `{ type, id, locked: true }`, they reach no rule, so a deny on `locked` never fires. The middleware says so once on the console.
-
-<Callout tone="warning" title="onError is not handed next, deliberately">
-It used to be, and the obvious handler to write with it - `(err, req, res, next) => next()` - resumes the request with no decision made. That is a fail-open on exactly the path where the decision could not be computed. A cross-adapter test now asserts `onError.mock.calls[0].length === 3`.
-</Callout>
 
 ```ts
 app.use(
@@ -187,52 +115,9 @@ A `getScope` that answers `undefined` asks for no scope; it does not refuse. The
 A header such as `x-org-id` is the client's to choose, and so are the path, the query and the body, so the scope above is the org on the session. Wherever the scope comes from, the record must belong to it. This middleware names the record by its path and loads nothing, so on its own a role in one org reaches a post of another. Look the row up inside the scope in your handler, compare the row's own org with the scope exactly, as text, and answer 404 when the row is not there or its org differs: a column that ignores case finds `acme`'s row for `ACME`, and a ban held in `acme` does not apply to `ACME`. See [Where the scope comes from](/duck-iam/integrations/server#where-the-scope-comes-from).
 </Callout>
 
-### Path-derived resources
-
-`/posts/42` produces `{ type: 'posts', id: '42' }`: plural, taken verbatim from the URL. `/` at the app's root produces `{ type: 'root', id: undefined }`. Below a mount point the empty path, such as `/api` under `app.use('/api', ...)`, gets the refusal type, and so does a request with no path. Up to 6.0.0 both were `root`, so a grant on the home page opened every mount's index page. Guard such an index page with `iamGuard` and its type named. The second segment becomes `resource.id` even when it is not an identifier, so `GET /posts/search` checks `read` on `posts` with `id: 'search'`. Supply `getResource` on such routes, or switch to `iamGuard`.
-
-Express serves a literal route such as `/users/export` in any case, so `/users/EXPORT` runs it too. When the id it reads holds an upper-case letter, the middleware asks the engine twice, about the id as sent and in lower case, and both must allow. So a deny on the id `export` applies to `/users/EXPORT`. Up to 6.0.0 only the id as sent was checked, and that request read every row the deny was written to keep back. The two checks run whether the extractors answer at once or answer a promise.
-
-Write a rule on a literal id in lower case. The middleware runs before the route is matched, so it cannot see how the route spells its literal: a rule on `Export` is missed by both checks for `/users/EXPORT`. On a literal route, use `iamGuard` instead, which reads no id from the path, so a rule on that route is keyed on its action and resource type. The cost falls on an allow tied to one mixed-case id, such as `resource.id` equal to a Clerk user id: the lower-case check does not match it, so the request is denied. Supply `getResource` for such routes, which turns both checks off, or use `iamGuard`.
-
-An ambiguous path is refused rather than resolved. `/posts/../admin`, `/posts/%2e%2e/admin`, `/posts/%252e%252e/admin` and `/posts\..\admin` all produce the reserved token `'unknown'`, which the engine denies before consulting any policy. Express is where this matters most: it served `/admin` for `/admin/../public` while a resolving helper had authorized `public` - authorized as one resource, served as another.
-
-## `iamGuard`
+### `iamGuard`
 
 Per-route middleware with a fixed action and resource type. The resource id comes from `req.params.id` unless you name another source.
-
-```ts
-export function iamGuard<
-  TAction extends string = string,
-  TResource extends string = string,
-  TRole extends string = string,
-  TScope extends string = string,
->(
-  engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
-  action: TAction,
-  resourceType: TResource,
-  opts?: Pick<IamExpress.IOptions<TScope>, 'getUserId' | 'getEnvironment' | 'onDenied' | 'onError'> & {
-    scope?: TScope
-    getScope?: (req: Req) => TScope | undefined
-    getResourceId?: (req: Req) => string | undefined
-    getResourceAttributes?: (
-      req: Req,
-      ctx: IamResourceAttributesContext<TAction, TResource, TScope>,
-    ) => Readonly<IamPrimitives.Attributes> | Promise<Readonly<IamPrimitives.Attributes>>
-  },
-): (req: Req, res: Res, next: Next) => void
-```
-
-`getUserId`, `getEnvironment`, `onDenied` and `onError` are the middleware's own. There is no `getAction` and no `getResource`, because the action and the resource type are the arguments. The rest of the request is named by four options of the guard itself:
-
-| Option | Type | Default | Meaning |
-| --- | --- | --- | --- |
-| `scope` | `TScope` | none | Fixed scope for the route. Wins over `getScope`. |
-| `getScope` | `(req) => TScope \| undefined` | none: `scope` stays `undefined` | The scope the request names, such as `:orgId`, which is only a claim: the record must belong to it, see [Where the scope comes from](/duck-iam/integrations/server#where-the-scope-comes-from). Without either, a scoped grant does not apply and a rule reading `scope` sees none. |
-| `getResourceId` | `(req) => string \| undefined` | `req.params?.id`, else the path the route's one wildcard matched | Which instance the check is about. By default the list that a wildcard such as `/files/*id` gives is joined with `/`. When the route names no `:id`, the default reads its one wildcard: Express 4's `*` as `params[0]`, or Express 5's `/files/*rest`. It reads only from a route it can prove runs the guard. A guard mounted with `app.use`, as in front of `express.static` or a router, one called from a function of your own, a route an earlier route left on `req.route`, a list of routes with a wildcard, an optional wildcard that matched nothing, `:id` beside a wildcard, a parent's `:id` merged in by `mergeParams` beside the route's own part, and a route whose wildcard it cannot read, such as one with two, are refused through `onError`; see [My route matches a whole path](/duck-iam/integrations/server#my-route-matches-a-whole-path). An id with an upper-case letter is checked as sent and in lower case, both must allow, and an id some file systems fold further than lower case is refused. A path with an empty, `.` or `..` segment, or with a `\`, is refused. So a trailing slash on a wildcard route is refused through `onError`, a 500 by default, before the engine runs, as on [Nest](/duck-iam/integrations/server/nest): Express 5 hands `/files/*rest` the list `['report.pdf', '']` for `/files/report.pdf/`, and the guard cannot tell whether your handler opens `report.pdf/` or `report.pdf`. `iamAccessMiddleware` reads the path instead and checks that request as `report.pdf`. A `:id` route gets no empty segment. Link to a file without the trailing slash. Read your own through `iamResourceIdOf` from `@gentleduck/iam/server/generic` to keep that refusal. What you return yourself has to be text, see [My route matches a whole path](/duck-iam/integrations/server#my-route-matches-a-whole-path). |
-| `getResourceAttributes` | `(req, { action, resource, resourceId, scope }) => Attributes \| Promise<Attributes>` | none: attributes stay `{}` | The record's own attributes. May be async, so this is where a guard can load the row. Use `null` for a value that is absent, never `undefined`. |
-
-`onError` defaults to the same fixed `500 { error: 'Internal server error' }` the middleware answers. It used to default to `next(err)`, which with no app error handler and `NODE_ENV !== 'production'` made finalhandler write `err.stack` into the response body.
 
 ```ts
 // Fixed action and resource; id read from req.params.id.
@@ -284,7 +169,122 @@ app.delete(
 Without `getResourceAttributes` the guard checks the type, the id and the scope against an empty attribute bag. A condition on `resource.attributes.*` then finds nothing. One that needs a value, such as `eq`, is false, so a deny written with it does not stop the request. A negated one (`neq`, `nin`, `not_contains`, `not_exists`) is true on a missing field, so it fires: an allow written with `ownerId neq $subject.id` lets the owner through too. Pair `neq`, `nin` or `not_contains` with `exists` on the same field only in an allow, so the allow needs the value. Never in a deny: a deny written with a negated operator already fires on a missing field, and an `exists` beside it turns it off there, so a non-owner gets through. For a deny, hand the guard the attributes as above, or keep it as the cheap gate and call `engine.can()` again in the handler with the loaded record's real `resource.attributes`. Both calls hit the same subject and policy caches.
 </Callout>
 
-## Subject, scope, and environment
+### One guarded request
+
+This sequence diagram traces `DELETE /posts/42` through the Express stack with `iamGuard` mounted.
+
+<MermaidDiagram chart={`sequenceDiagram
+    participant C as Client
+    participant S as Session middleware
+    participant G as iamGuard
+    participant E as IamEngine
+    participant H as Route handler
+    C->>S: DELETE /posts/42
+    S->>S: set req.user
+    S->>G: next()
+    G->>G: getUserId(req)
+    alt no subject
+        G-->>C: 401 Unauthorized
+    else subject found
+        G->>G: getEnvironment(req)
+        G->>E: can(id, delete, post 42, env, scope)
+        alt allowed
+            E-->>G: true
+            G->>H: next()
+            H-->>C: 200
+        else denied
+            E-->>G: false
+            G-->>C: 403 onDenied
+        end
+        alt anything threw
+            G->>G: onError(err, req, res)
+            G-->>C: 500
+        end
+    end`} />
+
+Every extractor runs **inside** the `try`, `getUserId` included, so a throwing or rejecting one reaches `onError` rather than the framework boundary. That placement is Express-specific in its consequences: `getUserId` is the extractor most likely to do I/O - JWT verification, a session lookup, an IdP call - and an Express 4 middleware that returns a rejected promise writes nothing to the socket, so the client hung until it timed out.
+
+The other extractors are typed as synchronous, but one that is `async` in plain JavaScript or through a cast is awaited too, and its rejection reaches `onError`. Up to 6.0.0 only `getUserId` was: the engine took the promise itself for the action, resource, environment or scope, so the check was denied or ran without the value, and a promise that rejected stopped the process.
+
+The one call outside it is your route. `next()` runs after the check is over, so an error the route throws reaches Express's own error middleware. It is never answered by `onError` as if the authorization had failed.
+
+An extractor may answer the request itself, as one that redirects does, and so may a middleware in front of the gate, such as a request timeout. Then the gate sends nothing more: no 401, no `onDenied` and no `next()`, so the route does not run either. The first time, it logs a `console.warn`. `onError` still gets an error, since it reports it as well. Up to 6.0.0 the gate wrote its 401 anyway. Node throws on a second answer, and on Express 4 nothing catches that throw, so one such request stopped the process.
+
+## Options
+
+### Middleware options
+
+```ts
+export function iamAccessMiddleware<
+  TAction extends string = string,
+  TResource extends string = string,
+  TRole extends string = string,
+  TScope extends string = string,
+>(
+  engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
+  opts?: IamExpress.IOptions<TScope, TAction, TResource>,
+): (req: Req, res: Res, next: Next) => void
+```
+
+| Option | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `getUserId` | `(req) => string \| null` | `req.user?.id ?? null` | Subject id. A falsy return is a 401 before the engine is consulted. A param loader that writes the path's user to `req.user` makes the gate act as that user: pass your own then, see [Setup](#setup). |
+| `getResource` | `(req) => IamRequest.IResource<TResource>` | first two segments of `req.path` | `{ type: parts[0], id: parts[1], attributes: {} }`. `/` at the app's root is `root`. The empty path below a mount point, such as `/api` itself under `app.use('/api', ...)`, and a request with no `req.path` get the refusal type. A type with an upper-case letter is refused, since Express serves `/ADMIN/1` from the `/admin/:id` route. An id with an upper-case letter is checked as sent and again in lower case, and both must allow. Your own `getResource` is checked as it answers, with neither case check: to add the row's attributes, pass `getResourceAttributes` instead. |
+| `getResourceAttributes` | `(req, { action, resource, resourceId, scope }) => Attributes \| Promise<Attributes>` | none: attributes stay `{}` | The row's own attributes, loaded by the type and id the default `getResource` read from the path, which keeps both case checks. May be async. An id checked in lower case as well gets the row loaded for that id. Not called for a path the middleware refuses. Beside your own `getResource` it throws `IAM_SERVER_OPTION_INVALID` (`reason: 'ignored-beside-getResource'`) when the middleware is built. |
+| `getAction` | `(req) => TAction` | `iamActionForMethod(req.method)` | Method map from the generic helpers; an unmapped method yields the reserved refusal token, **not** `'read'`. |
+| `getEnvironment` | `(req) => IamRequest.IEnvironment` | `iamExtractEnvironment` | `{ ip, userAgent, timestamp }`, with `ip` left `undefined`. |
+| `getScope` | `(req) => TScope \| undefined` | none: `scope` stays `undefined` | Multi-tenant scope. |
+| `onDenied` | `(req, res) => void` | `res.status(403).json({ error: 'Forbidden' })` | Runs when `engine.can()` returns `false`. |
+| `onError` | `(err, req, res) => void` | `res.status(500).json({ error: 'Internal server error' })` | Runs when any extractor or `engine.can()` throws, and when `onDenied` fails. **Three arguments: `next` is not passed.** |
+
+A hook may be async, and it is awaited. One that throws or rejects, as an audit write to a sink that is down does, hands its error to `onError`, where the gate's own errors go, so the request gets a 500 by default. With the default `onError`, the hook's error is logged with `console.error` first, as Hono and Next log a hook that throws; an `onError` you pass gets the error instead, and nothing is logged. When `onError` fails too, the request gets the default 500 and the error is logged with `console.error`. A hook that fails after it has answered keeps its answer, and its error is logged. One that fails halfway through its answer, after it sent the headers but before the end, has the response cut off, so the client sees the connection close instead of waiting on an answer nobody will finish. Up to 6.0.0 a hook that rejected stopped the process, and on Express 4 so did one that threw.
+
+A hook may answer after it returns, as `res.render` always does on Express 5 and as code that answers from a callback does. So a hook that returns with nothing sent gets a second to answer. If it has still sent nothing by then, as a hook that only logs or only sets a status does, the gate sends the default answer for its outcome, as Hono and Next do: 403 after `onDenied`, 500 after `onError`. Up to 6.0.0 such a hook left the request open until the client gave up. An answer that comes later still, after the gate has answered, is dropped and logged with `console.warn`. Node would refuse it with a throw nothing catches, which stops the process. A late `res.sendFile`, `res.download` or `res.render` is dropped the same way, and a callback you gave it is called without an error, and for `res.render` without HTML: Express would refuse the file, or hand a view it cannot find to its error handler, and close the connection, so the next request on it would fail. A file the hook starts to send, or a view it starts to render, within the second, before it returns or after, gets one more second before the default goes out. One that takes longer than that loses its answer to the default, and a view Express cannot find then has Express close the connection. A stream gets no such second, and starting it in time is not enough: it keeps its answer only if its headers go out within the second, which they do with its first chunk. One whose first chunk comes later gets the default, and its `stream.pipeline` ends with `ERR_STREAM_PREMATURE_CLOSE`. So a hook that streams must send its headers within the second, for example with `res.flushHeaders()` before it pipes, or be `async` and await the pipeline, since the gate waits for an async hook. The `stream/promises` form rejects with that error, so await it or catch it: left alone, it is an unhandled rejection, which stops the process under Node's default rule. Once the gate has answered, `stream.pipeline(source, res, callback)` throws `ERR_STREAM_UNABLE_TO_PIPE` at once, inside your own timer or callback, where the gate cannot catch it, and that stops the process; the `stream/promises` form rejects with it. Up to 6.0.0 the gate sent no default, so a late stream still went out. A hook that may start a stream after the second must check `res.writableEnded` first and leave the response alone when it is `true`. Nothing is sent once the client has gone.
+
+The 401 response is fixed at `{ error: 'Unauthorized' }` and has no option. The default `getResource` leaves `resource.attributes` at `{}`, because the middleware never loads the record. To fill it, pass `getResourceAttributes`, which may be async and loads the row by the type and id read from the path. Take owner, status and org from the row, never from the body, the query or a header, which the client writes. A loader that throws or rejects refuses the request through `onError`. Up to 6.0.0 the pages said to add attributes in a `getResource` of your own, and such a `getResource` loses both case checks below, so a viewer read `/api/ADMIN/1` past a deny on `admin`, and `/users/EXPORT` past a deny on `export`. Move such attributes to `getResourceAttributes`.
+
+`getResourceAttributes` answers the attributes themselves, while `getResource` answers a resource that holds them. Nested under `attributes`, as `{ attributes: { locked: true } }`, or set beside `type` in a `getResource`, as `{ type, id, locked: true }`, they reach no rule, so a deny on `locked` never fires. The middleware says so once on the console.
+
+<Callout tone="warning" title="onError is not handed next, deliberately">
+It used to be, and the obvious handler to write with it - `(err, req, res, next) => next()` - resumes the request with no decision made. That is a fail-open on exactly the path where the decision could not be computed. A cross-adapter test now asserts `onError.mock.calls[0].length === 3`.
+</Callout>
+
+### Guard options
+
+```ts
+export function iamGuard<
+  TAction extends string = string,
+  TResource extends string = string,
+  TRole extends string = string,
+  TScope extends string = string,
+>(
+  engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
+  action: TAction,
+  resourceType: TResource,
+  opts?: Pick<IamExpress.IOptions<TScope>, 'getUserId' | 'getEnvironment' | 'onDenied' | 'onError'> & {
+    scope?: TScope
+    getScope?: (req: Req) => TScope | undefined
+    getResourceId?: (req: Req) => string | undefined
+    getResourceAttributes?: (
+      req: Req,
+      ctx: IamResourceAttributesContext<TAction, TResource, TScope>,
+    ) => Readonly<IamPrimitives.Attributes> | Promise<Readonly<IamPrimitives.Attributes>>
+  },
+): (req: Req, res: Res, next: Next) => void
+```
+
+`getUserId`, `getEnvironment`, `onDenied` and `onError` are the middleware's own. There is no `getAction` and no `getResource`, because the action and the resource type are the arguments. The rest of the request is named by four options of the guard itself:
+
+| Option | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `scope` | `TScope` | none | Fixed scope for the route. Wins over `getScope`. |
+| `getScope` | `(req) => TScope \| undefined` | none: `scope` stays `undefined` | The scope the request names, such as `:orgId`, which is only a claim: the record must belong to it, see [Where the scope comes from](/duck-iam/integrations/server#where-the-scope-comes-from). Without either, a scoped grant does not apply and a rule reading `scope` sees none. |
+| `getResourceId` | `(req) => string \| undefined` | `req.params?.id`, else the path the route's one wildcard matched | Which instance the check is about. By default the list that a wildcard such as `/files/*id` gives is joined with `/`. When the route names no `:id`, the default reads its one wildcard: Express 4's `*` as `params[0]`, or Express 5's `/files/*rest`. It reads only from a route it can prove runs the guard. A guard mounted with `app.use`, as in front of `express.static` or a router, one called from a function of your own, a route an earlier route left on `req.route`, a list of routes with a wildcard, an optional wildcard that matched nothing, `:id` beside a wildcard, a parent's `:id` merged in by `mergeParams` beside the route's own part, and a route whose wildcard it cannot read, such as one with two, are refused through `onError`; see [My route matches a whole path](/duck-iam/integrations/server#my-route-matches-a-whole-path). An id with an upper-case letter is checked as sent and in lower case, both must allow, and an id some file systems fold further than lower case is refused. A path with an empty, `.` or `..` segment, or with a `\`, is refused. So a trailing slash on a wildcard route is refused through `onError`, a 500 by default, before the engine runs, as on [Nest](/duck-iam/integrations/server/nest): Express 5 hands `/files/*rest` the list `['report.pdf', '']` for `/files/report.pdf/`, and the guard cannot tell whether your handler opens `report.pdf/` or `report.pdf`. `iamAccessMiddleware` reads the path instead and checks that request as `report.pdf`. A `:id` route gets no empty segment. Link to a file without the trailing slash. Read your own through `iamResourceIdOf` from `@gentleduck/iam/server/generic` to keep that refusal. What you return yourself has to be text, see [My route matches a whole path](/duck-iam/integrations/server#my-route-matches-a-whole-path). |
+| `getResourceAttributes` | `(req, { action, resource, resourceId, scope }) => Attributes \| Promise<Attributes>` | none: attributes stay `{}` | The record's own attributes. May be async, so this is where a guard can load the row. Use `null` for a value that is absent, never `undefined`. |
+
+`onError` defaults to the same fixed `500 { error: 'Internal server error' }` the middleware answers. It used to default to `next(err)`, which with no app error handler and `NODE_ENV !== 'production'` made finalhandler write `err.stack` into the response body.
+
+## How the subject and resource are read
 
 | Field | Where it comes from | Override |
 | --- | --- | --- |
@@ -299,6 +299,16 @@ Without `getResourceAttributes` the guard checks the type, the id and the scope 
 <Callout tone="warning" title="Identity never comes from request headers">
 Neither gate reads `x-user-id` or any other client-controlled header. `req.user` is populated by your authentication middleware, and an unauthenticated request therefore fails closed with 401 before `engine.can()` is reached. That holds only while nothing else writes `req.user`: a `router.param('user', ...)` loader that puts the path's user there hands the gate the user the client named. Keep the loaded user under another name, such as `req.target`, or pass `getUserId` reading the session. If you proxy a verified identity header from a trusted ingress, pass `getUserId` explicitly and validate the header there.
 </Callout>
+
+### Path-derived resources
+
+`/posts/42` produces `{ type: 'posts', id: '42' }`: plural, taken verbatim from the URL. `/` at the app's root produces `{ type: 'root', id: undefined }`. Below a mount point the empty path, such as `/api` under `app.use('/api', ...)`, gets the refusal type, and so does a request with no path. Up to 6.0.0 both were `root`, so a grant on the home page opened every mount's index page. Guard such an index page with `iamGuard` and its type named. The second segment becomes `resource.id` even when it is not an identifier, so `GET /posts/search` checks `read` on `posts` with `id: 'search'`. Supply `getResource` on such routes, or switch to `iamGuard`.
+
+Express serves a literal route such as `/users/export` in any case, so `/users/EXPORT` runs it too. When the id it reads holds an upper-case letter, the middleware asks the engine twice, about the id as sent and in lower case, and both must allow. So a deny on the id `export` applies to `/users/EXPORT`. Up to 6.0.0 only the id as sent was checked, and that request read every row the deny was written to keep back. The two checks run whether the extractors answer at once or answer a promise.
+
+Write a rule on a literal id in lower case. The middleware runs before the route is matched, so it cannot see how the route spells its literal: a rule on `Export` is missed by both checks for `/users/EXPORT`. On a literal route, use `iamGuard` instead, which reads no id from the path, so a rule on that route is keyed on its action and resource type. The cost falls on an allow tied to one mixed-case id, such as `resource.id` equal to a Clerk user id: the lower-case check does not match it, so the request is denied. Supply `getResource` for such routes, which turns both checks off, or use `iamGuard`.
+
+An ambiguous path is refused rather than resolved. `/posts/../admin`, `/posts/%2e%2e/admin`, `/posts/%252e%252e/admin` and `/posts\..\admin` all produce the reserved token `'unknown'`, which the engine denies before consulting any policy. Express is where this matters most: it served `/admin` for `/admin/../public` while a resolving helper had authorized `public` - authorized as one resource, served as another.
 
 ### Forwarded-IP normalisation
 
@@ -316,22 +326,6 @@ app.use(iamAccessMiddleware(engine, {
 ```
 
 Under `trustProxy` the Express request is read from `req.ip` alone, through the same normaliser as every adapter's, which writes the address in one spelling (`::ffff:1.2.3.4` becomes `1.2.3.4`, a port comes off). When `req.ip` is undefined, as on a Unix socket or once the client has gone, `ip` stays undefined. Up to 6.0.0 it then fell back to the leftmost `x-forwarded-for` hop, which the client writes. The full decision path is on the [generic helpers page](/duck-iam/integrations/server/generic#forwarded-ip-normalisation).
-
-## Error mapping
-
-| Situation | Where it is caught | Response |
-| --- | --- | --- |
-| `getUserId` returns a non-string, `''`, or a blank string | `iamIsSubjectId`, inside the check | `401 { error: 'Unauthorized' }`, not overridable |
-| `engine.can()` returns `false` | after the call | `onDenied`, default `403 { error: 'Forbidden' }` |
-| any extractor throws or rejects, `getUserId` included | inside the check | `onError`, default `500 { error: 'Internal server error' }` |
-| `engine.can()` rejects | inside the check | `onError` |
-| `onDenied` throws or rejects | around the hook | `onError`, default 500 |
-| `onError` throws or rejects | around the hook | the default 500; the error is logged |
-| the route handler throws | not caught here: `next()` runs outside the check | your app's own error middleware |
-
-A blank subject id is refused **here**, not by the engine. `engine.can` guards `length === 0`, not `trim()`, so `'   '` is a perfectly good cache key to it and any assignment stored under that key would grant its permissions. `iamIsSubjectId` is the only layer that closes that, and it answers 401 rather than a plain 403.
-
-`engine.can()` does not throw on an authorisation failure: it catches adapter and policy errors, routes them to the engine's `onError` hook, and returns `false`. The 500 paths above are for your own callbacks. See [engine methods](/duck-iam/advanced/engine/methods).
 
 ## Admin router
 
@@ -395,7 +389,7 @@ Mount the router outside the prefix `iamAccessMiddleware` guards. Under `app.use
 
 Mutations write `req.method` and `req.path ?? req.url ?? ''` into the audit event; all four adapters fill `targetId` from the document's `id` for policy and role writes.
 
-### Options
+### Admin router options
 
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -435,6 +429,68 @@ All seven routes (the two GETs included) run `iamDefaultCsrfCheck` **before** `a
 <Callout tone="warning" title="An engine decision is not a yes">
 Anything other than `true` or an actor is refused with 401, and the first such answer logs a one-time `console.warn` that names the shape and the fix. That covers `42`, `[]`, a bare string unless `allowStringActor` is `true` (so `'false'`, `'denied'` and the role `req.user.role` answers), `{}` and `{ error: 'forbidden' }`, which authorized up to 6.0.0 because they are truthy, and every object that answers rather than names someone: an engine decision, an `explain()` result, a `permissions()` map, an `Error`, `new Boolean(false)`, and any object with an `allowed`, `ok`, `success` or `decision` field. The [generic helpers page](/duck-iam/integrations/server/generic#iamrunadminauthz) lists the exact rule. A development-mode engine's `check()` answers a decision even when it denies, so `authorize: (req) => engine.check(...)` let every caller in. Return `engine.can(...)`, which is a boolean in both modes, or `{ id }` when it allows, so the audit event names the caller. An object of a class, such as a `Map`, a `pg` query result or a user entity, is refused unless `getMutationActor` names someone in it. A user object of your own with one of those fields is refused too: return `{ id }`.
 </Callout>
+
+## Errors and status codes
+
+| Situation | Where it is caught | Response |
+| --- | --- | --- |
+| `getUserId` returns a non-string, `''`, or a blank string | `iamIsSubjectId`, inside the check | `401 { error: 'Unauthorized' }`, not overridable |
+| `engine.can()` returns `false` | after the call | `onDenied`, default `403 { error: 'Forbidden' }` |
+| any extractor throws or rejects, `getUserId` included | inside the check | `onError`, default `500 { error: 'Internal server error' }` |
+| `engine.can()` rejects | inside the check | `onError` |
+| `onDenied` throws or rejects | around the hook | `onError`, default 500 |
+| `onError` throws or rejects | around the hook | the default 500; the error is logged |
+| the route handler throws | not caught here: `next()` runs outside the check | your app's own error middleware |
+
+A blank subject id is refused **here**, not by the engine. `engine.can` guards `length === 0`, not `trim()`, so `'   '` is a perfectly good cache key to it and any assignment stored under that key would grant its permissions. `iamIsSubjectId` is the only layer that closes that, and it answers 401 rather than a plain 403.
+
+`engine.can()` does not throw on an authorisation failure: it catches adapter and policy errors, routes them to the engine's `onError` hook, and returns `false`. The 500 paths above are for your own callbacks. See [engine methods](/duck-iam/advanced/engine/methods).
+
+## Limits
+
+- **A trailing slash on a wildcard route is refused** by the guard, through `onError`, before the engine runs: Express 5 hands `/files/*rest` an empty last segment for `/files/report.pdf/`. Link to files without it; see [guard options](#guard-options).
+- **Routes ignore case.** The middleware refuses a type it reads with an upper-case letter, and checks an id with one twice, as sent and in lower case; see [path-derived resources](#path-derived-resources).
+- **An ambiguous path is refused,** never resolved: a dot segment, an encoded one, or a backslash gives the reserved type `unknown`.
+- **The guard reads an id only from a route it can prove runs it.** Mounted with `app.use`, or where `mergeParams` puts a parent's `:id` beside the route's own wildcard, it refuses the request; pass `getResourceId`.
+- **A hook gets a second to answer** after it returns, then the gate sends its default; see [middleware options](#middleware-options).
+
+## Testing
+
+Send real requests through the app, with the engine on a [memory adapter](/duck-iam/adapters/memory) and `cacheTTL: 0`. A guard reads the id only from a route Express runs it on, so a hand-made `req` passed to the guard is refused; go through the router. With `supertest`:
+
+```ts
+import express from 'express'
+import request from 'supertest'
+import { IamEngine } from '@gentleduck/iam'
+import { IamMemoryAdapter } from '@gentleduck/iam/adapters/memory'
+import { iamGuard } from '@gentleduck/iam/server/express'
+
+function makeApp(userId?: string) {
+  const engine = new IamEngine({
+    adapter: new IamMemoryAdapter({
+      roles: [{ id: 'editor', name: 'Editor', permissions: [{ action: 'delete', resource: 'post' }] }],
+      assignments: { alice: ['editor'] },
+    }),
+    cacheTTL: 0,
+  })
+  const app = express()
+  // Stands in for your auth layer.
+  app.use((req, _res, next) => {
+    req.user = userId ? { id: userId } : undefined
+    next()
+  })
+  app.delete('/posts/:id', iamGuard(engine, 'delete', 'post'), (_req, res) => res.status(204).end())
+  return app
+}
+
+it('answers 401 signed out, 403 without the role, and runs the route with it', async () => {
+  await request(makeApp()).delete('/posts/1').expect(401)
+  await request(makeApp('bob')).delete('/posts/1').expect(403)
+  await request(makeApp('alice')).delete('/posts/1').expect(204)
+})
+```
+
+Test the denies your policies hold, such as a ban, as well as the allows.
 
 ## API reference
 
