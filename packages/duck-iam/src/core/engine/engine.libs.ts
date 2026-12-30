@@ -2548,7 +2548,7 @@ export function createAdmin<
     toScope: TScope | undefined,
     actor: string | undefined,
   ): Promise<IMovePlan<TRole, TScope> | null> => {
-    // SECURITY: the adapter answers no grant's time window, and a revoke and a grant would drop it, so a time-boxed
+    // SECURITY: the adapter answers no grant's time window, and a grant and a revoke would drop it, so a time-boxed
     // grant came back permanent. While the subject holds any grant with a window ahead, nothing is written. The
     // window is read first: a grant that ends between the two reads reads as held, and then as holding no window.
     const boundary = adapter.getSubjectGrantBoundary
@@ -2749,7 +2749,7 @@ export function createAdmin<
       if (plan !== null) await runMoves([plan])
       return
     }
-    // SECURITY: `false` means "no such grant"; falling through to revoke + assign would create one.
+    // SECURITY: `false` means "no such grant"; falling through to the engine's own grant and revoke would create one.
     const moved = await writeThenInvalidate(
       () =>
         run(() => update.call(adapter, subjectId, roleId, fromScope, toScope, actor), 'admin.updateAssignmentScope'),

@@ -903,8 +903,8 @@ export function runAdapterCompliance(
         }
       })
 
-      // Adapter-level only: the engine falls back to revoke + assign, so `runEngineCapabilityCompliance` pins these
-      // scenarios on all six.
+      // Adapter-level only: the engine falls back to a grant and a revoke, so `runEngineCapabilityCompliance` pins
+      // these scenarios on all six.
       if (supports.updateAssignmentScope) {
         // A move must neither leave the old row nor lose the new one, and its boolean must be true to what happened.
         it('updateAssignmentScope moves a scoped assignment and reports that it did', async () => {
