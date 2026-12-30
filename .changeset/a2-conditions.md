@@ -31,7 +31,7 @@ offset, such as `2026-07-04T10:00:00Z`, `2026-07-04T10:00:00+02:00` or `2026-07-
 refuse such a literal with `OPERAND_TYPE_MISMATCH`.
 
 6.0.0 reads a date and time with a `T` and an offset of hours alone, as `2026-07-04T10:00:00+02`, as no date, so in a
-rolling upgrade the same deny fires on a 6.0.1 node and not on a 6.0.0 one. Until every node runs 6.0.1, write such
+rolling upgrade the same deny fires on a 6.1.0 node and not on a 6.0.0 one. Until every node runs 6.1.0, write such
 operands and stored values with `+hh:mm` or `Z`.
 
 **A `matches` pattern with an `(?i:` group that holds a `|` is refused.** This is a security weakness that 6.0.0 has. V8
@@ -82,7 +82,7 @@ only errors are the two new refusals above: a `before` or `after` literal that i
 **Check before you upgrade.** Look for `before` and `after` operands, fields and `$` references that hold a date and time
 with no offset, and add `Z` or the offset they mean. Look for `(?i`, `(?is` and `(?-i` in a `matches` pattern and write
 both cases out. Look for a nested path whose parent may arrive as JSON text, and parse it before the check. To find the
-rows, run 6.0.1's `validatePolicy` and `validateRole`, as from a scratch install of 6.0.1, over what `listPolicies()`
+rows, run 6.1.0's `validatePolicy` and `validateRole`, as from a scratch install of 6.1.0, over what `listPolicies()`
 and `listRoles()` return; 6.0.0's pass every one of them. The validators read only what a policy writes out, so they
 miss a date with no offset in subject or resource attributes, in the environment, or brought by a field or a `$`
 reference. Search those yourself: the attribute rows, as the `data` column of `iam_subject_attrs` and the attributes of

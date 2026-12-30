@@ -64,7 +64,7 @@ them opened an expired share link. A bag the engine refuses, such as a list, rea
 `IAM_VALIDATION_FAILED` for a request the engine refuses. A pinned `now` is kept.
 
 **The fix the engine names for a role id or a grant that is not well-formed text keeps a ban on.** 6.0.0 does not have
-this: it is new in 6.0.1, which refuses such rows. A store deletes a role with its grants. The message said to save the
+this: it is new in 6.1.0, which refuses such rows. A store deletes a role with its grants. The message said to save the
 role under a well-formed id and delete the old one, or to revoke such a grant by its exact text, and done in that order
 a ban role was lifted for good on the file store, with nothing left to say who held it. Now the message for a role id
 says to save the role under a new id, grant that id to every holder of the old one, point the policies at it, and only

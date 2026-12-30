@@ -14,7 +14,7 @@ made such a move on Drizzle, check the grants of the subjects it moved, and gran
 ignores case, `updateAssignmentScope('alice', 'editor', 'org-1', 'ORG-1')` found the grant itself at `ORG-1`. On
 Drizzle it deleted the grant as one already held there, and returned `true`. On Prisma the delete at `ORG-1` took the
 grant, and the move returned `false`. That is a Postgres `citext` or a SQLite `COLLATE NOCASE` column of your own, and
-on MySQL a table made before 6.0.1, with either adapter. MySQL's default `utf8mb4_0900_ai_ci` also takes a scope with
+on MySQL a table made before 6.1.0, with either adapter. MySQL's default `utf8mb4_0900_ai_ci` also takes a scope with
 an accented letter for the same scope without the accent, and a collation that pads, such as `utf8mb4_unicode_ci`, the
 one Prisma makes, or `utf8mb4_general_ci`, takes `org-1 ` with a trailing space for `org-1`, so those moves lost the
 grant as well. This happened in 6.0.0 too. Both adapters now tell the rows at the target from the source row by the

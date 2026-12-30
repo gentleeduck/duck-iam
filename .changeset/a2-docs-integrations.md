@@ -60,7 +60,7 @@ rewrite to an outside server has the same gap. The pages now say to check again 
   the path. It now labels only the declared actions and resources.
 - In the reference pages, worked example A's ways out removed the tenant guard, the `setInvalidator` sample read
   `IAM_INVALIDATOR_SECRET` instead of `IAM_INVALIDATE_SECRET`, and the compliance sample lacked
-  `assertWritableGrant`. The duck-iam skill's samples are up to date with 6.0.1.
+  `assertWritableGrant`. The duck-iam skill's samples are up to date with 6.1.0.
 
 None of these change the package's code. The JSDoc of the guards, `IPermissionCheck` and `IHooks` changed, and their
 API pages were regenerated. If you copied one of these samples, compare it with the page.

@@ -15,8 +15,8 @@ sees a write only once it is on disk. A driver whose `stat` reports no size or m
 per adapter, as before. `IAM_FILE_STATE_DISCARDED` is no longer thrown. An adapter built without `fs` now throws a
 `TypeError` that says so, where 6.0.0 built it and failed every check. The stat costs a little on each adapter call: a
 check with `cacheTTL: 0` takes about three times as long as before; a check the engine's cache answers costs the same.
-A 6.0.0 process still writes its old copy back, which undoes a ban or a revoke a 6.0.1 process wrote, so stop every
-6.0.0 process that uses the file before the first 6.0.1 process writes to it.
+A 6.0.0 process still writes its old copy back, which undoes a ban or a revoke a 6.1.0 process wrote, so stop every
+6.0.0 process that uses the file before the first 6.1.0 process writes to it.
 
 **One engine per Next process.** Each Next bundle built an engine of its own, with its own caches. The Next setup now
 keeps one engine on `globalThis` on the nodejs runtime, and says Edge middleware needs a short `cacheTTL` or an

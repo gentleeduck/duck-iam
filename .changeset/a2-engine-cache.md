@@ -84,7 +84,7 @@ commands is safe. A reply other than 0 or 1 throws `reason: 'unread'`. If you mo
 **`iamFlushSharedCaches` flushes every copy of the package loaded.** An app can load the ESM and the CommonJS build, or
 two versions, and each keeps its own regex and path caches. The flush cleared only the copy it came from, though the
 docs call the caches process-wide. Each copy now registers its clears on `globalThis` under a `Symbol.for` key, and the
-flush runs them all. A copy older than 6.0.1 does not register.
+flush runs them all. A copy older than 6.1.0 does not register.
 
 **A saved policy or role id that the deletes cannot take is refused.** `savePolicy`, `saveRole` and `import` took an id
 of any length, while `deletePolicy` and `deleteRole` refuse one over 1,024 characters, so such a row could never be

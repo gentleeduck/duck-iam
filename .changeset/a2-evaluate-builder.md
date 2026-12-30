@@ -8,7 +8,7 @@ weakness that 6.0.0 has. An app can load the ESM and the CJS build at once, or t
 other copy's `When` was taken for nothing returned, so the rule or role permission built with no conditions and
 granted everyone. Now every copy marks its `When` with a `Symbol.for` brand and reads a marked one through its own
 build methods. A callback that returns anything else, such as a built group, a rule builder, `null` or a `When` of a
-copy older than 6.0.1, throws `IAM_BUILDER_WHEN_CALLBACK_INVALID`. Returning nothing still means the builder passed in.
+copy older than 6.1.0, throws `IAM_BUILDER_WHEN_CALLBACK_INVALID`. Returning nothing still means the builder passed in.
 
 **A nested condition callback cannot reach the builder it is nested in.** This is a security weakness that 6.0.0 has.
 `w.not(() => w.isOwner())` drops its argument and chains onto the outer builder, so it built "A and not A" and a deny
