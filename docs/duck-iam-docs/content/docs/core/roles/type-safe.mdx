@@ -93,6 +93,8 @@ const ownerPolicy = access
   .build()
 ```
 
+This sample shows the type check only; do not deploy it. As written the policy covers every action and resource and allows only admins, so under `'and'` it denies everyone else, whatever their roles.
+
 ## Where the guarantee stops
 
 <Callout tone="warning" title="Four holes worth knowing">
