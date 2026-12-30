@@ -97,8 +97,8 @@ export const IAM_EXACT_JSON_EXPONENT = 22
  * within {@link IAM_EXACT_JSON_EXPONENT} either way, where a double parse is exact. A whole number from 2^63 up to
  * 1e21, which JavaScript writes with no exponent, is refused.
  * SECURITY: fails closed. A number such as 1.5e-30 or 5e-324 may well be kept, but no run has shown it, so it is refused.
- * Up to 6.0.1 a whole number from 2^63 up to 1e21 whose digits end in zeros, such as 1e20, passed as `d * 10^e`, though
- * those stores keep it as no 64-bit integer; no run has shown them keep it either.
+ * An earlier form of this check, never released, passed a whole number from 2^63 up to 1e21 whose digits end in zeros,
+ * such as 1e20, as `d * 10^e`, though those stores keep it as no 64-bit integer; no run has shown them keep it either.
  */
 export function iamKeepsJsonNumber(n: number): boolean {
   if (Number.isInteger(n)) {

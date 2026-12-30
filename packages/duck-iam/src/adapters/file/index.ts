@@ -99,7 +99,7 @@ export namespace IamFile {
      * WARN: without both, the temp file renamed over the store gets the driver's default mode, which the umask sets.
      * Without `gid`, a write clears the store's group bits, since nothing says the temp file is in the store's group.
      * Without `size` and `mtimeMs`, or without `stat`, the adapter cannot see a write made through another adapter or
-     * another process: it reads the file once and answers from that, as up to 6.0.1.
+     * another process: it reads the file once and answers from that, as 6.0.0 did.
      */
     stat?(path: string): Promise<{
       mode: number
@@ -224,7 +224,7 @@ interface IBase {
 
 /**
  * What every adapter over one file in one realm shares.
- * SECURITY: up to 6.0.1 each adapter kept its own copy of the file. A Next app holds one adapter per bundle, so a revoke
+ * SECURITY: up to 6.0.0 each adapter kept its own copy of the file. A Next app holds one adapter per bundle, so a revoke
  * through one was honored through the others with no time limit, and a write through another put it back on disk.
  */
 interface ISharedStore {
@@ -523,9 +523,9 @@ export class IamFileAdapter<
    * once the file resolves, the path as written leads to its store for every adapter made after. Every write looks
    * again too, so a link pointed elsewhere moves the adapter at its next write. A driver without `realpath` keeps the
    * path as written. Any failure but ENOENT propagates.
-   * SECURITY: up to 6.0.1 the registry was keyed by the path as written, so two adapters in one process on one file
-   * spelled two ways, through a link or in another case on a case-insensitive volume, kept two states and two queues,
-   * and one's write could put back a grant the other revoked.
+   * SECURITY: an earlier form of the registry, never released, was keyed by the path as written, so two adapters in one
+   * process on one file spelled two ways, through a link or in another case on a case-insensitive volume, kept two
+   * states and two queues, and one's write could put back a grant the other revoked.
    */
   private async _resolveShared(): Promise<ISharedStore> {
     const realpath = this._fs.realpath
@@ -671,7 +671,7 @@ export class IamFileAdapter<
   /**
    * Runs `apply` on a copy of the state as it is on disk, writes the copy, and only then makes it the state reads see.
    * `apply` answers whether it changed anything; when it did not, nothing is written.
-   * SECURITY: up to 6.0.1 a write changed the state first and wrote after, so a read in between answered from a write
+   * SECURITY: up to 6.0.0 a write changed the state first and wrote after, so a read in between answered from a write
    * that could still fail. And it wrote its own copy of the whole file, read maybe long before, so a write from a copy
    * read before another process's revoke put the revoked grant back. Now a write runs in the queue, starts from the
    * file as it is, and starts again when the file changed before its rename, up to {@link MAX_WRITE_ATTEMPTS} times.
@@ -727,7 +727,7 @@ export class IamFileAdapter<
   /**
    * Where the store is or would be, with symlinks resolved: the store's own realpath, else its folder's with the file
    * name joined on, else the folder above's with both joined on. `null` when none of the three is there.
-   * SECURITY: a write makes the store's folder when only that one is missing. Up to 6.0.1 a missing folder skipped the
+   * SECURITY: a write makes the store's folder when only that one is missing. Up to 6.0.0 a missing folder skipped the
    * check, so a link in `rootDir` that left it took the new folder and the first write outside the root.
    * Any failure but ENOENT propagates: a containment check that cannot run must not pass.
    */
@@ -791,7 +791,7 @@ export class IamFileAdapter<
    * `root` with symlinks resolved, cached for the adapter's lifetime once `root` itself resolves. A root that is not
    * there yet is the nearest folder above it that is, resolved, with the rest joined on, and is resolved again at the
    * next check.
-   * SECURITY: up to 6.0.1 a root not there yet was kept as its own text, so under a linked folder (`/var` to
+   * SECURITY: up to 6.0.0 a root not there yet was kept as its own text, so under a linked folder (`/var` to
    * `/private/var` on macOS) the store, resolved through the link, was refused as escaping it until restart. Any
    * failure but ENOENT propagates: a containment check that cannot run must not pass.
    * NOTE: assumes the root never moves once it is there; if it does, containment fails closed and writes are refused
@@ -1090,7 +1090,7 @@ export class IamFileAdapter<
   /**
    * The file the rename lands on: the store with every link resolved, when the driver has `realpath` and the store is
    * there, else the store path. Under a `rootDir`, a target outside it is refused.
-   * SECURITY: up to 6.0.1 the rename landed on the path, so a store linked into each release (Capistrano
+   * SECURITY: up to 6.0.0 the rename landed on the path, so a store linked into each release (Capistrano
    * `linked_files`, Deployer `shared_files`) became a regular file at the first write, and the next deploy linked the
    * shared file back, with every grant revoked since. The target is checked here again, since a link swapped after the
    * check before the write would lead elsewhere.

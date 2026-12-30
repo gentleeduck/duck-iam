@@ -16,7 +16,7 @@ const FALLBACK_LABEL: Readonly<Record<IamRowReportKind, string>> = {
  * Builds an adapter's `_reportPolicyError`: routes a bad row to `onPolicyError`, or warns when no handler is set,
  * so something always names it. Shared by every adapter whose config carries `onPolicyError`.
  * SECURITY: a handler whose promise rejects, as an arrow that returns a pager client's promise does, is logged with
- * `console.error` and otherwise ignored. Up to 6.0.1 the rejection was left unhandled, which ends the process on Node
+ * `console.error` and otherwise ignored. Up to 6.0.0 the rejection was left unhandled, which ends the process on Node
  * and Deno. A handler that throws still throws.
  */
 export function iamRowErrorReporter<TAdapter extends string>(
