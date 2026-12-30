@@ -95,7 +95,13 @@ const weekendDeny = definePolicy('deny-weekends')
       .of('post', 'comment')
       .when((w) => w.env('dayOfWeek', 'in', [0, 6])),
   )
-  .rule('r-allow-weekdays', (r) => r.allow().on('create', 'update', 'delete').of('post', 'comment'))
+  .rule('r-allow-weekdays', (r) =>
+    r
+      .allow()
+      .on('create', 'update', 'delete')
+      .of('post', 'comment')
+      .when((w) => w.env('dayOfWeek', 'in', [1, 2, 3, 4, 5])),
+  )
   .build()
 ```
 
@@ -104,7 +110,7 @@ This policy:
 - Uses `deny-overrides` - any matching deny rule makes the policy deny.
 - Only has rules for writes to posts and comments, so a `read` request finds no rule shape and the policy is NotApplicable for it.
 - Denies when `environment.dayOfWeek` is Sunday (`0`) or Saturday (`6`). The value `[0, 6]` is a literal array; see [conditions](/duck-iam/core/policies/conditions) for how `in` treats arrays.
-- Lets the other days through with `r-allow-weekdays`. Without that rule the policy would vote `defaultEffect` on a weekday and deny every write. See [when no rule matched](/duck-iam/core/policies/combining-algorithms#when-no-rule-matched).
+- Lets the other days through with `r-allow-weekdays`. Without that rule the policy would vote `defaultEffect` on a weekday and deny every write. It names the weekdays itself, so a check whose environment has no `dayOfWeek` matches neither rule and is denied. See [when no rule matched](/duck-iam/core/policies/combining-algorithms#when-no-rule-matched).
 
 ## FAQ
 

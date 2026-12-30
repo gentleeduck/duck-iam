@@ -68,11 +68,17 @@ const weekendDeny = definePolicy('deny-weekends')
       .of('post', 'comment')
       .when((w) => w.env('dayOfWeek', 'in', [0, 6])),
   )
-  .rule('r-allow-weekdays', (r) => r.allow().on('create', 'update', 'delete').of('post', 'comment'))
+  .rule('r-allow-weekdays', (r) =>
+    r
+      .allow()
+      .on('create', 'update', 'delete')
+      .of('post', 'comment')
+      .when((w) => w.env('dayOfWeek', 'in', [1, 2, 3, 4, 5])),
+  )
   .build()
 ```
 
-`definePolicy(id)` returns a `PolicyBuilder`. The `id` doubles as the default `name`. The second rule matters: without it the policy would deny every write on a weekday too, because a policy whose rules cover the request but do not match votes `defaultEffect`.
+`definePolicy(id)` returns a `PolicyBuilder`. The `id` doubles as the default `name`. The second rule matters: without it the policy would deny every write on a weekday too, because a policy whose rules cover the request but do not match votes `defaultEffect`. It carries the weekday window itself, so a check whose environment has no `dayOfWeek` matches neither rule and is denied. An allow with no condition would let such a check through, as the deny reads nothing on a missing field.
 
 ### Inline rules
 
