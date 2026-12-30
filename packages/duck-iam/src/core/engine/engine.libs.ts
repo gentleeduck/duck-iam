@@ -1051,16 +1051,96 @@ function scopesAlike(a: string, b: string | undefined): boolean {
 }
 
 /**
- * Whether `role` grants nothing itself, as a ban: a stored role with no permissions and no inherited roles. Anything
- * else, a role not stored or read in another shape included, may grant.
- * NOTE: a policy that allows by the role, through its targets or a condition on the subject's roles, still makes it
- * grant; such a role is taken for one that grants nothing.
+ * Whether `role` grants nothing itself: a stored role with no permissions and no inherited roles. Anything else, a role
+ * not stored or read in another shape included, may grant. A policy or another role can still allow by it: see
+ * {@link mayAllowBy}.
  */
 function grantsNothing(role: unknown): boolean {
   if (typeof role !== 'object' || role === null) return false
   const { inherits, permissions } = role as { readonly inherits?: unknown; readonly permissions?: unknown }
   const none = (list: unknown): boolean => Array.isArray(list) && list.length === 0
   return none(permissions) && (inherits == null || none(inherits))
+}
+
+/** A condition path or `$`-path that reads the subject's roles or grants, as `subject.roles` and `subject.scopedRoles`. */
+const ROLE_PATH = /roles|grants/iu
+
+/** Every text in `value`, deep. */
+function textsIn(value: unknown, into: string[] = []): string[] {
+  if (typeof value === 'string') into.push(value)
+  else if (Array.isArray(value)) for (const item of value) textsIn(item, into)
+  else if (typeof value === 'object' && value !== null) for (const item of Object.values(value)) textsIn(item, into)
+  return into
+}
+
+/**
+ * Whether giving a subject `roleId` could change what `conditions`, those of a rule or a permission, say toward allow:
+ * for an allow, any condition that reads the subject's roles or names the role; for a deny, one that reads the roles
+ * and could stop holding once the subject has one more, as one under `none` or with any operator but `contains` and
+ * `superset_of` of plain values. A tree in a shape this cannot read may.
+ */
+function conditionsMayAllowBy(conditions: unknown, roleId: string, allows: boolean): boolean {
+  const role = iamFoldedId(roleId)
+  const walk = (node: unknown, negated: boolean): boolean => {
+    if (typeof node !== 'object' || node === null) return true
+    const group = node as { readonly all?: unknown; readonly any?: unknown; readonly none?: unknown }
+    for (const [items, flips] of [
+      [group.all, false],
+      [group.any, false],
+      [group.none, true],
+    ] as const) {
+      if (items === undefined) continue
+      return !Array.isArray(items) || items.some((item) => walk(item, negated !== flips))
+    }
+    const { field, operator, value } = node as {
+      readonly field?: unknown
+      readonly operator?: unknown
+      value?: unknown
+    }
+    if (typeof field !== 'string') return true
+    const values = textsIn(value)
+    const readsRoles = ROLE_PATH.test(field) || values.some((text) => ROLE_PATH.test(text))
+    if (allows) return readsRoles || values.some((text) => iamFoldedId(text) === role)
+    if (!readsRoles) return false
+    const grows = (operator === 'contains' || operator === 'superset_of') && ROLE_PATH.test(field)
+    return negated || !grows || values.some((text) => text.startsWith('$'))
+  }
+  return walk(conditions, false)
+}
+
+/**
+ * Whether a stored policy or role could allow more to a subject once it holds `roleId`: a policy with a rule that is not
+ * a deny and `targets.roles` that name the role, or `'*'`, compared folded, or a rule or permission whose conditions
+ * could, see {@link conditionsMayAllowBy}. A list or row in a shape this cannot read may.
+ */
+function mayAllowBy(roleId: string, policies: unknown, roles: unknown): boolean {
+  if (!Array.isArray(policies) || !Array.isArray(roles)) return true
+  const role = iamFoldedId(roleId)
+  for (const policy of policies as unknown[]) {
+    if (typeof policy !== 'object' || policy === null) return true
+    const { rules, targets } = policy as { readonly rules?: unknown; readonly targets?: unknown }
+    if (!Array.isArray(rules) || (targets != null && typeof targets !== 'object')) return true
+    const named = (targets as { readonly roles?: unknown } | null | undefined)?.roles
+    if (named != null && !Array.isArray(named)) return true
+    const targeted = (named ?? []).some((r: unknown) => typeof r !== 'string' || r === '*' || iamFoldedId(r) === role)
+    for (const rule of rules as unknown[]) {
+      if (typeof rule !== 'object' || rule === null) return true
+      const { conditions, effect } = rule as { readonly conditions?: unknown; readonly effect?: unknown }
+      if (effect !== 'deny' && targeted) return true
+      if (conditionsMayAllowBy(conditions, roleId, effect !== 'deny')) return true
+    }
+  }
+  for (const stored of roles as unknown[]) {
+    if (typeof stored !== 'object' || stored === null) return true
+    const { permissions } = stored as { readonly permissions?: unknown }
+    if (!Array.isArray(permissions)) return true
+    for (const permission of permissions as unknown[]) {
+      if (typeof permission !== 'object' || permission === null) return true
+      const { conditions } = permission as { readonly conditions?: unknown }
+      if (conditions !== undefined && conditionsMayAllowBy(conditions, roleId, true)) return true
+    }
+  }
+  return false
 }
 
 /**
@@ -2253,6 +2333,11 @@ export function createAdmin<
      */
     orderedPolicies?: boolean
     /**
+     * `true` when the engine's `defaultEffect` is `'allow'`, where a policy that applies and matches no rule allows.
+     * A move stopped by a failure then puts no lost grant back; see `settledAfterFailure`.
+     */
+    failsOpen?: boolean
+    /**
      * `true` for the admin of `withTransaction`, whose writes the caller's transaction commits or rolls back together.
      * Only there does an import delete a stored policy to move it, or write the policies out of the safe order.
      */
@@ -2661,17 +2746,26 @@ export function createAdmin<
   }
   /**
    * Reads whether a grant removed from its old scope is held at its new one, for a move stopped by a failure: held, the
-   * move is done. Missing, it is written again only for a role that grants nothing itself, as a ban: see
-   * {@link grantsNothing}.
-   * SECURITY: a ban so lost was held at neither scope while the error said only that its move was not done. Putting
-   * back a ban cannot widen access; putting back a plain grant could land it before the ban beside it.
+   * move is done. Missing, it is written again only for a ban: a role with no permissions and no inherited roles, see
+   * {@link grantsNothing}, that no stored policy or role can allow by, see {@link mayAllowBy}, on an engine whose
+   * `defaultEffect` is `'deny'`. Any other, and one whose role, policies or roles cannot be read, is left out, and the
+   * error lists the move as `unsettled`.
+   * SECURITY: a ban so lost was held at neither scope while the error said only that its move was not done. A role with
+   * no permissions still grants where a policy allows by it, through `targets.roles` or a condition on the subject's
+   * roles, or a deny holds only while the subject lacks it, so putting it back, like a plain grant, could land it
+   * before the ban beside it.
+   * PERF: a role, policy and role list read for each grant lost, on the failure path only.
    */
   const settledAfterFailure = async (plan: IMovePlan<TRole, TScope>): Promise<void> => {
     const { roleId, subjectId, toScope } = plan
     try {
       if ((await heldGrant(subjectId, roleId, toScope)) === null) {
+        if (engine.failsOpen === true) return
         const role = await run((o) => adapter.getRole(roleId, o), 'admin.getRole')
         if (!grantsNothing(role)) return
+        const policies = await run((o) => adapter.listPolicies(o), 'admin.listPolicies')
+        const roles = await run((o) => adapter.listRoles(o), 'admin.listRoles')
+        if (mayAllowBy(roleId, policies, roles)) return
         await assignAt(subjectId, roleId, toScope, plan.grant)
       }
       plan.state = 'moved'

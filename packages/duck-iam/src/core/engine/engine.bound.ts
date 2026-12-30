@@ -264,6 +264,7 @@ export function buildBoundEngine<
     cache: sink,
     mutations,
     orderedPolicies: config.policyCombine === 'first-applicable',
+    failsOpen: config.defaultEffect === 'allow',
     rowCaps: rowCapsOf(config),
     transactional: true,
   })

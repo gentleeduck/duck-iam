@@ -998,6 +998,136 @@ describe('moveRoleScopes after a removal fails', () => {
   })
 })
 
+// A role with no permissions still grants where a policy allows by it, by its targets or a condition on the subject's
+// roles, so putting it back after a failure could widen access. It is put back only where no stored policy or role can
+// allow by it; otherwise, and where the policies or roles cannot be read, it is left out and reported unsettled.
+describe('moveRoleScopes after a removal fails, of a role that grants nothing itself', () => {
+  const allowBy = (extra: Partial<AccessControl.IPolicy>, conditions: AccessControl.IConditionGroup) => ({
+    algorithm: 'allow-overrides' as const,
+    id: 'p-allow',
+    name: 'p-allow',
+    rules: [{ actions: ['edit'], conditions, effect: 'allow' as const, id: 'r', priority: 10, resources: ['post'] }],
+    ...extra,
+  })
+  const ANY_ACTION: AccessControl.IConditionGroup = { all: [{ field: 'action', operator: 'eq', value: 'edit' }] }
+  const MOVES = [
+    { fromScope: 'org-1', roleId: 'banned', subjectId: 'alice', toScope: 'org_1' },
+    { fromScope: 'org-3', roleId: 'editor', subjectId: 'bob', toScope: 'org-4' },
+  ]
+
+  /** Moves alice's role and bob's editor on a store that takes `org_1` for `org-1`, where bob's removal is refused. */
+  async function lostRole(prepare: (store: WindowedStore) => Promise<void> | void) {
+    const { store } = blindTo((scope) => scope.replace('_', '-'))
+    await holding(store, ['banned', 'org-1'])
+    await IamMemoryAdapter.prototype.assignRole.call(store, 'bob', 'editor', 'org-3')
+    await prepare(store)
+    const written: string[] = []
+    const assign = store.assignRole.bind(store)
+    const revoke = store.revokeRole.bind(store)
+    store.assignRole = async (id, roleId, scope, opts) => {
+      written.push(`+${id}:${roleId}@${scope}`)
+      await assign(id, roleId, scope, opts)
+    }
+    store.revokeRole = async (id, roleId, scope) => {
+      written.push(`-${id}:${roleId}@${scope}`)
+      if (id === 'bob') throw fail('IAM_SCOPE_INVALID', { adapter: 'blind', reason: 'empty' })
+      await revoke(id, roleId, scope)
+    }
+    const { engine } = engineOver(store)
+    const error = await engine
+      .withTransaction(store)
+      .admin.moveRoleScopes(MOVES)
+      .catch((err: unknown) => err)
+    return { error, held: await store.getSubjectScopedRoles('alice'), written }
+  }
+  const notPutBack = {
+    error: { meta: { reason: 'unsettled', unsettled: MOVES } },
+    held: [],
+    written: ['+alice:banned@org_1', '+bob:editor@org-4', '-alice:banned@org-1', '-bob:editor@org-3'],
+  }
+
+  it("leaves it out where an allow rule reads the subject's roles", async () => {
+    const outcome = await lostRole((store) =>
+      store.savePolicy(allowBy({}, { all: [{ field: 'subject.roles', operator: 'contains', value: 'banned' }] })),
+    )
+    expect(outcome).toMatchObject(notPutBack)
+  })
+
+  it('leaves it out where a policy that allows names it in its targets', async () => {
+    const outcome = await lostRole((store) => store.savePolicy(allowBy({ targets: { roles: ['BANNED'] } }, ANY_ACTION)))
+    expect(outcome).toMatchObject(notPutBack)
+  })
+
+  it('leaves it out where a deny holds only while the subject lacks it', async () => {
+    const outcome = await lostRole((store) =>
+      store.savePolicy({
+        ...allowBy({}, { none: [{ field: 'subject.roles', operator: 'contains', value: 'banned' }] }),
+        rules: [
+          {
+            actions: ['edit'],
+            conditions: { none: [{ field: 'subject.roles', operator: 'contains', value: 'banned' }] },
+            effect: 'deny',
+            id: 'r',
+            priority: 10,
+            resources: ['post'],
+          },
+        ],
+      }),
+    )
+    expect(outcome).toMatchObject(notPutBack)
+  })
+
+  it("leaves it out where a role grants on a condition that reads the subject's roles", async () => {
+    const outcome = await lostRole((store) =>
+      store.saveRole({
+        id: 'beta',
+        name: 'beta',
+        permissions: [
+          {
+            action: 'edit',
+            conditions: { all: [{ field: 'subject.roles', operator: 'contains', value: 'banned' }] },
+            resource: 'post',
+          },
+        ],
+      }),
+    )
+    expect(outcome).toMatchObject(notPutBack)
+  })
+
+  it('leaves it out where the policies cannot be read', async () => {
+    const outcome = await lostRole((store) => {
+      store.listPolicies = async () => {
+        throw new Error('connection reset')
+      }
+    })
+    expect(outcome).toMatchObject(notPutBack)
+  })
+
+  it('CONTROL: puts it back where only a deny names it', async () => {
+    const outcome = await lostRole((store) =>
+      store.savePolicy({
+        ...allowBy({ targets: { roles: ['banned'] } }, ANY_ACTION),
+        id: 'p-deny',
+        rules: [
+          {
+            actions: ['edit'],
+            conditions: { all: [{ field: 'subject.roles', operator: 'contains', value: 'banned' }] },
+            effect: 'deny',
+            id: 'r',
+            priority: 10,
+            resources: ['post'],
+          },
+        ],
+      }),
+    )
+    expect(outcome).toMatchObject({
+      error: { meta: { reason: 'unsettled', unsettled: [MOVES[1]] } },
+      held: [{ role: 'banned', scope: 'org_1' }],
+      written: [...notPutBack.written, '+alice:banned@org_1'],
+    })
+  })
+})
+
 // A batch whose add failed part-way left the adds before it written, a grant at both scopes with no event.
 describe('moveRoleScopes when an add fails part-way', () => {
   const rows = [
