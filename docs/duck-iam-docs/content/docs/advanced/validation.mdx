@@ -237,6 +237,12 @@ if (!result.valid) {
 await engine.admin.savePolicy(row as AccessControl.IPolicy)
 ```
 
+A valid row is not a safe one to save for whoever sent it. A save replaces whatever row has that
+id, and the validators look at neither ids nor tenants, so a tenant who saves under a platform
+policy's id, such as a ban, replaces it. Where tenants write, hold each to an id prefix your
+endpoint sets, and refuse every other id; see
+[one engine per tenant](/duck-iam/guides/production#one-engine-per-tenant).
+
 The array-value check reports **one** `LIMIT_EXCEEDED` per condition, not one per oversized
 element, and no length check repeats the offending value: a 10 MiB string value produces a
 short `LIMIT_EXCEEDED`, not a 10 MiB one. Both behaviours are pinned by
