@@ -1,28 +1,32 @@
 ---
 title: "Class: PolicyBuilder"
-description: "Chainable builder for an ABAC AccessControl.IPolicy: time windows, geo-fencing, maintenance guards. .algorithm() resolves conflicts between its rules; AccessControl.PolicyCombine merges policies."
+description: "Chainable builder for an ABAC AccessControl.IPolicy: time windows, geo-fencing, maintenance guards. .algorithm() resolves conflicts between its rules; AccessControl.PolicyCombine merges policies. WARN: a policy votes on every request one of its rules is about, and denies the ones it allows nothing for. Under the default 'and', a policy of deny rules alone denies every request they cover, even one a role grants, so give each deny an allow where it does not hold."
 ---
 
-Defined in: [packages/duck-iam/src/core/builder/policy.ts:34](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/policy.ts#L34)
+Defined in: [packages/duck-iam/src/core/builder/policy.ts:39](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/policy.ts#L39)
 
 Chainable builder for an ABAC [AccessControl.IPolicy](../duck-iam/namespaces/AccessControl/interfaces/IPolicy): time windows, geo-fencing, maintenance guards.
 `.algorithm()` resolves conflicts between its rules; [AccessControl.PolicyCombine](../duck-iam/namespaces/AccessControl/type-aliases/PolicyCombine) merges policies.
+WARN: a policy votes on every request one of its rules is about, and denies the ones it allows nothing for. Under the
+default `'and'`, a policy of deny rules alone denies every request they cover, even one a role grants, so give each
+deny an allow where it does not hold.
 
 ## Example
 
 ```typescript
 import { definePolicy } from '@gentleduck/iam'
 
-const weekendDeny = definePolicy('deny-weekends')
-  .name('Deny on Weekends')
-  .desc('Block all write operations on weekends')
+// No writes on weekends, written as an allow on weekdays: the policy covers these writes and allows them only from
+// Monday to Friday, so it denies the weekend and a check that carries no dayOfWeek.
+const weekdayWrites = definePolicy('weekday-writes')
+  .name('Writes on weekdays only')
   .version(1)
   .algorithm('deny-overrides')
-  .rule('r-deny-weekends', r => r
-    .deny()
+  .rule('allow-weekday-writes', r => r
+    .allow()
     .on('create', 'update', 'delete')
-    .of('*')
-    .when(w => w.env('dayOfWeek', 'in', [0, 6]))
+    .of('post', 'comment')
+    .when(w => w.env('dayOfWeek', 'in', [1, 2, 3, 4, 5]))
   )
   .build()
 ```
@@ -65,7 +69,7 @@ Shape of the full evaluation context for typed dot-paths.
 
 > **new PolicyBuilder**\<`TAction` *extends* `string` = `string`, `TResource` *extends* `string` = `string`, `TRole` *extends* `string` = `string`, `TScope` *extends* `string` = `string`, `TContext` *extends* `object` = [`IDefaultContext`](../duck-iam/namespaces/DotPath/interfaces/IDefaultContext)\>(`id`: `string`): `PolicyBuilder`\<`TAction`, `TResource`, `TRole`, `TScope`, `TContext`\>
 
-Defined in: [packages/duck-iam/src/core/builder/policy.ts:49](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/policy.ts#L49)
+Defined in: [packages/duck-iam/src/core/builder/policy.ts:54](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/policy.ts#L54)
 
 #### Parameters
 
@@ -83,7 +87,7 @@ Defined in: [packages/duck-iam/src/core/builder/policy.ts:49](https://github.com
 
 > **addRule**(`rule`: [`IRule`](../duck-iam/namespaces/AccessControl/interfaces/IRule)\<`TAction`, `TResource`\>): `this`
 
-Defined in: [packages/duck-iam/src/core/builder/policy.ts:142](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/policy.ts#L142)
+Defined in: [packages/duck-iam/src/core/builder/policy.ts:151](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/policy.ts#L151)
 
 Adds a pre-built [AccessControl.IRule](../duck-iam/namespaces/AccessControl/interfaces/IRule), e.g. one from `defineRule`.
 
@@ -102,6 +106,7 @@ Adds a pre-built [AccessControl.IRule](../duck-iam/namespaces/AccessControl/inte
 ```typescript
 import { defineRule } from '@gentleduck/iam'
 
+const readPosts = defineRule('read-posts').allow().on('read').of('post').build()
 const denyDrafts = defineRule('deny-drafts')
   .deny()
   .on('read')
@@ -109,7 +114,8 @@ const denyDrafts = defineRule('deny-drafts')
   .when(w => w.resourceAttr('status', 'eq', 'draft'))
   .build()
 
-definePolicy('post-access').addRule(denyDrafts)
+// deny-overrides: a draft is denied, and every other post is read.
+definePolicy('post-access').addRule(readPosts).addRule(denyDrafts)
 ```
 
 ***
@@ -118,7 +124,7 @@ definePolicy('post-access').addRule(denyDrafts)
 
 > **algorithm**(`a`: [`CombiningAlgorithm`](../duck-iam/namespaces/AccessControl/type-aliases/CombiningAlgorithm)): `this`
 
-Defined in: [packages/duck-iam/src/core/builder/policy.ts:76](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/policy.ts#L76)
+Defined in: [packages/duck-iam/src/core/builder/policy.ts:81](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/policy.ts#L81)
 
 Sets how conflicts between this policy's rules resolve; defaults to `'deny-overrides'`.
 See [AccessControl.CombiningAlgorithm](../duck-iam/namespaces/AccessControl/type-aliases/CombiningAlgorithm) for what each algorithm does.
@@ -139,7 +145,7 @@ See [AccessControl.CombiningAlgorithm](../duck-iam/namespaces/AccessControl/type
 
 > **build**(): [`IPolicy`](../duck-iam/namespaces/AccessControl/interfaces/IPolicy)\<`TAction`, `TResource`, `TRole`\>
 
-Defined in: [packages/duck-iam/src/core/builder/policy.ts:152](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/policy.ts#L152)
+Defined in: [packages/duck-iam/src/core/builder/policy.ts:161](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/policy.ts#L161)
 
 Returns the plain [AccessControl.IPolicy](../duck-iam/namespaces/AccessControl/interfaces/IPolicy), ready for an adapter or the engine.
 
@@ -157,7 +163,7 @@ If the policy fails validation
 
 > **desc**(`d`: `string`): `this`
 
-Defined in: [packages/duck-iam/src/core/builder/policy.ts:61](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/policy.ts#L61)
+Defined in: [packages/duck-iam/src/core/builder/policy.ts:66](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/policy.ts#L66)
 
 Sets the description.
 
@@ -177,7 +183,7 @@ Sets the description.
 
 > **name**(`n`: `string`): `this`
 
-Defined in: [packages/duck-iam/src/core/builder/policy.ts:55](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/policy.ts#L55)
+Defined in: [packages/duck-iam/src/core/builder/policy.ts:60](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/policy.ts#L60)
 
 Sets the display name; defaults to the policy ID.
 
@@ -197,7 +203,7 @@ Sets the display name; defaults to the policy ID.
 
 > **rule**(`id`: `string`, `fn`: (`r`: [`RuleBuilder`](RuleBuilder)\<`TAction`, `TResource`, `TScope`, `TRole`, `TContext`\>) => [`RuleBuilder`](RuleBuilder)\<`TAction`, `TResource`, `TScope`, `TRole`, `TContext`, `any`\>): `this`
 
-Defined in: [packages/duck-iam/src/core/builder/policy.ts:112](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/policy.ts#L112)
+Defined in: [packages/duck-iam/src/core/builder/policy.ts:117](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/policy.ts#L117)
 
 Adds a rule built by an inline [RuleBuilder](RuleBuilder) callback.
 
@@ -218,12 +224,12 @@ Adds a rule built by an inline [RuleBuilder](RuleBuilder) callback.
 #### Example
 
 ```typescript
-definePolicy('ip-guard')
-  .rule('block-bad-ips', r => r
-    .deny()
-    .on('*')
-    .of('*')
-    .when(w => w.env('ip', 'in', ['10.0.0.99', '10.0.0.100']))
+definePolicy('published-posts')
+  .rule('read-published', r => r
+    .allow()
+    .on('read')
+    .of('post')
+    .when(w => w.resourceAttr('status', 'eq', 'published'))
   )
 ```
 
@@ -233,7 +239,7 @@ definePolicy('ip-guard')
 
 > **target**(`t`: \{ `actions?`: readonly (`TAction` \| `"*"`)[]; `resources?`: readonly (`TResource` \| `"*"`)[]; `roles?`: readonly `TRole`[]; \}): `this`
 
-Defined in: [packages/duck-iam/src/core/builder/policy.ts:93](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/policy.ts#L93)
+Defined in: [packages/duck-iam/src/core/builder/policy.ts:98](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/policy.ts#L98)
 
 Limits the policy to requests matching all given targets; any other request skips its rules entirely.
 
@@ -273,7 +279,7 @@ definePolicy('write-restrictions')
 
 > **version**(`v`: `number`): `this`
 
-Defined in: [packages/duck-iam/src/core/builder/policy.ts:67](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/policy.ts#L67)
+Defined in: [packages/duck-iam/src/core/builder/policy.ts:72](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/policy.ts#L72)
 
 Sets a version number for tracking changes.
 

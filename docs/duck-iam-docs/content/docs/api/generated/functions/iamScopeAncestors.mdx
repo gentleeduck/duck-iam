@@ -1,13 +1,14 @@
 ---
 title: "Function: iamScopeAncestors()"
-description: "The scope and each ancestor, most specific first. '' is the ancestor of none."
+description: "The scope and each ancestor, most specific first. '' is the ancestor of none. NOTE: scopeAncestors('') is [''], but the engine holds no grant at '', and one stored at '*' only at '*'."
 ---
 
 > **iamScopeAncestors**(`scope`: `string`): `string`[]
 
-Defined in: [packages/duck-iam/src/core/engine/engine.libs.ts:879](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.libs.ts#L879)
+Defined in: [packages/duck-iam/src/core/engine/engine.libs.ts:1931](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.libs.ts#L1931)
 
 The scope and each ancestor, most specific first. `''` is the ancestor of none.
+NOTE: `scopeAncestors('')` is `['']`, but the engine holds no grant at `''`, and one stored at `'*'` only at `'*'`.
 
 ## Parameters
 

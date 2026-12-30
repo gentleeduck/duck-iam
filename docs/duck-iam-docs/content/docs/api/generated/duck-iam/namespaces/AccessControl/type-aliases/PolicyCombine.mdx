@@ -5,13 +5,17 @@ description: "Cross-policy combine strategy."
 
 > **PolicyCombine** = `"and"` \| `"allow-overrides"` \| `"first-applicable"`
 
-Defined in: [packages/duck-iam/src/core/types/access-control.ts:151](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/access-control.ts#L151)
+Defined in: [packages/duck-iam/src/core/types/access-control.ts:158](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/access-control.ts#L158)
 
 Cross-policy combine strategy.
 
 | Mode | Behavior |
 |---|---|
-| `and` | Every policy must allow. Any deny is final. Default. |
+| `and` | Every applicable policy must allow; any deny is final. Default. A policy with no rule for the pair, the roles' policy included, does not vote, so where no role grants a pair a policy's allow decides alone. |
 | `allow-overrides` | Any policy that allows wins. |
 | `first-applicable` | First policy that is not NotApplicable wins, including one that votes its default. |
+
+WARN: under `and`, deleting a role, or removing its last grant of a pair a policy allows, leaves that policy's
+allow to decide alone: it then grants every subject it matches, one with no role included. To take access away in
+an incident, save a deny policy rather than edit the role.
 

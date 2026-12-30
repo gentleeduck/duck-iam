@@ -3,7 +3,7 @@ title: "Function: throwIamValidationFailed()"
 description: "Throws IAM_VALIDATION_FAILED for every error-level issue in issues. The one path every validator-rejection site shares: engine.libs.ts's write-time guard and the three builder .build() methods used to each format their own message and throw a plain Error; this is what they now call instead."
 ---
 
-> **throwIamValidationFailed**(`kind`: `"policy"` \| `"role"` \| `"rule"` \| `"request"`, `issues`: readonly [`IIssue`](../duck-iam/namespaces/IamValidate/interfaces/IIssue)[]): `never`
+> **throwIamValidationFailed**(`kind`: `"role"` \| `"policy"` \| `"request"` \| `"rule"`, `issues`: readonly [`IIssue`](../duck-iam/namespaces/IamValidate/interfaces/IIssue)[]): `never`
 
 Defined in: [packages/duck-iam/src/core/errors/errors.validation.ts:9](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/errors/errors.validation.ts#L9)
 
@@ -15,7 +15,7 @@ their own message and throw a plain `Error`; this is what they now call instead.
 
 ### kind
 
-`"policy"` \| `"role"` \| `"rule"` \| `"request"`
+`"role"` \| `"policy"` \| `"request"` \| `"rule"`
 
 ### issues
 

@@ -3,7 +3,7 @@ title: "Interface: IHooks"
 description: "Lifecycle hooks: request enrichment, audit, errors, telemetry and mutation events."
 ---
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:336](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L336)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:372](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L372)
 
 Lifecycle hooks: request enrichment, audit, errors, telemetry and mutation events.
 
@@ -55,7 +55,7 @@ Union of valid role strings.
 
 > `optional` **afterEvaluate**(`request`: [`IAccessRequest`](../../IamRequest/interfaces/IAccessRequest)\<`TAction`, `TResource`, `TScope`\>, `decision`: [`IDecision`](../../AccessControl/interfaces/IDecision)): `void` \| `Promise`\<`void`\>
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:352](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L352)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:388](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L388)
 
 Called after every evaluation, in both modes; the decision is built only when this or `onDeny` is wired.
 NOTE: production decisions lack `policy`/`rule` and have a generic `reason`; the compiled table erases them.
@@ -80,7 +80,7 @@ NOTE: production decisions lack `policy`/`rule` and have a generic `reason`; the
 
 > `optional` **beforeEvaluate**(`request`: [`IAccessRequest`](../../IamRequest/interfaces/IAccessRequest)\<`TAction`, `TResource`, `TScope`\>): [`IAccessRequest`](../../IamRequest/interfaces/IAccessRequest)\<`TAction`, `TResource`, `TScope`\> \| `Promise`\<[`IAccessRequest`](../../IamRequest/interfaces/IAccessRequest)\<`TAction`, `TResource`, `TScope`\>\>
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:343](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L343)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:379](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L379)
 
 Called before policy evaluation. May return a modified request.
 
@@ -100,7 +100,7 @@ Called before policy evaluation. May return a modified request.
 
 > `optional` **onDeny**(`request`: [`IAccessRequest`](../../IamRequest/interfaces/IAccessRequest)\<`TAction`, `TResource`, `TScope`\>, `decision`: [`IDecision`](../../AccessControl/interfaces/IDecision)): `void` \| `Promise`\<`void`\>
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:362](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L362)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:398](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L398)
 
 Called only when a request is denied. Fires in both modes; see [IamEngineTypes.IHooks.afterEvaluate](#afterevaluate).
 Includes the denies the engine returns without evaluating - `decision.failure` names which: `'input'` for a
@@ -127,7 +127,7 @@ NOTE: only `permissions()` reports that last one here; `can`, `check` and `autho
 
 > `optional` **onError**(`error`: `Error`, `request`: [`IAccessRequest`](../../IamRequest/interfaces/IAccessRequest)\<`TAction`, `TResource`, `TScope`\>): `void` \| `Promise`\<`void`\>
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:367](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L367)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:403](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L403)
 
 Called when an error occurs during evaluation. The engine then returns a deny.
 
@@ -151,7 +151,7 @@ Called when an error occurs during evaluation. The engine then returns a deny.
 
 > `optional` **onMetrics**(`event`: [`IMetricsEvent`](IMetricsEvent)\<`TAction`, `TResource`\>): `void`
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:378](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L378)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:414](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L414)
 
 Called once per verdict with a primitive-only event, cheap in both modes; a fail-closed deny counts too.
 
@@ -171,7 +171,7 @@ Called once per verdict with a primitive-only event, cheap in both modes; a fail
 
 > `optional` **onMutation**(`event`: [`IMutationEvent`](../type-aliases/IMutationEvent)\<`TRole`, `TScope`\>): `void` \| `Promise`\<`void`\>
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:383](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L383)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:419](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L419)
 
 The audit seam: called after each successful `engine.admin` write and its invalidation. A throw is logged.
 Under `IamEngine.withTransaction` events wait for `pending.flush()`. PERF: batches emit one event per row.
@@ -192,7 +192,7 @@ Under `IamEngine.withTransaction` events wait for `pending.flush()`. PERF: batch
 
 > `optional` **onPolicyError**(`error`: `Error`, `policyId`: `string`): `void`
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:376](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L376)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:412](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L412)
 
 Called with the policy id (not the object) when a policy throws while it is evaluated or cannot be compiled, and
 once for a stored rule or target that can never match.

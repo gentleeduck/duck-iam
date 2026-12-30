@@ -3,7 +3,7 @@ title: "Interface: IDefaultContext"
 description: "Default evaluation context shape with open attribute bags."
 ---
 
-Defined in: [packages/duck-iam/src/core/types/dot-path.ts:257](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/dot-path.ts#L257)
+Defined in: [packages/duck-iam/src/core/types/dot-path.ts:273](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/dot-path.ts#L273)
 
 Default evaluation context shape with open attribute bags.
 
@@ -25,7 +25,7 @@ const ctx: DotPath.IDefaultContext = {
 
 > **action**: `string`
 
-Defined in: [packages/duck-iam/src/core/types/dot-path.ts:259](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/dot-path.ts#L259)
+Defined in: [packages/duck-iam/src/core/types/dot-path.ts:275](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/dot-path.ts#L275)
 
 The action being performed (e.g. `'read'`, `'update'`).
 
@@ -35,7 +35,7 @@ The action being performed (e.g. `'read'`, `'update'`).
 
 > **environment**: [`IAnyAttributes`](IAnyAttributes)
 
-Defined in: [packages/duck-iam/src/core/types/dot-path.ts:279](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/dot-path.ts#L279)
+Defined in: [packages/duck-iam/src/core/types/dot-path.ts:295](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/dot-path.ts#L295)
 
 Environment attribute bag (e.g. `{ hour: 14, maintenanceMode: false }`).
 
@@ -45,7 +45,7 @@ Environment attribute bag (e.g. `{ hour: 14, maintenanceMode: false }`).
 
 > **resource**: \{ `attributes`: [`IAnyAttributes`](IAnyAttributes); `id?`: `string`; `type`: `string`; \}
 
-Defined in: [packages/duck-iam/src/core/types/dot-path.ts:270](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/dot-path.ts#L270)
+Defined in: [packages/duck-iam/src/core/types/dot-path.ts:286](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/dot-path.ts#L286)
 
 The target resource being accessed.
 
@@ -73,7 +73,7 @@ Resource type string (e.g. `'post'`, `'comment'`).
 
 > **scope**: `string`
 
-Defined in: [packages/duck-iam/src/core/types/dot-path.ts:281](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/dot-path.ts#L281)
+Defined in: [packages/duck-iam/src/core/types/dot-path.ts:297](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/dot-path.ts#L297)
 
 Authorization scope for multi-tenant applications (e.g. `'org-acme'`).
 
@@ -83,7 +83,7 @@ Authorization scope for multi-tenant applications (e.g. `'org-acme'`).
 
 > **subject**: \{ `attributes`: [`IAnyAttributes`](IAnyAttributes); `id`: `string`; `roles`: `string`[]; \}
 
-Defined in: [packages/duck-iam/src/core/types/dot-path.ts:261](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/dot-path.ts#L261)
+Defined in: [packages/duck-iam/src/core/types/dot-path.ts:277](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/dot-path.ts#L277)
 
 The authenticated subject making the request.
 

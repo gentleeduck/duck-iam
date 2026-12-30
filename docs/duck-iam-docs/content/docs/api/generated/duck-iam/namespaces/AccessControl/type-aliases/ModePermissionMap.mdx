@@ -1,13 +1,16 @@
 ---
 title: "Type Alias: ModePermissionMap"
-description: "Permission map by mode: production -> Record<string, boolean>, development -> IamClient.PermissionMap."
+description: "Permission map by mode: production -> Record<string, boolean>, development -> IamClient.PermissionMap. Either way the map holds only the keys checked, so a key that is missing was not checked: no answer, not a grant. SECURITY: read a key with === true, or through a client's can(), which denies a missing one. map[key] !== false reads a key that was not checked as a grant, and key in map reads a checked deny as one."
 ---
 
 > **ModePermissionMap**\<`M` *extends* [`Mode`](Mode), `TAction` *extends* `string` = `string`, `TResource` *extends* `string` = `string`, `TScope` *extends* `string` = `string`\> = `M` *extends* `"production"` ? `Record`\<`string`, `boolean`\> : [`PermissionMap`](../../IamClient/type-aliases/PermissionMap)\<`TAction`, `TResource`, `TScope`\>
 
-Defined in: [packages/duck-iam/src/core/types/access-control.ts:277](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/access-control.ts#L277)
+Defined in: [packages/duck-iam/src/core/types/access-control.ts:287](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/access-control.ts#L287)
 
 Permission map by mode: production -> `Record<string, boolean>`, development -> [IamClient.PermissionMap](../../IamClient/type-aliases/PermissionMap).
+Either way the map holds only the keys checked, so a key that is missing was not checked: no answer, not a grant.
+SECURITY: read a key with `=== true`, or through a client's `can()`, which denies a missing one. `map[key] !== false`
+reads a key that was not checked as a grant, and `key in map` reads a checked deny as one.
 
 ## Type Parameters
 

@@ -19,5 +19,5 @@ Comparison operators supported by the condition engine.
 | `matches` | String matches a regex pattern |
 | `exists` / `not_exists` | Field is / is not defined |
 | `subset_of` / `superset_of` | Array subset / superset check |
-| `before` / `after` | Temporal compare; operands coerced to epoch ms (number or ISO-8601 string) |
+| `before` / `after` | Temporal compare of a finite number (epoch ms) or date text: `YYYY-MM-DD`, or a date and time with `Z` or an offset |
 

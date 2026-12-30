@@ -3,7 +3,7 @@ title: "Variable: IAM\\_ERRORS"
 description: "Every code this package raises, at its HTTP status, carrying what the code itself cannot say.  Phase 1 only: the ~150 ad-hoc adapter/server/client sites are not in this registry yet."
 ---
 
-> `const` **IAM\_ERRORS**: \{ `IAM_ASSIGN_OPTIONS_UNSUPPORTED`: `Carries`\<\{ `adapter`: `string`; `fields`: readonly `string`[]; \}\>; `IAM_ASSIGN_WINDOW_EMPTY`: `Carries`\<\{ `adapter`: `string`; \}\>; `IAM_ASSIGN_WINDOW_INVALID_DATE`: `Carries`\<\{ `adapter`: `string`; `field`: `"startsAt"` \| `"expiresAt"`; \}\>; `IAM_ATTRIBUTES_CORRUPT`: `number` & \{ \} & \{ \}; `IAM_ATTRIBUTES_INVALID`: `Carries`\<\{ `adapter`: `string`; `got?`: `string`; `reason`: `"not-object"` \| `"forbidden-key"`; `subjectId`: `string`; \}\>; `IAM_BUILDER_RULE_SCOPE_EMPTY`: `Carries`\<\{ `ruleId`: `string`; \}\>; `IAM_BUILDER_RULE_UNCONFIGURED`: `Carries`\<\{ `ruleId`: `string`; \}\>; `IAM_BUILDER_WHEN_EMPTY_LIST`: `Carries`\<\{ `method`: `"roles"` \| `"scopes"` \| `"resourceType"`; \}\>; `IAM_BUILDER_WHEN_GROUP_CONFLICT`: `500`; `IAM_CACHE_CONFIG_INVALID`: `Carries`\<\{ `constraint`: `string`; `field`: `"maxSize"` \| `"ttlMs"`; `got`: `number`; \}\>; `IAM_CLIENT_PERMISSIONS_FETCH_FAILED`: `Carries`\<\{ `status`: `number`; \}\>; `IAM_CLIENT_PROVIDER_MISSING`: `Carries`\<\{ `detail`: `string`; `framework`: `"react"` \| `"vue"`; \}\>; `IAM_CONDITION_GROUP_INVALID`: `Carries`\<\{ `detail`: `string`; `reason`: `"depth"` \| `"unknown-keys"` \| `"several-keys"` \| `"leaf-and-group"`; \}\>; `IAM_CONDITION_ITEMS_NOT_ARRAY`: `Carries`\<\{ `key`: `"all"` \| `"any"` \| `"none"`; \}\>; `IAM_CONDITION_OPERAND_TYPE`: `Carries`\<\{ `detail`: `string`; `field`: `string`; `operator`: `string`; \}\>; `IAM_CONDITION_OPERATOR_UNKNOWN`: `Carries`\<\{ `field?`: `string`; `operator`: `string`; \}\>; `IAM_CONDITION_PATTERN_REFUSED`: `Carries`\<\{ `detail`: `string`; `field`: `string`; `reason`: `"too-long"` \| `"uncompilable"`; \}\>; `IAM_CONDITION_REGEX_INPUT_TOO_LARGE`: `Carries`\<\{ `field`: `string`; `length`: `number`; \}\>; `IAM_CONDITION_USER_SOURCED_PATTERN`: `Carries`\<\{ `field`: `string`; `value`: `string`; \}\>; `IAM_DT_FLOW_BUFFER_SIZE_INVALID`: `Carries`\<\{ `got`: `number`; \}\>; `IAM_ENGINE_ADAPTER_NOT_TRANSACTIONAL`: `500`; `IAM_ENGINE_ATTRIBUTES_PARAM_INVALID`: `Carries`\<\{ `count?`: `number`; `depth?`: `number`; `got?`: `string`; `reason`: `"not-object"` \| `"too-many-keys"` \| `"too-deep"`; \}\>; `IAM_ENGINE_BATCH_TOO_LARGE`: `Carries`\<\{ `count`: `number`; `limit`: `number`; \}\>; `IAM_ENGINE_EXPLAIN_UNAVAILABLE`: `500`; `IAM_ENGINE_FAIL_OPEN_NOT_CONFIRMED`: `500`; `IAM_ENGINE_INTERPRETER_DISAGREEMENT`: `Carries`\<\{ `compiled`: `boolean`; `detail`: `string`; `interpreted`: `boolean`; \}\>; `IAM_ENGINE_INVALID_CONFIG`: `Carries`\<\{ `allowed?`: readonly `string`[]; `constraint?`: `string`; `field`: `string`; `got`: `string` \| `number`; \}\>; `IAM_ENGINE_INVALIDATOR_SHAPE_INVALID`: `500`; `IAM_ENGINE_PARAM_INVALID`: `Carries`\<\{ `got?`: `string`; `length?`: `number`; `name`: `string`; `reason`: `"too-long"` \| `"empty"` \| `"collides"`; \}\>; `IAM_ENGINE_POLICY_COMBINE_INCOMPATIBLE`: `Carries`\<\{ `mode`: `string`; `policyCombine`: `string`; \}\>; `IAM_ENGINE_PRELOAD_VALIDATION_FAILED`: `Carries`\<\{ `count`: `number`; `problems`: readonly `string`[]; \}\>; `IAM_ENGINE_ROW_CAP_EXCEEDED`: `Carries`\<\{ `cap`: `number`; `capField`: `string`; `count`: `number`; `noun`: `string`; \}\>; `IAM_ENGINE_SNAPSHOT_FIELD_INVALID`: `Carries`\<\{ `field`: `"policies"` \| `"roles"`; \}\>; `IAM_ENGINE_SNAPSHOT_VERSION_UNSUPPORTED`: `Carries`\<\{ `got`: `string`; \}\>; `IAM_ENGINE_SUBJECT_LOAD_SHED`: `Carries`\<\{ `cap`: `number`; `inFlight`: `number`; `subjectId`: `string`; \}\>; `IAM_EVALUATE_ALGORITHM_UNKNOWN`: `Carries`\<\{ `algorithm`: `string`; `policyId`: `string`; \}\>; `IAM_EVALUATE_RULE_EFFECT_UNKNOWN`: `Carries`\<\{ `effect`: `unknown`; `policyId`: `string`; `ruleId`: `string`; \}\>; `IAM_EVALUATE_RULE_PRIORITY_INVALID`: `Carries`\<\{ `policyId?`: `string`; `priority?`: `unknown`; \}\>; `IAM_FILE_ASSIGNMENTS_CORRUPT`: `Carries`\<\{ `subjectId`: `string`; \}\>; `IAM_FILE_MKDIR_FAILED`: `Carries`\<\{ `code`: `string`; `path`: `string`; \}\>; `IAM_FILE_PATH_INVALID`: `Carries`\<\{ `path?`: `string`; `reason`: `"dotdot-segment"` \| `"not-resolvable-absolute"` \| `"not-absolute"` \| `"rootdir-not-absolute"` \| `"escapes-rootdir"` \| `"symlink-escapes-rootdir"`; `rootDir?`: `string`; \}\>; `IAM_FILE_READ_FAILED`: `number` & \{ \} & \{ \}; `IAM_FILE_STATE_DISCARDED`: `500`; `IAM_FILE_STORE_CORRUPT`: `Carries`\<\{ `got?`: `string`; `path`: `string`; `reason`: `"not-object"` \| `"parse-failed"`; \}\>; `IAM_FILE_STORE_FIELD_INVALID`: `Carries`\<\{ `field`: `"policies"` \| `"roles"` \| `"assignments"` \| `"attributes"`; `got`: `string`; \}\>; `IAM_HTTP_BASE_URL_INVALID`: `Carries`\<\{ `baseUrl?`: `string`; `host?`: `string`; `reason`: `"unparseable"` \| `"bad-scheme"` \| `"has-query-or-fragment"` \| `"host-not-allowed"` \| `"private-host"`; `scheme?`: `string`; \}\>; `IAM_HTTP_CIRCUIT_OPEN`: `Carries`\<\{ `state`: `"open"` \| `"half-open-busy"`; \}\>; `IAM_HTTP_ID_INVALID`: `Carries`\<\{ `field`: `string`; `length?`: `number`; `reason`: `"too-long"` \| `"empty"` \| `"separator"` \| `"dot-segment"` \| `"not-well-formed"`; `value?`: `string`; \}\>; `IAM_HTTP_LIST_INVALID`: `Carries`\<\{ `got`: `string`; `path`: `string`; \}\>; `IAM_HTTP_OPTION_INVALID`: `Carries`\<\{ `constraint`: `string`; `field`: `string`; `got`: `string`; \}\>; `IAM_HTTP_RESPONSE_ERROR`: `Carries`\<\{ `body`: `string`; `status`: `number`; \}\>; `IAM_HTTP_RESPONSE_TOO_LARGE`: `Carries`\<\{ `capBytes`: `number`; \}\>; `IAM_HTTP_RETRY_EXHAUSTED`: `Carries`\<\{ `path`: `string`; \}\>; `IAM_HTTP_SUBJECT_ROLES_INVALID`: `Carries`\<\{ `got?`: `string`; `index?`: `number`; `reason`: `"not-array"` \| `"entry-invalid"`; `subjectId`: `string`; \}\>; `IAM_HTTP_SUBJECT_SCOPED_ROLES_INVALID`: `Carries`\<\{ `got?`: `string`; `index?`: `number`; `reason`: `"not-array"` \| `"entry-not-object"` \| `"entry-fields-invalid"`; `role?`: `string`; `scope?`: `string`; `subjectId`: `string`; \}\>; `IAM_INHERITANCE_TOO_DEEP`: `Carries`\<\{ `inherited`: `string`; `limit`: `number`; `roleId`: `string`; \}\>; `IAM_METRICS_SAMPLE_SIZE_INVALID`: `Carries`\<\{ `got`: `number`; \}\>; `IAM_POLICY_COMPILE_FAILED`: `Carries`\<\{ `detail`: `string`; `policyId`: `string`; \}\>; `IAM_REDIS_ASSIGNMENT_ENCODING_INVALID`: `Carries`\<\{ `field`: `"scope"` \| `"role"`; \}\>; `IAM_REDIS_INVALIDATOR_CANONICAL_DEPTH_EXCEEDED`: `Carries`\<\{ `depth`: `number`; \}\>; `IAM_REDIS_INVALIDATOR_SECRET_EMPTY`: `500`; `IAM_REDIS_INVALIDATOR_TENANT_ID_INVALID`: `Carries`\<\{ `got`: `string`; \}\>; `IAM_ROLE_NOT_FOUND`: `number` & \{ \} & \{ \}; `IAM_SCOPE_INVALID`: `Carries`\<\{ `adapter`: `string`; `reason`: `"empty"` \| `"wildcard-on-grant"`; \}\>; `IAM_SERVER_ADMIN_AUTHORIZE_REQUIRED`: `Carries`\<\{ `fn`: `string`; `framework`: `"next"` \| `"express"` \| `"hono"` \| `"nest"`; \}\>; `IAM_SERVER_GET_USER_ID_REQUIRED`: `Carries`\<\{ `framework`: `"next"`; \}\>; `IAM_TABLE_TOO_LARGE`: `Carries`\<\{ `actions`: `number`; `indexed`: `number`; `limit`: `number`; `resources`: `number`; \}\>; `IAM_UNREADABLE_POLICY`: `number` & \{ \} & \{ \}; `IAM_UNREADABLE_ROLE`: `number` & \{ \} & \{ \}; `IAM_VALIDATION_FAILED`: `Carries`\<\{ `issues`: readonly `string`[]; `kind`: `"policy"` \| `"role"` \| `"rule"` \| `"request"`; \}\>; \}
+> `const` **IAM\_ERRORS**: \{ `IAM_ASSIGN_GRANT_HELD`: `Carries`\<\{ `adapter`: `string`; `fields`: readonly (`"expiresAt"` \| `"startsAt"` \| `"attributes"`)[]; `index?`: `number`; \}\>; `IAM_ASSIGN_GRANT_RACED`: `Carries`\<\{ `adapter`: `string`; \}\>; `IAM_ASSIGN_OPTIONS_UNSUPPORTED`: `Carries`\<\{ `adapter`: `string`; `fields`: readonly `string`[]; \}\>; `IAM_ASSIGN_WINDOW_EMPTY`: `Carries`\<\{ `adapter`: `string`; \}\>; `IAM_ASSIGN_WINDOW_INVALID_DATE`: `Carries`\<\{ `adapter`: `string`; `field`: `"expiresAt"` \| `"startsAt"`; `unitMs?`: `number`; \}\>; `IAM_ATTRIBUTES_CORRUPT`: `number` & \{ \} & \{ \}; `IAM_ATTRIBUTES_INVALID`: `Carries`\<\{ `adapter`: `string`; `got?`: `string`; `key?`: `string`; `reason`: `"not-object"` \| `"not-plain"` \| `"forbidden-key"` \| `"not-storable"` \| `"not-finite"`; `subjectId`: `string`; \}\>; `IAM_BUILDER_ARGUMENT_INVALID`: `Carries`\<\{ `got`: `string`; `method`: `string`; `reason`: `"not-text"` \| `"wildcard"`; \}\>; `IAM_BUILDER_RULE_SCOPE_EMPTY`: `Carries`\<\{ `ruleId`: `string`; \}\>; `IAM_BUILDER_RULE_UNCONFIGURED`: `Carries`\<\{ `ruleId`: `string`; \}\>; `IAM_BUILDER_WHEN_CALLBACK_INVALID`: `Carries`\<\{ `got`: `string`; `reason`: `"not-a-builder"` \| `"builder-in-use"`; \}\>; `IAM_BUILDER_WHEN_EMPTY_LIST`: `Carries`\<\{ `method`: `"roles"` \| `"scopes"` \| `"resourceType"`; \}\>; `IAM_BUILDER_WHEN_GROUP_CONFLICT`: `500`; `IAM_CACHE_CONFIG_INVALID`: `Carries`\<\{ `constraint`: `string`; `field`: `"maxSize"` \| `"ttlMs"`; `got`: `number`; \}\>; `IAM_CLIENT_PERMISSIONS_FETCH_FAILED`: `Carries`\<\{ `status`: `number`; \}\>; `IAM_CLIENT_PROVIDER_MISSING`: `Carries`\<\{ `detail`: `string`; `framework`: `"react"` \| `"vue"`; \}\>; `IAM_CLIENT_VUE_COMPUTED_MISSING`: `Carries`\<\{ `detail`: `string`; \}\>; `IAM_CONDITION_GROUP_INVALID`: `Carries`\<\{ `detail`: `string`; `reason`: `"depth"` \| `"unknown-keys"` \| `"several-keys"` \| `"leaf-and-group"`; \}\>; `IAM_CONDITION_ITEMS_NOT_ARRAY`: `Carries`\<\{ `key`: `"none"` \| `"all"` \| `"any"`; \}\>; `IAM_CONDITION_OPERAND_TYPE`: `Carries`\<\{ `detail`: `string`; `field`: `string`; `operator`: `string`; \}\>; `IAM_CONDITION_OPERATOR_UNKNOWN`: `Carries`\<\{ `field?`: `string`; `operator`: `string`; \}\>; `IAM_CONDITION_PATTERN_REFUSED`: `Carries`\<\{ `detail`: `string`; `field`: `string`; `reason`: `"too-long"` \| `"uncompilable"`; \}\>; `IAM_CONDITION_REGEX_INPUT_TOO_LARGE`: `Carries`\<\{ `field`: `string`; `length`: `number`; \}\>; `IAM_CONDITION_USER_SOURCED_PATTERN`: `Carries`\<\{ `field`: `string`; `value`: `string`; \}\>; `IAM_DRIZZLE_CHARSET_UNSUPPORTED`: `Carries`\<\{ `client`: `string`; `connection`: `string`; `results`: `string`; \}\>; `IAM_DRIZZLE_TIMESTAMP_UNREADABLE`: `Carries`\<\{ `got`: `string`; \}\>; `IAM_DT_FLOW_BUFFER_SIZE_INVALID`: `Carries`\<\{ `got`: `number`; \}\>; `IAM_ENGINE_ADAPTER_NOT_TRANSACTIONAL`: `500`; `IAM_ENGINE_ATTRIBUTES_PARAM_INVALID`: `Carries`\<\{ `count?`: `number`; `depth?`: `number`; `got?`: `string`; `key?`: `string`; `reason`: `"not-object"` \| `"not-plain"` \| `"forbidden-key"` \| `"not-storable"` \| `"not-finite"` \| `"too-many-keys"` \| `"too-deep"`; \}\>; `IAM_ENGINE_BATCH_NOT_ATOMIC`: `Carries`\<\{ `constraint`: `string`; `subjectId`: `string`; \}\>; `IAM_ENGINE_BATCH_TOO_LARGE`: `Carries`\<\{ `count`: `number`; `limit`: `number`; \}\>; `IAM_ENGINE_EXPLAIN_UNAVAILABLE`: `500`; `IAM_ENGINE_FAIL_OPEN_NOT_CONFIRMED`: `500`; `IAM_ENGINE_IMPORT_ORDER_NEEDS_TRANSACTION`: `Carries`\<\{ `place`: `string`; `policyId`: `string`; \}\>; `IAM_ENGINE_INTERPRETER_DISAGREEMENT`: `Carries`\<\{ `compiled`: `boolean`; `detail`: `string`; `interpreted`: `boolean`; \}\>; `IAM_ENGINE_INVALID_CONFIG`: `Carries`\<\{ `allowed?`: readonly `string`[]; `constraint?`: `string`; `field`: `string`; `got`: `string` \| `number`; `nearest?`: `string`; \}\>; `IAM_ENGINE_INVALIDATOR_SHAPE_INVALID`: `500`; `IAM_ENGINE_PARAM_INVALID`: `Carries`\<\{ `got?`: `string`; `length?`: `number`; `name`: `string`; `reason`: `"too-long"` \| `"empty"` \| `"collides"`; `with?`: `string`; \}\>; `IAM_ENGINE_POLICY_COMBINE_INCOMPATIBLE`: `Carries`\<\{ `mode`: `string`; `policyCombine`: `string`; \}\>; `IAM_ENGINE_PRELOAD_VALIDATION_FAILED`: `Carries`\<\{ `count`: `number`; `problems`: readonly `string`[]; \}\>; `IAM_ENGINE_REJECTION_UNREADABLE`: `500`; `IAM_ENGINE_ROW_CAP_EXCEEDED`: `Carries`\<\{ `cap`: `number`; `capField`: `string`; `count`: `number`; `noun`: `string`; \}\>; `IAM_ENGINE_SCOPE_MOVE_FAILED`: `Carries`\<\{ `constraint?`: `string`; `reason`: `"time-boxed"` \| `"window-unknown"` \| `"unscoped"` \| `"not-atomic"` \| `"restored"` \| `"lost"` \| `"unsettled"` \| `"no-eval"` \| `"unread"`; `subjectId?`: `string`; `unsettled?`: readonly \{ `fromScope`: `string`; `heldAtNeither?`: `true`; `roleId`: `string`; `subjectId`: `string`; `toScope?`: `string`; \}[]; \}\>; `IAM_ENGINE_SNAPSHOT_FIELD_INVALID`: `Carries`\<\{ `field`: `"policies"` \| `"roles"`; \}\>; `IAM_ENGINE_SNAPSHOT_VERSION_UNSUPPORTED`: `Carries`\<\{ `got`: `string`; \}\>; `IAM_ENGINE_SUBJECT_LOAD_SHED`: `Carries`\<\{ `cap`: `number`; `inFlight`: `number`; `subjectId`: `string`; \}\>; `IAM_EVALUATE_ALGORITHM_UNKNOWN`: `Carries`\<\{ `algorithm`: `string`; `policyId`: `string`; \}\>; `IAM_EVALUATE_POLICY_TARGETS_UNREADABLE`: `Carries`\<\{ `detail`: `string`; `policyId`: `string`; \}\>; `IAM_EVALUATE_RULE_EFFECT_UNKNOWN`: `Carries`\<\{ `effect`: `unknown`; `policyId`: `string`; `ruleId`: `string`; \}\>; `IAM_EVALUATE_RULE_PRIORITY_INVALID`: `Carries`\<\{ `policyId?`: `string`; `priority?`: `unknown`; \}\>; `IAM_FILE_ASSIGNMENTS_CORRUPT`: `Carries`\<\{ `subjectId`: `string`; \}\>; `IAM_FILE_MKDIR_FAILED`: `Carries`\<\{ `code`: `string`; `path`: `string`; \}\>; `IAM_FILE_PATH_INVALID`: `Carries`\<\{ `path?`: `string`; `reason`: `"dotdot-segment"` \| `"not-resolvable-absolute"` \| `"not-absolute"` \| `"rootdir-not-absolute"` \| `"escapes-rootdir"` \| `"symlink-escapes-rootdir"` \| `"dangling-symlink"`; `rootDir?`: `string`; \}\>; `IAM_FILE_READ_FAILED`: `number` & \{ \} & \{ \}; `IAM_FILE_STATE_DISCARDED`: `500`; `IAM_FILE_STORE_CHANGED`: `Carries`\<\{ `attempts`: `number`; `path`: `string`; \}\>; `IAM_FILE_STORE_CORRUPT`: `Carries`\<\{ `got?`: `string`; `path`: `string`; `reason`: `"not-object"` \| `"parse-failed"`; \}\>; `IAM_FILE_STORE_FIELD_INVALID`: `Carries`\<\{ `field`: `"policies"` \| `"roles"` \| `"attributes"` \| `"assignments"` \| `"policyOrder"`; `got`: `string`; \}\>; `IAM_HTTP_BASE_URL_INVALID`: `Carries`\<\{ `baseUrl?`: `string`; `host?`: `string`; `reason`: `"unparseable"` \| `"bad-scheme"` \| `"has-query-or-fragment"` \| `"host-not-allowed"` \| `"private-host"`; `scheme?`: `string`; \}\>; `IAM_HTTP_CIRCUIT_OPEN`: `Carries`\<\{ `state`: `"open"` \| `"half-open-busy"`; \}\>; `IAM_HTTP_ID_INVALID`: `Carries`\<\{ `field`: `string`; `length?`: `number`; `limit?`: `number`; `reason`: `"too-long"` \| `"empty"` \| `"separator"` \| `"dot-segment"` \| `"not-well-formed"` \| `"url-too-long"`; `value?`: `string`; \}\>; `IAM_HTTP_LIST_INVALID`: `Carries`\<\{ `got`: `string`; `path`: `string`; \}\>; `IAM_HTTP_OPTION_INVALID`: `Carries`\<\{ `constraint`: `string`; `field`: `string`; `got`: `string`; \}\>; `IAM_HTTP_REDIRECT_REFUSED`: `Carries`\<\{ `status`: `number`; \}\>; `IAM_HTTP_RESPONSE_ERROR`: `Carries`\<\{ `body`: `string`; `status`: `number`; \}\>; `IAM_HTTP_RESPONSE_TOO_LARGE`: `Carries`\<\{ `capBytes`: `number`; \}\>; `IAM_HTTP_RETRY_EXHAUSTED`: `Carries`\<\{ `path`: `string`; \}\>; `IAM_HTTP_SUBJECT_ROLES_INVALID`: `Carries`\<\{ `got?`: `string`; `index?`: `number`; `reason`: `"not-array"` \| `"entry-invalid"`; `subjectId`: `string`; \}\>; `IAM_HTTP_SUBJECT_SCOPED_ROLES_INVALID`: `Carries`\<\{ `field?`: `"expiresAt"` \| `"startsAt"`; `got?`: `string`; `index?`: `number`; `reason`: `"not-array"` \| `"entry-not-object"` \| `"entry-fields-invalid"` \| `"entry-window-invalid"` \| `"entry-window-undeclared"`; `role?`: `string`; `scope?`: `string`; `subjectId`: `string`; \}\>; `IAM_INHERITANCE_TOO_DEEP`: `Carries`\<\{ `inherited`: `string`; `limit`: `number`; `roleId`: `string`; \}\>; `IAM_METRICS_SAMPLE_SIZE_INVALID`: `Carries`\<\{ `got`: `number`; \}\>; `IAM_POLICY_COMPILE_FAILED`: `Carries`\<\{ `detail`: `string`; `policyId`: `string`; \}\>; `IAM_REDIS_ASSIGNMENT_ENCODING_INVALID`: `Carries`\<\{ `field`: `"scope"` \| `"role"`; \}\>; `IAM_REDIS_INVALIDATOR_CANONICAL_DEPTH_EXCEEDED`: `Carries`\<\{ `depth`: `number`; \}\>; `IAM_REDIS_INVALIDATOR_SECRET_EMPTY`: `500`; `IAM_REDIS_INVALIDATOR_TENANT_ID_INVALID`: `Carries`\<\{ `got`: `string`; \}\>; `IAM_ROLE_NOT_FOUND`: `number` & \{ \} & \{ \}; `IAM_SCOPE_INVALID`: `Carries`\<\{ `adapter`: `string`; `reason`: `"empty"` \| `"wildcard-on-grant"`; \}\>; `IAM_SERVER_ADMIN_AUTHORIZE_REQUIRED`: `Carries`\<\{ `fn`: `string`; `framework`: `"next"` \| `"express"` \| `"hono"` \| `"nest"`; \}\>; `IAM_SERVER_GET_USER_ID_REQUIRED`: `Carries`\<\{ `framework`: `"next"`; \}\>; `IAM_SERVER_OPTION_INVALID`: `Carries`\<\{ `detail`: `string`; `fn`: `string`; `framework`: `"next"` \| `"express"` \| `"hono"` \| `"nest"` \| `"generic"`; `option`: `string`; `reason`: `string`; \}\>; `IAM_TABLE_TOO_LARGE`: `Carries`\<\{ `actions`: `number`; `indexed`: `number`; `limit`: `number`; `resources`: `number`; \}\>; `IAM_UNREADABLE_POLICY`: `number` & \{ \} & \{ \}; `IAM_UNREADABLE_ROLE`: `number` & \{ \} & \{ \}; `IAM_VALIDATION_FAILED`: `Carries`\<\{ `issues`: readonly `string`[]; `kind`: `"role"` \| `"policy"` \| `"request"` \| `"rule"`; \}\>; \}
 
 Defined in: [packages/duck-iam/src/core/errors/errors.codes.ts:7](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/errors/errors.codes.ts#L7)
 
@@ -11,6 +11,24 @@ Every code this package raises, at its HTTP status, carrying what the code itsel
  Phase 1 only: the ~150 ad-hoc adapter/server/client sites are not in this registry yet.
 
 ## Type Declaration
+
+### IAM\_ASSIGN\_GRANT\_HELD
+
+> `readonly` **IAM\_ASSIGN\_GRANT\_HELD**: `Carries`\<\{ `adapter`: `string`; `fields`: readonly (`"expiresAt"` \| `"startsAt"` \| `"attributes"`)[]; `index?`: `number`; \}\>
+
+The subject holds the grant already, with another window or other attributes than the call asks for. Nothing of
+the call is written: revoke the grant, then assign it again, in one `withTransaction` where the driver has one.
+`index` is the row of a batch.
+
+### IAM\_ASSIGN\_GRANT\_RACED
+
+> `readonly` **IAM\_ASSIGN\_GRANT\_RACED**: `Carries`\<\{ `adapter`: `string`; \}\>
+
+Inside a transaction of yours, another connection committed the grant the call asks for while the transaction ran,
+so the write failed on the grant's unique key. The call wrote nothing, and the transaction cannot go on: Postgres
+has ended it at the error, and MySQL reads only the transaction's snapshot, which lacks the other row. Run the
+transaction again. The Prisma adapter throws it on the `tx` client a transaction of yours hands it, with Prisma's
+`P2002` as `cause`.
 
 ### IAM\_ASSIGN\_OPTIONS\_UNSUPPORTED
 
@@ -22,15 +40,27 @@ Every code this package raises, at its HTTP status, carrying what the code itsel
 
 ### IAM\_ASSIGN\_WINDOW\_INVALID\_DATE
 
-> `readonly` **IAM\_ASSIGN\_WINDOW\_INVALID\_DATE**: `Carries`\<\{ `adapter`: `string`; `field`: `"startsAt"` \| `"expiresAt"`; \}\>
+> `readonly` **IAM\_ASSIGN\_WINDOW\_INVALID\_DATE**: `Carries`\<\{ `adapter`: `string`; `field`: `"expiresAt"` \| `"startsAt"`; `unitMs?`: `number`; \}\>
+
+A grant's `startsAt` or `expiresAt` is no valid `Date`, or one the store cannot keep as given: outside years 1 to
+9999, or, on Drizzle, between two instants a window column of your own keeps, such as a millisecond past a whole
+second in a column that keeps whole seconds, which would move the bound. `unitMs` is given only then: the step the
+column keeps, as `1000` for whole seconds. Round the bound to it, or give the column milliseconds.
 
 ### IAM\_ATTRIBUTES\_CORRUPT
 
 > `readonly` **IAM\_ATTRIBUTES\_CORRUPT**: `number` & \{ \} & \{ \}
 
+A stored attribute bag does not read: the subject's own, or a scoped grant's. `index` is given for a grant's bag
+the HTTP adapter's server sent, and names the grant's place in its answer.
+
 ### IAM\_ATTRIBUTES\_INVALID
 
-> `readonly` **IAM\_ATTRIBUTES\_INVALID**: `Carries`\<\{ `adapter`: `string`; `got?`: `string`; `reason`: `"not-object"` \| `"forbidden-key"`; `subjectId`: `string`; \}\>
+> `readonly` **IAM\_ATTRIBUTES\_INVALID**: `Carries`\<\{ `adapter`: `string`; `got?`: `string`; `key?`: `string`; `reason`: `"not-object"` \| `"not-plain"` \| `"forbidden-key"` \| `"not-storable"` \| `"not-finite"`; `subjectId`: `string`; \}\>
+
+### IAM\_BUILDER\_ARGUMENT\_INVALID
+
+> `readonly` **IAM\_BUILDER\_ARGUMENT\_INVALID**: `Carries`\<\{ `got`: `string`; `method`: `string`; `reason`: `"not-text"` \| `"wildcard"`; \}\>
 
 ### IAM\_BUILDER\_RULE\_SCOPE\_EMPTY
 
@@ -39,6 +69,10 @@ Every code this package raises, at its HTTP status, carrying what the code itsel
 ### IAM\_BUILDER\_RULE\_UNCONFIGURED
 
 > `readonly` **IAM\_BUILDER\_RULE\_UNCONFIGURED**: `Carries`\<\{ `ruleId`: `string`; \}\>
+
+### IAM\_BUILDER\_WHEN\_CALLBACK\_INVALID
+
+> `readonly` **IAM\_BUILDER\_WHEN\_CALLBACK\_INVALID**: `Carries`\<\{ `got`: `string`; `reason`: `"not-a-builder"` \| `"builder-in-use"`; \}\>
 
 ### IAM\_BUILDER\_WHEN\_EMPTY\_LIST
 
@@ -60,13 +94,17 @@ Every code this package raises, at its HTTP status, carrying what the code itsel
 
 > `readonly` **IAM\_CLIENT\_PROVIDER\_MISSING**: `Carries`\<\{ `detail`: `string`; `framework`: `"react"` \| `"vue"`; \}\>
 
+### IAM\_CLIENT\_VUE\_COMPUTED\_MISSING
+
+> `readonly` **IAM\_CLIENT\_VUE\_COMPUTED\_MISSING**: `Carries`\<\{ `detail`: `string`; \}\>
+
 ### IAM\_CONDITION\_GROUP\_INVALID
 
 > `readonly` **IAM\_CONDITION\_GROUP\_INVALID**: `Carries`\<\{ `detail`: `string`; `reason`: `"depth"` \| `"unknown-keys"` \| `"several-keys"` \| `"leaf-and-group"`; \}\>
 
 ### IAM\_CONDITION\_ITEMS\_NOT\_ARRAY
 
-> `readonly` **IAM\_CONDITION\_ITEMS\_NOT\_ARRAY**: `Carries`\<\{ `key`: `"all"` \| `"any"` \| `"none"`; \}\>
+> `readonly` **IAM\_CONDITION\_ITEMS\_NOT\_ARRAY**: `Carries`\<\{ `key`: `"none"` \| `"all"` \| `"any"`; \}\>
 
 ### IAM\_CONDITION\_OPERAND\_TYPE
 
@@ -88,6 +126,27 @@ Every code this package raises, at its HTTP status, carrying what the code itsel
 
 > `readonly` **IAM\_CONDITION\_USER\_SOURCED\_PATTERN**: `Carries`\<\{ `field`: `string`; `value`: `string`; \}\>
 
+### IAM\_DRIZZLE\_CHARSET\_UNSUPPORTED
+
+> `readonly` **IAM\_DRIZZLE\_CHARSET\_UNSUPPORTED**: `Carries`\<\{ `client`: `string`; `connection`: `string`; `results`: `string`; \}\>
+
+A MySQL connection whose client, connection or results character set is not utf8mb4, as mysql2's `charset` option
+or a `SET NAMES` makes it. Text in another set lands under another id, and JSON reads back damaged. The call fails,
+so the check is denied.
+
+### IAM\_DRIZZLE\_TIMESTAMP\_UNREADABLE
+
+> `readonly` **IAM\_DRIZZLE\_TIMESTAMP\_UNREADABLE**: `Carries`\<\{ `got`: `string`; \}\>
+
+A grant's `startsAt` or `expiresAt` the Drizzle adapter cannot read as one instant, on any dialect. On Postgres the
+schema reads a `timestamptz` only as the text DateStyle `ISO` prints, with a numeric offset, so text in another
+style is refused: `SQL`, whose day and month swap places between DMY and MDY, or one that names the zone, such as
+`CST`, which is China's and US Central's. Set the session's DateStyle to `ISO`. Elsewhere it is a bound that reads
+as no date, such as
+a hand-written `'infinity'` or INT64 max in a SQLite `integer` column, a zone-less text a `datetime` column of your
+own cannot place, or a MySQL zero date. The read fails, so the check is denied. `got` is the text, cut at 64
+characters, or the value's type.
+
 ### IAM\_DT\_FLOW\_BUFFER\_SIZE\_INVALID
 
 > `readonly` **IAM\_DT\_FLOW\_BUFFER\_SIZE\_INVALID**: `Carries`\<\{ `got`: `number`; \}\>
@@ -98,7 +157,16 @@ Every code this package raises, at its HTTP status, carrying what the code itsel
 
 ### IAM\_ENGINE\_ATTRIBUTES\_PARAM\_INVALID
 
-> `readonly` **IAM\_ENGINE\_ATTRIBUTES\_PARAM\_INVALID**: `Carries`\<\{ `count?`: `number`; `depth?`: `number`; `got?`: `string`; `reason`: `"not-object"` \| `"too-many-keys"` \| `"too-deep"`; \}\>
+> `readonly` **IAM\_ENGINE\_ATTRIBUTES\_PARAM\_INVALID**: `Carries`\<\{ `count?`: `number`; `depth?`: `number`; `got?`: `string`; `key?`: `string`; `reason`: `"not-object"` \| `"not-plain"` \| `"forbidden-key"` \| `"not-storable"` \| `"not-finite"` \| `"too-many-keys"` \| `"too-deep"`; \}\>
+
+### IAM\_ENGINE\_BATCH\_NOT\_ATOMIC
+
+> `readonly` **IAM\_ENGINE\_BATCH\_NOT\_ATOMIC**: `Carries`\<\{ `constraint`: `string`; `subjectId`: `string`; \}\>
+
+`admin.assignRoles` or `admin.revokeRoles` refused, nothing written: the adapter has no one-statement form of the
+batch, the call is outside `withTransaction`, and the batch gives `subjectId` more than one role. Written one row
+after another, a check in between could see a grant without the ban beside it. Run the batch in
+`withTransaction`, or make one call per role.
 
 ### IAM\_ENGINE\_BATCH\_TOO\_LARGE
 
@@ -112,13 +180,30 @@ Every code this package raises, at its HTTP status, carrying what the code itsel
 
 > `readonly` **IAM\_ENGINE\_FAIL\_OPEN\_NOT\_CONFIRMED**: `500` = `500`
 
+### IAM\_ENGINE\_IMPORT\_ORDER\_NEEDS\_TRANSACTION
+
+> `readonly` **IAM\_ENGINE\_IMPORT\_ORDER\_NEEDS\_TRANSACTION**: `Carries`\<\{ `place`: `string`; `policyId`: `string`; \}\>
+
+An import can put the policy at `place` in the snapshot's order only by steps a failure could stop at with access
+wider than either side allows: a stored policy it must delete to move, or a save the safe order would put first.
+Nothing is written. Run the import in `withTransaction`, whose rollback undoes a failed one, on a driver whose
+transaction holds. Not on better-sqlite3 or `bun:sqlite`, Prisma's D1 adapter, or a drizzle sqlite-proxy that keeps
+no connection per transaction: there a rollback undoes nothing. A failed move saves the stored policy back, and
+leaves it missing only when that save fails too.
+
 ### IAM\_ENGINE\_INTERPRETER\_DISAGREEMENT
 
 > `readonly` **IAM\_ENGINE\_INTERPRETER\_DISAGREEMENT**: `Carries`\<\{ `compiled`: `boolean`; `detail`: `string`; `interpreted`: `boolean`; \}\>
 
 ### IAM\_ENGINE\_INVALID\_CONFIG
 
-> `readonly` **IAM\_ENGINE\_INVALID\_CONFIG**: `Carries`\<\{ `allowed?`: readonly `string`[]; `constraint?`: `string`; `field`: `string`; `got`: `string` \| `number`; \}\>
+> `readonly` **IAM\_ENGINE\_INVALID\_CONFIG**: `Carries`\<\{ `allowed?`: readonly `string`[]; `constraint?`: `string`; `field`: `string`; `got`: `string` \| `number`; `nearest?`: `string`; \}\>
+
+The engine config cannot be used. `field` names the option, as `'hooks.onDeny'` for a hook, or `'config'` for a
+config that is no object. For an option or a hook the engine does not read, `got` is `'unknown option'` or
+`'unknown hook'`, and `nearest` the one it was most likely meant as: `'hooks'` for a hook given at the top level.
+The constructors of the memory, file, HTTP, Redis and Drizzle adapters and of the Redis invalidator throw it too,
+for an option they do not read or a value they cannot use, such as a Redis `keyPrefix` holding `assignments:`.
 
 ### IAM\_ENGINE\_INVALIDATOR\_SHAPE\_INVALID
 
@@ -126,7 +211,7 @@ Every code this package raises, at its HTTP status, carrying what the code itsel
 
 ### IAM\_ENGINE\_PARAM\_INVALID
 
-> `readonly` **IAM\_ENGINE\_PARAM\_INVALID**: `Carries`\<\{ `got?`: `string`; `length?`: `number`; `name`: `string`; `reason`: `"too-long"` \| `"empty"` \| `"collides"`; \}\>
+> `readonly` **IAM\_ENGINE\_PARAM\_INVALID**: `Carries`\<\{ `got?`: `string`; `length?`: `number`; `name`: `string`; `reason`: `"too-long"` \| `"empty"` \| `"collides"`; `with?`: `string`; \}\>
 
 ### IAM\_ENGINE\_POLICY\_COMBINE\_INCOMPATIBLE
 
@@ -136,9 +221,42 @@ Every code this package raises, at its HTTP status, carrying what the code itsel
 
 > `readonly` **IAM\_ENGINE\_PRELOAD\_VALIDATION\_FAILED**: `Carries`\<\{ `count`: `number`; `problems`: readonly `string`[]; \}\>
 
+### IAM\_ENGINE\_REJECTION\_UNREADABLE
+
+> `readonly` **IAM\_ENGINE\_REJECTION\_UNREADABLE**: `500` = `500`
+
+A call failed with a value that throws when it is read. The check it belongs to is denied.
+
 ### IAM\_ENGINE\_ROW\_CAP\_EXCEEDED
 
 > `readonly` **IAM\_ENGINE\_ROW\_CAP\_EXCEEDED**: `Carries`\<\{ `cap`: `number`; `capField`: `string`; `count`: `number`; `noun`: `string`; \}\>
+
+### IAM\_ENGINE\_SCOPE\_MOVE\_FAILED
+
+> `readonly` **IAM\_ENGINE\_SCOPE\_MOVE\_FAILED**: `Carries`\<\{ `constraint?`: `string`; `reason`: `"time-boxed"` \| `"window-unknown"` \| `"unscoped"` \| `"not-atomic"` \| `"restored"` \| `"lost"` \| `"unsettled"` \| `"no-eval"` \| `"unread"`; `subjectId?`: `string`; `unsettled?`: readonly \{ `fromScope`: `string`; `heldAtNeither?`: `true`; `roleId`: `string`; `subjectId`: `string`; `toScope?`: `string`; \}[]; \}\>
+
+A scope move the engine does as a grant and a revoke, for an adapter with no `updateAssignmentScope`, did not
+happen. `'time-boxed'`: refused, nothing written, as the subject holds a grant with a time window the engine cannot
+read and would drop. `'window-unknown'`: refused, as the adapter has no `getSubjectGrantBoundary` and does not
+declare `storesGrantWindows: false`. `'unscoped'`: refused, as the grant is unscoped, and a revoke with no scope
+would take the role at every scope too. The engine writes every grant at its new scope first and takes every grant
+from its old one second, so between the two a check at each scope sees what the subject held before and after
+together. `'not-atomic'`: refused, nothing written, outside `withTransaction`, as the two scopes may be one row to
+the store (they differ only in case, accents or trailing spaces), or a `moveRoleScopes` batch moves more than one
+role of `subjectId`, which no store moves in one statement; run it in `withTransaction`, or make one call per role.
+`'restored'`: the store refused a new
+grant, and the ones written before it were taken back, so the subject holds what it held. `'unsettled'`: a write
+failed in a way that may still land, a take-back failed, a grant at its old scope could not be taken, or one at its
+new scope could not be written again after the store took the two scopes for one. The subject may hold the role at
+both scopes, or at neither until a write lands. After such a failure nothing is written again, and `unsettled`
+lists every move of the call not done; one read as held at neither scope, removed from the old one and missing at
+the new one, has `heldAtNeither: true`, and its grant must be given again by hand. `'lost'` is no longer thrown.
+The Redis adapter moves a grant itself, in one Lua script. `'no-eval'`: refused, nothing written, as the client has
+no `eval` or the server refuses it. Give the client `eval` and its Redis user `+eval`. Failing that, revoke the grant
+with its scope named, never with none, which takes the role at every scope, then grant it at the new one; the moved
+grant then comes last in `scopedRoles`. `'unread'`: the script's reply could not be read; the subject holds the old
+grant or the new one. The HTTP adapter moves one in a `PATCH` and throws `'unread'` for an answer with no boolean
+`moved`.
 
 ### IAM\_ENGINE\_SNAPSHOT\_FIELD\_INVALID
 
@@ -155,6 +273,10 @@ Every code this package raises, at its HTTP status, carrying what the code itsel
 ### IAM\_EVALUATE\_ALGORITHM\_UNKNOWN
 
 > `readonly` **IAM\_EVALUATE\_ALGORITHM\_UNKNOWN**: `Carries`\<\{ `algorithm`: `string`; `policyId`: `string`; \}\>
+
+### IAM\_EVALUATE\_POLICY\_TARGETS\_UNREADABLE
+
+> `readonly` **IAM\_EVALUATE\_POLICY\_TARGETS\_UNREADABLE**: `Carries`\<\{ `detail`: `string`; `policyId`: `string`; \}\>
 
 ### IAM\_EVALUATE\_RULE\_EFFECT\_UNKNOWN
 
@@ -174,7 +296,7 @@ Every code this package raises, at its HTTP status, carrying what the code itsel
 
 ### IAM\_FILE\_PATH\_INVALID
 
-> `readonly` **IAM\_FILE\_PATH\_INVALID**: `Carries`\<\{ `path?`: `string`; `reason`: `"dotdot-segment"` \| `"not-resolvable-absolute"` \| `"not-absolute"` \| `"rootdir-not-absolute"` \| `"escapes-rootdir"` \| `"symlink-escapes-rootdir"`; `rootDir?`: `string`; \}\>
+> `readonly` **IAM\_FILE\_PATH\_INVALID**: `Carries`\<\{ `path?`: `string`; `reason`: `"dotdot-segment"` \| `"not-resolvable-absolute"` \| `"not-absolute"` \| `"rootdir-not-absolute"` \| `"escapes-rootdir"` \| `"symlink-escapes-rootdir"` \| `"dangling-symlink"`; `rootDir?`: `string`; \}\>
 
 ### IAM\_FILE\_READ\_FAILED
 
@@ -184,13 +306,17 @@ Every code this package raises, at its HTTP status, carrying what the code itsel
 
 > `readonly` **IAM\_FILE\_STATE\_DISCARDED**: `500` = `500`
 
+### IAM\_FILE\_STORE\_CHANGED
+
+> `readonly` **IAM\_FILE\_STORE\_CHANGED**: `Carries`\<\{ `attempts`: `number`; `path`: `string`; \}\>
+
 ### IAM\_FILE\_STORE\_CORRUPT
 
 > `readonly` **IAM\_FILE\_STORE\_CORRUPT**: `Carries`\<\{ `got?`: `string`; `path`: `string`; `reason`: `"not-object"` \| `"parse-failed"`; \}\>
 
 ### IAM\_FILE\_STORE\_FIELD\_INVALID
 
-> `readonly` **IAM\_FILE\_STORE\_FIELD\_INVALID**: `Carries`\<\{ `field`: `"policies"` \| `"roles"` \| `"assignments"` \| `"attributes"`; `got`: `string`; \}\>
+> `readonly` **IAM\_FILE\_STORE\_FIELD\_INVALID**: `Carries`\<\{ `field`: `"policies"` \| `"roles"` \| `"attributes"` \| `"assignments"` \| `"policyOrder"`; `got`: `string`; \}\>
 
 ### IAM\_HTTP\_BASE\_URL\_INVALID
 
@@ -202,7 +328,7 @@ Every code this package raises, at its HTTP status, carrying what the code itsel
 
 ### IAM\_HTTP\_ID\_INVALID
 
-> `readonly` **IAM\_HTTP\_ID\_INVALID**: `Carries`\<\{ `field`: `string`; `length?`: `number`; `reason`: `"too-long"` \| `"empty"` \| `"separator"` \| `"dot-segment"` \| `"not-well-formed"`; `value?`: `string`; \}\>
+> `readonly` **IAM\_HTTP\_ID\_INVALID**: `Carries`\<\{ `field`: `string`; `length?`: `number`; `limit?`: `number`; `reason`: `"too-long"` \| `"empty"` \| `"separator"` \| `"dot-segment"` \| `"not-well-formed"` \| `"url-too-long"`; `value?`: `string`; \}\>
 
 ### IAM\_HTTP\_LIST\_INVALID
 
@@ -211,6 +337,13 @@ Every code this package raises, at its HTTP status, carrying what the code itsel
 ### IAM\_HTTP\_OPTION\_INVALID
 
 > `readonly` **IAM\_HTTP\_OPTION\_INVALID**: `Carries`\<\{ `constraint`: `string`; `field`: `string`; `got`: `string`; \}\>
+
+### IAM\_HTTP\_REDIRECT\_REFUSED
+
+> `readonly` **IAM\_HTTP\_REDIRECT\_REFUSED**: `Carries`\<\{ `status`: `number`; \}\>
+
+The HTTP adapter's server answered with a redirect, which the adapter neither follows nor sends again: a 3xx, or
+the status 0 of an `opaqueredirect`. Point `baseUrl` at the final location.
 
 ### IAM\_HTTP\_RESPONSE\_ERROR
 
@@ -230,7 +363,12 @@ Every code this package raises, at its HTTP status, carrying what the code itsel
 
 ### IAM\_HTTP\_SUBJECT\_SCOPED\_ROLES\_INVALID
 
-> `readonly` **IAM\_HTTP\_SUBJECT\_SCOPED\_ROLES\_INVALID**: `Carries`\<\{ `got?`: `string`; `index?`: `number`; `reason`: `"not-array"` \| `"entry-not-object"` \| `"entry-fields-invalid"`; `role?`: `string`; `scope?`: `string`; `subjectId`: `string`; \}\>
+> `readonly` **IAM\_HTTP\_SUBJECT\_SCOPED\_ROLES\_INVALID**: `Carries`\<\{ `field?`: `"expiresAt"` \| `"startsAt"`; `got?`: `string`; `index?`: `number`; `reason`: `"not-array"` \| `"entry-not-object"` \| `"entry-fields-invalid"` \| `"entry-window-invalid"` \| `"entry-window-undeclared"`; `role?`: `string`; `scope?`: `string`; `subjectId`: `string`; \}\>
+
+The HTTP adapter's server answered a subject's scoped grants in a form it cannot read. `index` names the grant.
+`'entry-window-invalid'`: its `startsAt` or `expiresAt`, named by `field`, is neither `null` nor RFC 3339 text
+with a zone, such as `2027-01-05T00:00:00.000Z`; `got` is the value's type, never its text.
+`'entry-window-undeclared'`: it has such a bound while the adapter was told `storesGrantWindows: false`.
 
 ### IAM\_INHERITANCE\_TOO\_DEEP
 
@@ -260,6 +398,9 @@ Every code this package raises, at its HTTP status, carrying what the code itsel
 
 > `readonly` **IAM\_REDIS\_INVALIDATOR\_TENANT\_ID\_INVALID**: `Carries`\<\{ `got`: `string`; \}\>
 
+The Redis invalidator's `tenantId` is no slug of 1 to 64 letters, digits, `_` or `-`. `got` is the text given, or,
+for a `tenantId` that is not text, its type, such as `'null'` or `'a number'`.
+
 ### IAM\_ROLE\_NOT\_FOUND
 
 > `readonly` **IAM\_ROLE\_NOT\_FOUND**: `number` & \{ \} & \{ \}
@@ -276,6 +417,14 @@ Every code this package raises, at its HTTP status, carrying what the code itsel
 
 > `readonly` **IAM\_SERVER\_GET\_USER\_ID\_REQUIRED**: `Carries`\<\{ `framework`: `"next"`; \}\>
 
+### IAM\_SERVER\_OPTION\_INVALID
+
+> `readonly` **IAM\_SERVER\_OPTION\_INVALID**: `Carries`\<\{ `detail`: `string`; `fn`: `string`; `framework`: `"next"` \| `"express"` \| `"hono"` \| `"nest"` \| `"generic"`; `option`: `string`; `reason`: `string`; \}\>
+
+A server integration was set up with an option it cannot use: not an engine, an option key it does not know, a
+`csrfCheck` that is neither a function nor `false`, or a Next rule in a form it does not match. Thrown at setup, so
+the app fails to start rather than serve routes unchecked. `option` names the option, `reason` what is wrong.
+
 ### IAM\_TABLE\_TOO\_LARGE
 
 > `readonly` **IAM\_TABLE\_TOO\_LARGE**: `Carries`\<\{ `actions`: `number`; `indexed`: `number`; `limit`: `number`; `resources`: `number`; \}\>
@@ -290,5 +439,5 @@ Every code this package raises, at its HTTP status, carrying what the code itsel
 
 ### IAM\_VALIDATION\_FAILED
 
-> `readonly` **IAM\_VALIDATION\_FAILED**: `Carries`\<\{ `issues`: readonly `string`[]; `kind`: `"policy"` \| `"role"` \| `"rule"` \| `"request"`; \}\>
+> `readonly` **IAM\_VALIDATION\_FAILED**: `Carries`\<\{ `issues`: readonly `string`[]; `kind`: `"role"` \| `"policy"` \| `"request"` \| `"rule"`; \}\>
 

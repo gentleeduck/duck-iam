@@ -1,12 +1,17 @@
 ---
 title: "Interface: IActorOptions"
-description: "Actor for admin writes with no other per-call options: policy and role writes, attribute merges and import. It reaches only IHooks.onMutation; these writes have no provenance column."
+description: "Actor for admin writes with no other per-call options: policy and role writes, attribute merges and import. It reaches only IHooks.onMutation; these writes have no provenance column. signal, on a single write, is handed to the adapter with the engine's own: see IamAdapter.IWriteOptions. import reads no signal."
 ---
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:32](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L32)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:33](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L33)
 
 Actor for admin writes with no other per-call options: policy and role writes, attribute merges and `import`.
-It reaches only [IHooks.onMutation](IHooks#onmutation); these writes have no provenance column.
+It reaches only [IHooks.onMutation](IHooks#onmutation); these writes have no provenance column. `signal`, on a single write, is
+handed to the adapter with the engine's own: see [IamAdapter.IWriteOptions](../../IamAdapter/interfaces/IWriteOptions). `import` reads no signal.
+
+## Extends
+
+- [`IWriteOptions`](../../IamAdapter/interfaces/IWriteOptions)
 
 ## Properties
 
@@ -14,5 +19,17 @@ It reaches only [IHooks.onMutation](IHooks#onmutation); these writes have no pro
 
 > `readonly` `optional` **actor?**: `string`
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:33](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L33)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:34](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L34)
+
+***
+
+### signal?
+
+> `readonly` `optional` **signal?**: `AbortSignal`
+
+Defined in: [packages/duck-iam/src/core/types/adapter.ts:57](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/adapter.ts#L57)
+
+#### Inherited from
+
+[`IWriteOptions`](../../IamAdapter/interfaces/IWriteOptions).[`signal`](../../IamAdapter/interfaces/IWriteOptions#signal)
 

@@ -45,9 +45,10 @@ Literal resource -> rules whose action is expansive; action still needs a match 
 
 > `readonly` **mayThrow**: `boolean`
 
-Defined in: [packages/duck-iam/src/core/evaluate/evaluate.types.ts:50](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/evaluate/evaluate.types.ts#L50)
+Defined in: [packages/duck-iam/src/core/evaluate/evaluate.types.ts:51](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/evaluate/evaluate.types.ts#L51)
 
-Some rule carries a condition that can throw; `conditionsMayThrow` decides which shapes count.
+Some rule carries a condition that can throw; `conditionsMayThrow` decides which shapes count. In the allow-only
+policy built from the roles, any condition counts, since the interpreter skips a grant that throws there.
 SECURITY: such a policy is Indeterminate as a whole, so the fast path hands it to the interpreter rather
 than reaching a verdict before the throwing rule runs.
 

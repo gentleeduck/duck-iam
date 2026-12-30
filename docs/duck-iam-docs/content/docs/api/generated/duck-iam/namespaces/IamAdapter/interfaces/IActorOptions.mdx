@@ -3,10 +3,14 @@ title: "Interface: IActorOptions"
 description: "Names who is performing a write; fills created_by / updated_by where the schema has them. Adapters without those columns ignore it, since the mutation event carries the actor anyway."
 ---
 
-Defined in: [packages/duck-iam/src/core/types/adapter.ts:59](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/adapter.ts#L59)
+Defined in: [packages/duck-iam/src/core/types/adapter.ts:88](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/adapter.ts#L88)
 
 Names who is performing a write; fills `created_by` / `updated_by` where the schema has them.
 Adapters without those columns ignore it, since the mutation event carries the actor anyway.
+
+## Extends
+
+- [`IWriteOptions`](IWriteOptions)
 
 ## Extended by
 
@@ -18,5 +22,17 @@ Adapters without those columns ignore it, since the mutation event carries the a
 
 > `readonly` `optional` **actor?**: `string`
 
-Defined in: [packages/duck-iam/src/core/types/adapter.ts:60](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/adapter.ts#L60)
+Defined in: [packages/duck-iam/src/core/types/adapter.ts:89](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/adapter.ts#L89)
+
+***
+
+### signal?
+
+> `readonly` `optional` **signal?**: `AbortSignal`
+
+Defined in: [packages/duck-iam/src/core/types/adapter.ts:57](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/adapter.ts#L57)
+
+#### Inherited from
+
+[`IWriteOptions`](IWriteOptions).[`signal`](IWriteOptions#signal)
 

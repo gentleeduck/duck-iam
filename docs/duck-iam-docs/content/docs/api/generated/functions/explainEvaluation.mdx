@@ -1,14 +1,15 @@
 ---
 title: "Function: explainEvaluation()"
-description: "Produce a detailed evaluation trace for debugging authorization decisions. NOTE: every policy is traced without short-circuiting; combine only decides which trace yields the final decision."
+description: "Produce a detailed evaluation trace for debugging authorization decisions. NOTE: every policy is traced without short-circuiting; combine only decides which trace yields the final decision. WARN: reads subject.roles as given, as iamEvaluate does: see there."
 ---
 
-> **explainEvaluation**(`policies`: [`IPolicy`](../duck-iam/namespaces/AccessControl/interfaces/IPolicy)\<`string`, `string`, `string`\>[], `request`: [`IAccessRequest`](../duck-iam/namespaces/IamRequest/interfaces/IAccessRequest), `defaultEffect`: [`Effect`](../duck-iam/namespaces/AccessControl/type-aliases/Effect), `subjectInfo`: [`ISubjectInfo`](../duck-iam/namespaces/Explain/interfaces/ISubjectInfo), `combine?`: [`PolicyCombine`](../duck-iam/namespaces/AccessControl/type-aliases/PolicyCombine)): [`IResult`](../duck-iam/namespaces/Explain/interfaces/IResult)
+> **explainEvaluation**(`policies`: [`IPolicy`](../duck-iam/namespaces/AccessControl/interfaces/IPolicy)\<`string`, `string`, `string`\>[], `request`: [`IAccessRequest`](../duck-iam/namespaces/IamRequest/interfaces/IAccessRequest), `defaultEffect`: [`Effect`](../duck-iam/namespaces/AccessControl/type-aliases/Effect), `subjectInfo`: [`ISubjectInfo`](../duck-iam/namespaces/Explain/interfaces/ISubjectInfo), `combine?`: [`PolicyCombine`](../duck-iam/namespaces/AccessControl/type-aliases/PolicyCombine), `allowFailOpen?`: `boolean`, `caches?`: \{ `path?`: `Map`\<`string`, `string`[] \| `null`\>; `regex?`: `Map`\<`string`, `RegExp`\>; \}): [`IResult`](../duck-iam/namespaces/Explain/interfaces/IResult)
 
-Defined in: [packages/duck-iam/src/core/explain/explain.ts:17](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/explain/explain.ts#L17)
+Defined in: [packages/duck-iam/src/core/explain/explain.ts:35](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/explain/explain.ts#L35)
 
 Produce a detailed evaluation trace for debugging authorization decisions.
 NOTE: every policy is traced without short-circuiting; `combine` only decides which trace yields the final decision.
+WARN: reads `subject.roles` as given, as `iamEvaluate` does: see there.
 
 ## Parameters
 
@@ -38,6 +39,25 @@ Subject metadata (id, roles, scoped roles applied).
 
 Cross-policy combine strategy (defaults to `'and'`).
 
+### allowFailOpen?
+
+`boolean` = `false`
+
+The engine's opt-in to `defaultEffect: 'allow'`, the boolean `true`; the engine passes its own.
+
+### caches?
+
+The engine's regex and path caches, so a trace compiles no pattern its checks have compiled;
+                     left out, the process-wide ones.
+
+#### path?
+
+`Map`\<`string`, `string`[] \| `null`\>
+
+#### regex?
+
+`Map`\<`string`, `RegExp`\>
+
 ## Returns
 
 [`IResult`](../duck-iam/namespaces/Explain/interfaces/IResult)
@@ -46,6 +66,9 @@ A full [Explain.IResult](../duck-iam/namespaces/Explain/interfaces/IResult) desc
 
 ## Throws
 
-`IAM_VALIDATION_FAILED` for a request that a check refuses, and `IAM_POLICY_COMPILE_FAILED` for a policy that
-  cannot be read.
+`IAM_ENGINE_FAIL_OPEN_NOT_CONFIRMED` for `defaultEffect: 'allow'` without the opt-in, as the engine and
+  `iamEvaluate` throw, `IAM_ENGINE_INVALID_CONFIG` for an opt-in that is no boolean, another `defaultEffect` or a
+  `combine` that is not one of the three, `null` included, `IAM_VALIDATION_FAILED` for a request that a check
+  refuses, and `IAM_POLICY_COMPILE_FAILED` for a policy that cannot be read or holds text that is not well-formed, as
+  `iamEvaluate` throws.
 

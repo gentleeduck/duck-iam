@@ -3,7 +3,7 @@ title: "Interface: IRoleStore"
 description: "Storage interface for RBAC roles."
 ---
 
-Defined in: [packages/duck-iam/src/core/types/adapter.ts:99](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/adapter.ts#L99)
+Defined in: [packages/duck-iam/src/core/types/adapter.ts:134](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/adapter.ts#L134)
 
 Storage interface for RBAC roles.
 
@@ -41,18 +41,25 @@ Union of valid scope strings.
 
 ### deleteRole()
 
-> **deleteRole**(`id`: `string`): `Promise`\<`void`\>
+> **deleteRole**(`id`: `string`, `opts?`: [`IWriteOptions`](IWriteOptions)): `Promise`\<`void`\>
 
-Defined in: [packages/duck-iam/src/core/types/adapter.ts:115](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/adapter.ts#L115)
+Defined in: [packages/duck-iam/src/core/types/adapter.ts:159](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/adapter.ts#L159)
 
-Removes the role and every grant that named it. Engine invalidates its role cache after this call.
-SECURITY: the cascade is contract; a leftover grant comes back to life if a role is recreated under the same id.
+Removes the role, every grant that named it at every scope, and its id from every other role's `inherits`. Engine
+invalidates its role cache after this call.
+SECURITY: the cascade is contract, and the grants are deleted, not only left out of the reads, as a join on the
+roles table would. A leftover grant comes back to life if a role is saved again under the same id.
+`opts.signal`: see [IWriteOptions](IWriteOptions).
 
 #### Parameters
 
 ##### id
 
 `string`
+
+##### opts?
+
+[`IWriteOptions`](IWriteOptions)
 
 #### Returns
 
@@ -64,7 +71,7 @@ SECURITY: the cascade is contract; a leftover grant comes back to life if a role
 
 > **getRole**(`id`: `string`, `opts?`: [`IReadOptions`](IReadOptions)): `Promise`\<[`IRole`](../../AccessControl/interfaces/IRole)\<`TAction`, `TResource`, `TRole`, `TScope`\> \| `null`\>
 
-Defined in: [packages/duck-iam/src/core/types/adapter.ts:108](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/adapter.ts#L108)
+Defined in: [packages/duck-iam/src/core/types/adapter.ts:146](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/adapter.ts#L146)
 
 Returns a single role by ID, or `null` if not found.
 
@@ -88,9 +95,10 @@ Returns a single role by ID, or `null` if not found.
 
 > **listRoles**(`opts?`: [`IReadOptions`](IReadOptions)): `Promise`\<[`IRole`](../../AccessControl/interfaces/IRole)\<`TAction`, `TResource`, `TRole`, `TScope`\>[]\>
 
-Defined in: [packages/duck-iam/src/core/types/adapter.ts:106](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/adapter.ts#L106)
+Defined in: [packages/duck-iam/src/core/types/adapter.ts:144](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/adapter.ts#L144)
 
-Returns all stored roles. Called by the engine on cache miss.
+Returns every stored role, read past any page or row cap of the driver, as [IPolicyStore.listPolicies](IPolicyStore#listpolicies)
+does; a deleted role is listed no more. Called by the engine on cache miss.
 
 #### Parameters
 
@@ -108,8 +116,9 @@ Returns all stored roles. Called by the engine on cache miss.
 
 > **saveRole**(`role`: [`IRole`](../../AccessControl/interfaces/IRole)\<`TAction`, `TResource`, `TRole`, `TScope`\>, `opts?`: [`IActorOptions`](IActorOptions)): `Promise`\<`void`\>
 
-Defined in: [packages/duck-iam/src/core/types/adapter.ts:110](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/adapter.ts#L110)
+Defined in: [packages/duck-iam/src/core/types/adapter.ts:151](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/adapter.ts#L151)
 
+Upsert keyed on `role.id`: a second save replaces the whole row, its permissions and `inherits` too.
 Engine invalidates its role cache after this call.
 
 #### Parameters

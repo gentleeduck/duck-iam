@@ -3,7 +3,7 @@ title: "Interface: ISubjectStore"
 description: "Storage interface for subject (user) data: role assignments and attributes."
 ---
 
-Defined in: [packages/duck-iam/src/core/types/adapter.ts:124](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/adapter.ts#L124)
+Defined in: [packages/duck-iam/src/core/types/adapter.ts:168](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/adapter.ts#L168)
 
 Storage interface for subject (user) data: role assignments and attributes.
 
@@ -25,13 +25,25 @@ Union of valid role IDs.
 
 Union of valid scope strings.
 
+## Properties
+
+### storesGrantWindows?
+
+> `readonly` `optional` **storesGrantWindows?**: `boolean`
+
+Defined in: [packages/duck-iam/src/core/types/adapter.ts:244](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/adapter.ts#L244)
+
+`false` declares that no grant this store holds has a `startsAt` or an `expiresAt`. With no
+`updateAssignmentScope`, the engine moves a grant as a grant and a revoke, which would drop a window, so it moves
+one only when `getSubjectGrantBoundary` answers none ahead, or, with no such method, when this is `false`.
+
 ## Methods
 
 ### assignRole()
 
 > **assignRole**(`subjectId`: `string`, `roleId`: `TRole`, `scope?`: `TScope`, `opts?`: [`IAssignOptions`](IAssignOptions)): `Promise`\<`void`\>
 
-Defined in: [packages/duck-iam/src/core/types/adapter.ts:136](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/adapter.ts#L136)
+Defined in: [packages/duck-iam/src/core/types/adapter.ts:186](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/adapter.ts#L186)
 
 Assigns a role to a subject, optionally within a scope.
 SECURITY: throws if `opts` cannot be stored (a bounded grant must not become permanent) or the role is unknown.
@@ -64,11 +76,16 @@ SECURITY: throws if `opts` cannot be stored (a bounded grant must not become per
 
 > `optional` **assignRoleMany**(`rows`: readonly [`IAssignRow`](IAssignRow)\<`TRole`, `TScope`\>[]): `Promise`\<readonly `number`[] \| `null`\>
 
-Defined in: [packages/duck-iam/src/core/types/adapter.ts:155](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/adapter.ts#L155)
+Defined in: [packages/duck-iam/src/core/types/adapter.ts:231](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/adapter.ts#L231)
 
 Set-based assign in one statement; the admin loops [IamAdapter.ISubjectStore.assignRole](#assignrole) when absent.
 Returns indices into `rows` of the rows actually written, or `null` when the driver cannot say.
 NOTE: take indices from `RETURNING`, never an extra read; credit each write once, as `creditWrites` does.
+SECURITY: the engine takes a batch method as all or nothing to a reader, and writes through it a batch that gives
+one subject more than one role, which it refuses to write row by row outside a transaction. A batch in more than
+one statement runs in one transaction of the adapter's own. An adapter that cannot promise that, on some driver
+or for some batch, leaves the method out, or refuses such a batch itself with `IAM_ENGINE_BATCH_NOT_ATOMIC`, so
+a check never sees a grant without the ban beside it.
 
 #### Parameters
 
@@ -86,7 +103,7 @@ readonly [`IAssignRow`](IAssignRow)\<`TRole`, `TScope`\>[]
 
 > **getSubjectAttributes**(`subjectId`: `string`, `opts?`: [`IReadOptions`](IReadOptions)): `Promise`\<[`Attributes`](../../IamPrimitives/type-aliases/Attributes)\>
 
-Defined in: [packages/duck-iam/src/core/types/adapter.ts:164](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/adapter.ts#L164)
+Defined in: [packages/duck-iam/src/core/types/adapter.ts:254](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/adapter.ts#L254)
 
 Returns the attribute bag for a subject.
 
@@ -110,10 +127,13 @@ Returns the attribute bag for a subject.
 
 > `optional` **getSubjectGrantBoundary**(`subjectId`: `string`, `opts?`: [`IReadOptions`](IReadOptions)): `Promise`\<`number` \| `null`\>
 
-Defined in: [packages/duck-iam/src/core/types/adapter.ts:162](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/adapter.ts#L162)
+Defined in: [packages/duck-iam/src/core/types/adapter.ts:252](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/adapter.ts#L252)
 
-Epoch ms of the earliest future `startsAt` / `expiresAt` among the subject's grants, or `null` when none.
-SECURITY: the engine caps the subject's cache entry there, so a grant stops granting when it expires.
+Epoch ms of the earliest `startsAt` / `expiresAt` among the subject's grants that is ahead of a clock read before
+the query, or one that passed shortly before it (Drizzle names one up to a second old), or `null` when none. The
+roles read runs beside this one, and a grant that ended between the two clocks was live to that read.
+SECURITY: the engine caps the subject's cache entry there, so a grant stops granting when it expires. A bound
+already past caches nothing.
 
 #### Parameters
 
@@ -135,9 +155,10 @@ SECURITY: the engine caps the subject's cache entry there, so a grant stops gran
 
 > **getSubjectRoles**(`subjectId`: `string`, `opts?`: [`IReadOptions`](IReadOptions)): `Promise`\<`TRole`[]\>
 
-Defined in: [packages/duck-iam/src/core/types/adapter.ts:129](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/adapter.ts#L129)
+Defined in: [packages/duck-iam/src/core/types/adapter.ts:174](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/adapter.ts#L174)
 
-Returns the subject's GLOBAL (unscoped) role IDs.
+Returns the subject's GLOBAL (unscoped) role IDs, of the grants live at a clock read before the query: from
+`startsAt`, inclusive, to `expiresAt`, exclusive.
 SECURITY: never collapse scoped assignments into this list; surface them via [IamAdapter.ISubjectStore.getSubjectScopedRoles](#getsubjectscopedroles).
 
 #### Parameters
@@ -160,9 +181,12 @@ SECURITY: never collapse scoped assignments into this list; surface them via [Ia
 
 > `optional` **getSubjectScopedRoles**(`subjectId`: `string`, `opts?`: [`IReadOptions`](IReadOptions)): `Promise`\<[`IScopedRole`](../../IamRequest/interfaces/IScopedRole)\<`TRole`, `TScope`\>[]\>
 
-Defined in: [packages/duck-iam/src/core/types/adapter.ts:131](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/adapter.ts#L131)
+Defined in: [packages/duck-iam/src/core/types/adapter.ts:181](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/adapter.ts#L181)
 
-Scoped role assignments. Optional - only when multi-tenant scoped roles are in use.
+Scoped role assignments, each with the attributes stored on its grant. Optional - only when multi-tenant scoped
+roles are in use.
+SECURITY: only the grants live at a clock read before the query, as [ISubjectStore.getSubjectRoles](#getsubjectroles)
+answers. The engine reads no window off an entry, so an ended scoped grant answered here keeps granting.
 
 #### Parameters
 
@@ -184,9 +208,18 @@ Scoped role assignments. Optional - only when multi-tenant scoped roles are in u
 
 > **revokeRole**(`subjectId`: `string`, `roleId`: `TRole`, `scope?`: `TScope`, `opts?`: [`IRevokeOptions`](IRevokeOptions)): `Promise`\<`void`\>
 
-Defined in: [packages/duck-iam/src/core/types/adapter.ts:138](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/adapter.ts#L138)
+Defined in: [packages/duck-iam/src/core/types/adapter.ts:199](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/adapter.ts#L199)
 
-Revokes a role, optionally within a scope. `opts.actor` is advisory; see [IRevokeOptions](IRevokeOptions).
+Revokes a role at `scope`, or with no `scope` at every scope. `opts.actor` is advisory; see [IRevokeOptions](IRevokeOptions).
+SECURITY: with no `scope`, every grant of the role goes, the scoped ones too, not the unscoped grant alone. The
+admin router's revoke and an offboarding pass no scope to mean everywhere, and an adapter that took only the
+unscoped row left every org grant granting. No form removes the unscoped grant alone. It resolves with nothing, so
+it cannot say whether a grant was there; [ISubjectStore.revokeRoleMany](#revokerolemany) reports which rows it removed.
+A revoke of a grant held under no spelling resolves and removes nothing. One that names no grant held while the
+subject holds one under another spelling of the role or the scope (`Org-1` or `org-1 ` for `org-1`, `Editor` for
+`editor`) should throw `IAM_ENGINE_PARAM_INVALID` with `reason: 'collides'` and remove nothing, as every shipped
+adapter with a store of its own does (`iamRefuseRevokeOfOtherSpelling`); a store whose comparison takes the two
+for one removes the grant instead. Up to 6.0.0 such a revoke resolved, so the caller took the grant for gone.
 
 #### Parameters
 
@@ -216,9 +249,12 @@ Revokes a role, optionally within a scope. `opts.actor` is advisory; see [IRevok
 
 > `optional` **revokeRoleMany**(`rows`: readonly [`IRevokeRow`](IRevokeRow)\<`TRole`, `TScope`\>[]): `Promise`\<readonly `number`[] \| `null`\>
 
-Defined in: [packages/duck-iam/src/core/types/adapter.ts:157](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/adapter.ts#L157)
+Defined in: [packages/duck-iam/src/core/types/adapter.ts:238](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/adapter.ts#L238)
 
-Set-based revoke. See [IamAdapter.ISubjectStore.assignRoleMany](#assignrolemany).
+Set-based revoke; returns the indices of the rows that removed a grant, as
+[IamAdapter.ISubjectStore.assignRoleMany](#assignrolemany) does, and all or nothing to a reader as it is.
+SECURITY: a row with no `scope` removes the role at every scope, as [ISubjectStore.revokeRole](#revokerole) does. A
+delete that matched the row's scope as a value took the unscoped grant alone and left every org grant.
 
 #### Parameters
 
@@ -236,9 +272,10 @@ readonly [`IRevokeRow`](IRevokeRow)\<`TRole`, `TScope`\>[]
 
 > **setSubjectAttributes**(`subjectId`: `string`, `attrs`: [`Attributes`](../../IamPrimitives/type-aliases/Attributes), `opts?`: [`IActorOptions`](IActorOptions)): `Promise`\<`void`\>
 
-Defined in: [packages/duck-iam/src/core/types/adapter.ts:169](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/adapter.ts#L169)
+Defined in: [packages/duck-iam/src/core/types/adapter.ts:260](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/adapter.ts#L260)
 
-Shallow-merges `attrs` into the subject's bag: `null` clears a key, keys absent from `attrs` must be kept.
+Shallow-merges `attrs` into the subject's bag: each key's value replaces the stored one whole, a list or a record
+too, `null` clears a key, and keys absent from `attrs` must be kept.
 `opts.actor` fills the provenance columns where the schema has them.
 
 #### Parameters
@@ -265,10 +302,20 @@ Shallow-merges `attrs` into the subject's bag: `null` clears a key, keys absent 
 
 > `optional` **updateAssignmentScope**(`subjectId`: `string`, `roleId`: `TRole`, `fromScope`: `TScope` \| `undefined`, `toScope`: `TScope` \| `undefined`, `actor?`: `string`): `Promise`\<`boolean`\>
 
-Defined in: [packages/duck-iam/src/core/types/adapter.ts:143](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/adapter.ts#L143)
+Defined in: [packages/duck-iam/src/core/types/adapter.ts:214](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/adapter.ts#L214)
 
-Moves a `(subjectId, roleId, fromScope)` assignment to `toScope` in one write. Returns `false` when none matches,
-and the engine then writes nothing. An adapter with no in-place update omits it: the engine revokes and assigns.
+Moves a `(subjectId, roleId, fromScope)` assignment to `toScope` in one write, keeping its `startsAt`, `expiresAt`
+and attributes. An adapter with no in-place update omits it: the engine grants at the new scope, then revokes at
+the old one.
+SECURITY: the move must be all or nothing to a reader, as one statement or one transaction is: a check during it
+sees the grant at one scope, never at neither. An adapter that cannot promise that leaves the method out.
+When the subject already holds the role at `toScope` on the same terms, the source row goes and the held one
+stays; on other terms, it throws `IAM_ASSIGN_GRANT_HELD` and writes nothing. `''` and `'*'` as `toScope` throw
+`IAM_SCOPE_INVALID`.
+SECURITY: `false` means no row was moved or deleted, judged by what the write touched, not by a read before it,
+and the engine then writes nothing and sends no event. An adapter that cannot find the row, such as one that
+cannot tell an unscoped row from a scoped one, throws: `false` there tells the engine the grant is not held, and
+the move is reported applied while the grant stays where it was.
 
 #### Parameters
 

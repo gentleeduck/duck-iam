@@ -1,14 +1,18 @@
 ---
 title: "Function: iamScopeCovers()"
-description: "Whether a scope a role or permission declares reaches a request at requestScope. 'flat' is exact match; 'hierarchical' also covers descendants, as scopeAncestors does for assignments."
+description: "Whether a scope a role or permission declares reaches a request at requestScope. 'flat' is exact match; 'hierarchical' also covers descendants, as scopeAncestors does for assignments, so '' covers '' alone. A declared '*' covers every scope. NOTE: not how the engine reads a grant. A grant is held at its own scope, and under 'hierarchical' below it too: one stored at '*' is held at the scope '*' alone, and one at '' nowhere. An app's own reach check for a grant must not use this."
 ---
 
 > **iamScopeCovers**(`declared`: `string`, `requestScope`: `string` \| `undefined`, `scopeMode`: `"flat"` \| `"hierarchical"`): `boolean`
 
-Defined in: [packages/duck-iam/src/core/engine/engine.libs.ts:861](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.libs.ts#L861)
+Defined in: [packages/duck-iam/src/core/engine/engine.libs.ts:1904](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.libs.ts#L1904)
 
 Whether a scope a role or permission declares reaches a request at `requestScope`.
-`'flat'` is exact match; `'hierarchical'` also covers descendants, as [scopeAncestors](iamScopeAncestors) does for assignments.
+`'flat'` is exact match; `'hierarchical'` also covers descendants, as [scopeAncestors](iamScopeAncestors) does for assignments, so
+`''` covers `''` alone. A declared `'*'` covers every scope.
+NOTE: not how the engine reads a grant. A grant is held at its own scope, and under `'hierarchical'` below it too: one
+stored at `'*'` is held at the scope `'*'` alone, and one at `''` nowhere. An app's own reach check for a grant must
+not use this.
 
 ## Parameters
 
@@ -27,4 +31,9 @@ Whether a scope a role or permission declares reaches a request at `requestScope
 ## Returns
 
 `boolean`
+
+## Throws
+
+`IAM_ENGINE_INVALID_CONFIG` for a `scopeMode` that is neither `'flat'` nor `'hierarchical'`, as the engine's
+config does. A misspelt `'Hierarchical'` was read as flat.
 

@@ -3,7 +3,7 @@ title: "Interface: IPolicyTrace"
 description: "Trace of a single policy evaluation: targets, rule traces, combiner result."
 ---
 
-Defined in: [packages/duck-iam/src/core/explain/explain.types.ts:116](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/explain/explain.types.ts#L116)
+Defined in: [packages/duck-iam/src/core/explain/explain.types.ts:126](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/explain/explain.types.ts#L126)
 
 Trace of a single policy evaluation: targets, rule traces, combiner result.
 
@@ -27,7 +27,18 @@ const policy: Explain.IPolicyTrace = {
 
 > `readonly` **algorithm**: [`CombiningAlgorithm`](../../AccessControl/type-aliases/CombiningAlgorithm)
 
-Defined in: [packages/duck-iam/src/core/explain/explain.types.ts:119](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/explain/explain.types.ts#L119)
+Defined in: [packages/duck-iam/src/core/explain/explain.types.ts:129](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/explain/explain.types.ts#L129)
+
+***
+
+### applicable?
+
+> `readonly` `optional` **applicable?**: `boolean`
+
+Defined in: [packages/duck-iam/src/core/explain/explain.types.ts:135](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/explain/explain.types.ts#L135)
+
+`false` when the policy has no say in the request (NotApplicable), as on the decision: its targets missed, or no
+rule is about the action and resource. The combine passes over it, and its `result` is no vote.
 
 ***
 
@@ -35,7 +46,7 @@ Defined in: [packages/duck-iam/src/core/explain/explain.types.ts:119](https://gi
 
 > `readonly` `optional` **decidingRule?**: [`IRule`](../../AccessControl/interfaces/IRule)\<`string`, `string`\>
 
-Defined in: [packages/duck-iam/src/core/explain/explain.types.ts:125](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/explain/explain.types.ts#L125)
+Defined in: [packages/duck-iam/src/core/explain/explain.types.ts:140](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/explain/explain.types.ts#L140)
 
 ***
 
@@ -43,7 +54,7 @@ Defined in: [packages/duck-iam/src/core/explain/explain.types.ts:125](https://gi
 
 > `readonly` `optional` **decidingRuleId?**: `string`
 
-Defined in: [packages/duck-iam/src/core/explain/explain.types.ts:124](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/explain/explain.types.ts#L124)
+Defined in: [packages/duck-iam/src/core/explain/explain.types.ts:139](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/explain/explain.types.ts#L139)
 
 ***
 
@@ -51,7 +62,7 @@ Defined in: [packages/duck-iam/src/core/explain/explain.types.ts:124](https://gi
 
 > `readonly` **policyId**: `string`
 
-Defined in: [packages/duck-iam/src/core/explain/explain.types.ts:117](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/explain/explain.types.ts#L117)
+Defined in: [packages/duck-iam/src/core/explain/explain.types.ts:127](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/explain/explain.types.ts#L127)
 
 ***
 
@@ -59,7 +70,7 @@ Defined in: [packages/duck-iam/src/core/explain/explain.types.ts:117](https://gi
 
 > `readonly` **policyName**: `string`
 
-Defined in: [packages/duck-iam/src/core/explain/explain.types.ts:118](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/explain/explain.types.ts#L118)
+Defined in: [packages/duck-iam/src/core/explain/explain.types.ts:128](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/explain/explain.types.ts#L128)
 
 ***
 
@@ -67,7 +78,7 @@ Defined in: [packages/duck-iam/src/core/explain/explain.types.ts:118](https://gi
 
 > `readonly` **reason**: `string`
 
-Defined in: [packages/duck-iam/src/core/explain/explain.types.ts:123](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/explain/explain.types.ts#L123)
+Defined in: [packages/duck-iam/src/core/explain/explain.types.ts:138](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/explain/explain.types.ts#L138)
 
 ***
 
@@ -75,7 +86,7 @@ Defined in: [packages/duck-iam/src/core/explain/explain.types.ts:123](https://gi
 
 > `readonly` **result**: [`Effect`](../../AccessControl/type-aliases/Effect)
 
-Defined in: [packages/duck-iam/src/core/explain/explain.types.ts:122](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/explain/explain.types.ts#L122)
+Defined in: [packages/duck-iam/src/core/explain/explain.types.ts:137](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/explain/explain.types.ts#L137)
 
 ***
 
@@ -83,7 +94,7 @@ Defined in: [packages/duck-iam/src/core/explain/explain.types.ts:122](https://gi
 
 > `readonly` **rules**: readonly [`IRuleTrace`](IRuleTrace)[]
 
-Defined in: [packages/duck-iam/src/core/explain/explain.types.ts:121](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/explain/explain.types.ts#L121)
+Defined in: [packages/duck-iam/src/core/explain/explain.types.ts:136](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/explain/explain.types.ts#L136)
 
 ***
 
@@ -91,5 +102,5 @@ Defined in: [packages/duck-iam/src/core/explain/explain.types.ts:121](https://gi
 
 > `readonly` **targetMatch**: `boolean`
 
-Defined in: [packages/duck-iam/src/core/explain/explain.types.ts:120](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/explain/explain.types.ts#L120)
+Defined in: [packages/duck-iam/src/core/explain/explain.types.ts:130](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/explain/explain.types.ts#L130)
 

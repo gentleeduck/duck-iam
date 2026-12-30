@@ -3,7 +3,7 @@ title: "Interface: IPermission"
 description: "One action/resource grant within an IRole; rolesToPolicy() turns each into an ABAC allow rule."
 ---
 
-Defined in: [packages/duck-iam/src/core/types/access-control.ts:192](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/access-control.ts#L192)
+Defined in: [packages/duck-iam/src/core/types/access-control.ts:199](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/access-control.ts#L199)
 
 One action/resource grant within an [IRole](IRole); `rolesToPolicy()` turns each into an ABAC allow rule.
 
@@ -33,7 +33,7 @@ Union of valid scope strings.
 
 > `readonly` **action**: `"*"` \| `TAction`
 
-Defined in: [packages/duck-iam/src/core/types/access-control.ts:198](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/access-control.ts#L198)
+Defined in: [packages/duck-iam/src/core/types/access-control.ts:205](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/access-control.ts#L205)
 
 Action this permission grants, or `'*'` for all.
 
@@ -43,7 +43,7 @@ Action this permission grants, or `'*'` for all.
 
 > `readonly` `optional` **conditions?**: [`IConditionGroup`](../type-aliases/IConditionGroup)
 
-Defined in: [packages/duck-iam/src/core/types/access-control.ts:204](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/access-control.ts#L204)
+Defined in: [packages/duck-iam/src/core/types/access-control.ts:211](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/access-control.ts#L211)
 
 Optional conditions (used by `grantWhen`).
 
@@ -53,7 +53,7 @@ Optional conditions (used by `grantWhen`).
 
 > `readonly` **resource**: `"*"` \| `TResource`
 
-Defined in: [packages/duck-iam/src/core/types/access-control.ts:200](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/access-control.ts#L200)
+Defined in: [packages/duck-iam/src/core/types/access-control.ts:207](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/access-control.ts#L207)
 
 Resource this permission applies to, or `'*'` for all.
 
@@ -63,7 +63,7 @@ Resource this permission applies to, or `'*'` for all.
 
 > `readonly` `optional` **scope?**: `"*"` \| `TScope`
 
-Defined in: [packages/duck-iam/src/core/types/access-control.ts:202](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/access-control.ts#L202)
+Defined in: [packages/duck-iam/src/core/types/access-control.ts:209](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/access-control.ts#L209)
 
 Optional scope restriction.
 

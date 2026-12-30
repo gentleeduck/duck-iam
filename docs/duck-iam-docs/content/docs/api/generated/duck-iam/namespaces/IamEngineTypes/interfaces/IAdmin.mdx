@@ -3,7 +3,7 @@ title: "Interface: IAdmin"
 description: "engine.admin: manages policies, roles and subject data. Every write invalidates the caches it affects."
 ---
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:53](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L53)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:54](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L54)
 
 `engine.admin`: manages policies, roles and subject data. Every write invalidates the caches it affects.
 
@@ -39,10 +39,12 @@ Union of valid scope strings.
 
 > **assignRole**(`subjectId`: `string`, `roleId`: `TRole`, `scope?`: `TScope`, `opts?`: [`IAssignOptions`](../../IamAdapter/interfaces/IAssignOptions)): `Promise`\<`void`\>
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:77](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L77)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:80](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L80)
 
-Grants a role; invalidates the subject and emits `role.assigned`.
+Grants a role; clears every cached subject, here and on the peers, and emits `role.assigned`.
 `opts` holds temporal bounds, attributes and `actor`, which reaches a provenance column (drizzle `created_by`).
+NOTE: every subject, not only `subjectId`, after any write to a subject's grants or attributes: a store whose id
+column ignores case may apply the write to another spelling of the id.
 
 #### Parameters
 
@@ -72,10 +74,15 @@ Grants a role; invalidates the subject and emits `role.assigned`.
 
 > **assignRoles**(`rows`: readonly [`IAssignRow`](../type-aliases/IAssignRow)\<`TRole`, `TScope`\>[]): `Promise`\<[`Result`](../../Batch/type-aliases/Result)\<[`IAssignRow`](../type-aliases/IAssignRow)\<`TRole`, `TScope`\>, [`Change`](../../Batch/type-aliases/Change)\>\>
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:98](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L98)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:112](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L112)
 
 Grants many triples: one statement via [IamAdapter.ISubjectStore.assignRoleMany](../../IamAdapter/interfaces/ISubjectStore#assignrolemany), else one call each.
 All rows are validated before any write. Every row is `ok`; `value.changed` says whether it was new.
+NOTE: a batch is whole to a check only in one statement or inside one `withTransaction`. Written one row after
+another, a check in between could see a grant without the ban beside it, so where the adapter has no
+one-statement form, a batch that gives one subject more than one role is refused outside a transaction, before
+any write. Run it in `withTransaction`, or make one call per role. Rows for different subjects, and rows of one
+role at several scopes, are written one after another as given.
 
 #### Parameters
 
@@ -87,13 +94,17 @@ readonly [`IAssignRow`](../type-aliases/IAssignRow)\<`TRole`, `TScope`\>[]
 
 `Promise`\<[`Result`](../../Batch/type-aliases/Result)\<[`IAssignRow`](../type-aliases/IAssignRow)\<`TRole`, `TScope`\>, [`Change`](../../Batch/type-aliases/Change)\>\>
 
+#### Throws
+
+IAM_ENGINE_BATCH_NOT_ATOMIC naming the subject, as above.
+
 ***
 
 ### deletePolicy()
 
 > **deletePolicy**(`id`: `string`, `opts?`: [`IActorOptions`](IActorOptions)): `Promise`\<`void`\>
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:64](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L64)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:65](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L65)
 
 Invalidates the policy cache; emits `policy.deleted`.
 
@@ -117,7 +128,7 @@ Invalidates the policy cache; emits `policy.deleted`.
 
 > **deleteRole**(`id`: `string`, `opts?`: [`IActorOptions`](IActorOptions)): `Promise`\<`void`\>
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:71](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L71)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:72](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L72)
 
 Invalidates role + subject caches keyed on `id`; emits `role.deleted`.
 
@@ -141,7 +152,7 @@ Invalidates role + subject caches keyed on `id`; emits `role.deleted`.
 
 > **export**(): `Promise`\<[`ISnapshot`](ISnapshot)\<`TAction`, `TResource`, `TRole`, `TScope`\>\>
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:121](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L121)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:147](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L147)
 
 Exports policies and roles for promotion, review or backup.
 Subjects and assignments are excluded: they are per-environment user data most adapters cannot enumerate cheaply.
@@ -156,7 +167,7 @@ Subjects and assignments are excluded: they are per-environment user data most a
 
 > **getAttributes**(`subjectId`: `string`): `Promise`\<[`Attributes`](../../IamPrimitives/type-aliases/Attributes)\>
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:115](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L115)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:141](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L141)
 
 #### Parameters
 
@@ -174,7 +185,7 @@ Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:115](https://gith
 
 > **getPolicy**(`id`: `string`): `Promise`\<[`IPolicy`](../../AccessControl/interfaces/IPolicy)\<`TAction`, `TResource`, `TRole`\> \| `null`\>
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:60](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L60)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:61](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L61)
 
 #### Parameters
 
@@ -192,7 +203,7 @@ Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:60](https://githu
 
 > **getRole**(`id`: `string`): `Promise`\<[`IRole`](../../AccessControl/interfaces/IRole)\<`TAction`, `TResource`, `TRole`, `TScope`\> \| `null`\>
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:67](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L67)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:68](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L68)
 
 #### Parameters
 
@@ -210,10 +221,11 @@ Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:67](https://githu
 
 > **import**(`snapshot`: [`ISnapshot`](ISnapshot)\<`TAction`, `TResource`, `TRole`, `TScope`\>, `options?`: [`IImportOptions`](IImportOptions), `opts?`: [`IActorOptions`](IActorOptions)): `Promise`\<[`IImportResult`](IImportResult)\>
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:134](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L134)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:161](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L161)
 
 Imports a snapshot: `'merge'` (default) upserts; `'replace'` also deletes policies and roles not in it.
-The version, every row, and every id the adapter's `assertWritableId` refuses are checked before any write, and
+The version, every row, and every id and row the adapter's `assertWritableId` and `assertWritableRow` refuse are
+checked before any write, a refusal naming the row by its place, such as `policies[37]`, and
 a stored policy the adapter cannot read stops either mode there, as a stored role does in `'replace'`. A
 store that fails partway keeps the rows before. What can only take access away is written first and what can
 only add it last, so when at most one write can do both, what is left allows nothing that neither the old rows
@@ -247,7 +259,7 @@ outside them.
 
 > **invalidateSubjects**(`subjectIds`: readonly `string`[]): `void`
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:111](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L111)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:134](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L134)
 
 Invalidate several subjects at once. Duplicate ids are collapsed.
 
@@ -267,7 +279,7 @@ readonly `string`[]
 
 > **listPolicies**(): `Promise`\<[`IPolicy`](../../AccessControl/interfaces/IPolicy)\<`TAction`, `TResource`, `TRole`\>[]\>
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:59](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L59)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:60](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L60)
 
 #### Returns
 
@@ -279,7 +291,7 @@ Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:59](https://githu
 
 > **listRoles**(): `Promise`\<[`IRole`](../../AccessControl/interfaces/IRole)\<`TAction`, `TResource`, `TRole`, `TScope`\>[]\>
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:66](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L66)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:67](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L67)
 
 #### Returns
 
@@ -291,10 +303,15 @@ Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:66](https://githu
 
 > **moveRoleScopes**(`rows`: readonly [`IMoveRow`](IMoveRow)\<`TRole`, `TScope`\>[]): `Promise`\<[`Result`](../../Batch/type-aliases/Result)\<[`IMoveRow`](IMoveRow)\<`TRole`, `TScope`\>, `void`\>\>
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:109](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L109)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:132](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L132)
 
-Moves many assignments, one [IamEngineTypes.IAdmin.updateAssignmentScope](#updateassignmentscope) per row.
-A row fails only by throwing; every row that returns is reported applied.
+Moves many assignments, as [IamEngineTypes.IAdmin.updateAssignmentScope](#updateassignmentscope) does each, refusing the batch
+before any write when a role is not stored. No store moves a batch in one statement, so outside a transaction a
+batch that moves more than one role of a subject is refused before any write; run it in `withTransaction`, or
+make one call per role. Moved as two writes, every new grant is written first, then every old one is taken, so a
+check in between sees, at each scope, what the subject held before and after together; an add that fails takes
+back the ones before it, and after any other failure nothing is written again and the error lists every move not
+done, one held at neither scope marked `heldAtNeither`. A row fails only by throwing; every row that returns is reported applied.
 
 #### Parameters
 
@@ -306,15 +323,22 @@ readonly [`IMoveRow`](IMoveRow)\<`TRole`, `TScope`\>[]
 
 `Promise`\<[`Result`](../../Batch/type-aliases/Result)\<[`IMoveRow`](IMoveRow)\<`TRole`, `TScope`\>, `void`\>\>
 
+#### Throws
+
+IAM_ENGINE_SCOPE_MOVE_FAILED with reason `'not-atomic'` and the subject, as above.
+
 ***
 
 ### revokeRole()
 
 > **revokeRole**(`subjectId`: `string`, `roleId`: `TRole`, `scope?`: `TScope`, `opts?`: [`IRevokeOptions`](../../IamAdapter/interfaces/IRevokeOptions)): `Promise`\<`void`\>
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:82](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L82)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:88](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L88)
 
-Revokes a role; invalidates the subject and emits `role.revoked`.
+Revokes a role; clears every cached subject, as [IamEngineTypes.IAdmin.assignRole](#assignrole) does, and emits
+`role.revoked`. A revoke under another spelling of a grant the subject holds, as `Org-1` for `org-1`, throws the
+adapter's `IAM_ENGINE_PARAM_INVALID` (`reason: 'collides'`) and removes nothing; a revoke of a grant held under no
+spelling resolves.
 NOTE: the row is hard-deleted, so without [IHooks.onMutation](IHooks#onmutation) a revocation leaves no record.
 
 #### Parameters
@@ -345,9 +369,10 @@ NOTE: the row is hard-deleted, so without [IHooks.onMutation](IHooks#onmutation)
 
 > **revokeRoles**(`rows`: readonly [`IRevokeRow`](../type-aliases/IRevokeRow)\<`TRole`, `TScope`\>[]): `Promise`\<[`Result`](../../Batch/type-aliases/Result)\<[`IRevokeRow`](../type-aliases/IRevokeRow)\<`TRole`, `TScope`\>, [`Change`](../../Batch/type-aliases/Change)\>\>
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:102](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L102)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:119](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L119)
 
-Revokes many triples, each with an optional `opts.actor`. See [IamEngineTypes.IAdmin.assignRoles](#assignroles).
+Revokes many triples, each with an optional `opts.actor`. See [IamEngineTypes.IAdmin.assignRoles](#assignroles), whose
+refusal of a batch that gives one subject more than one role holds here too, with `revokeRoleMany`.
 
 #### Parameters
 
@@ -365,7 +390,7 @@ readonly [`IRevokeRow`](../type-aliases/IRevokeRow)\<`TRole`, `TScope`\>[]
 
 > **savePolicy**(`policy`: [`IPolicy`](../../AccessControl/interfaces/IPolicy)\<`TAction`, `TResource`, `TRole`\>, `opts?`: [`IActorOptions`](IActorOptions)): `Promise`\<`void`\>
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:62](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L62)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:63](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L63)
 
 Invalidates the policy cache; emits `policy.saved`.
 
@@ -389,7 +414,7 @@ Invalidates the policy cache; emits `policy.saved`.
 
 > **saveRole**(`role`: [`IRole`](../../AccessControl/interfaces/IRole)\<`TAction`, `TResource`, `TRole`, `TScope`\>, `opts?`: [`IActorOptions`](IActorOptions)): `Promise`\<`void`\>
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:69](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L69)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:70](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L70)
 
 Invalidates role + subject caches keyed on `role.id`; emits `role.saved`.
 
@@ -413,9 +438,10 @@ Invalidates role + subject caches keyed on `role.id`; emits `role.saved`.
 
 > **setAttributes**(`subjectId`: `string`, `attrs`: [`Attributes`](../../IamPrimitives/type-aliases/Attributes), `opts?`: [`IActorOptions`](IActorOptions)): `Promise`\<`void`\>
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:114](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L114)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:140](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L140)
 
-Merges into the subject's attributes; invalidates the subject and emits `attributes.set` (keys only).
+Merges into the subject's attributes; clears every cached subject, as [IamEngineTypes.IAdmin.assignRole](#assignrole)
+does, and emits `attributes.set` (keys only).
 
 #### Parameters
 
@@ -441,10 +467,11 @@ Merges into the subject's attributes; invalidates the subject and emits `attribu
 
 > **updateAssignmentScope**(`subjectId`: `string`, `roleId`: `TRole`, `fromScope`: `TScope` \| `undefined`, `toScope`: `TScope` \| `undefined`, `actor?`: `string`): `Promise`\<`void`\>
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:87](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L87)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:95](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L95)
 
-Moves an assignment from `fromScope` to `toScope`, in place when the adapter can, else by revoke + assign.
-A grant not held at `fromScope` is left alone.
+Moves an assignment from `fromScope` to `toScope`, in place when the adapter can, else as two writes: the grant
+at `toScope` first, then the one at `fromScope` taken. Between the two a check at each scope sees what the
+subject held before and after together. A grant not held at `fromScope` is left alone.
 
 #### Parameters
 
@@ -471,4 +498,8 @@ A grant not held at `fromScope` is left alone.
 #### Returns
 
 `Promise`\<`void`\>
+
+#### Throws
+
+IAM_ENGINE_SCOPE_MOVE_FAILED when the two writes are refused or fail; its `reason` says what is held.
 

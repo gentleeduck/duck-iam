@@ -5,7 +5,7 @@ description: "Resolves a dot-path field against an IamRequest.IAccessRequest. SE
 
 > **resolve**(`request`: [`IAccessRequest`](../duck-iam/namespaces/IamRequest/interfaces/IAccessRequest), `path`: `string`, `caches?`: \{ `path?`: `Map`\<`string`, `string`[] \| `null`\>; \}): [`AttributeValue`](../duck-iam/namespaces/IamPrimitives/type-aliases/AttributeValue)
 
-Defined in: [packages/duck-iam/src/core/resolve/resolve.ts:103](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/resolve/resolve.ts#L103)
+Defined in: [packages/duck-iam/src/core/resolve/resolve.ts:106](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/resolve/resolve.ts#L106)
 
 Resolves a dot-path field against an [IamRequest.IAccessRequest](../duck-iam/namespaces/IamRequest/interfaces/IAccessRequest).
 SECURITY: reads what an object holds itself, and the getters of its class. Nothing else that is inherited.
@@ -40,5 +40,6 @@ The resolved attribute value, or `null` when the path is invalid, missing or off
 
 ## Throws
 
-`IAM_VALIDATION_FAILED` when the path leads to a value that is inherited.
+`IAM_VALIDATION_FAILED` when the path leads to a value that is inherited, reads below a value that is there
+and is no object, such as text, or finds nothing below a built-in that keeps its data inside, such as a `Map`.
 

@@ -26,9 +26,23 @@ const leaf: Explain.ILeafTrace = {
 
 > `readonly` **actual**: [`AttributeValue`](../../IamPrimitives/type-aliases/AttributeValue)
 
-Defined in: [packages/duck-iam/src/core/explain/explain.types.ts:29](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/explain/explain.types.ts#L29)
+Defined in: [packages/duck-iam/src/core/explain/explain.types.ts:33](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/explain/explain.types.ts#L33)
 
-The left-hand side value resolved from the request.
+The left-hand side value resolved from the request. `null` both when the path holds nothing and when it holds a
+value no condition compares, such as a `Date`, a `bigint` or a record of records; [ILeafTrace.actualKind](#actualkind)
+tells them apart.
+
+***
+
+### actualKind?
+
+> `readonly` `optional` **actualKind?**: `string`
+
+Defined in: [packages/duck-iam/src/core/explain/explain.types.ts:39](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/explain/explain.types.ts#L39)
+
+Set when `actual` is `null` while the request holds a value there that no condition compares: what it is, as
+`'Date'`, `'bigint'`, `'an object'` for a record that holds more than plain values, `'a list'`, or the class of
+an object such as `'Decimal'`.
 
 ***
 
@@ -62,7 +76,7 @@ Defined in: [packages/duck-iam/src/core/explain/explain.types.ts:25](https://git
 
 > `readonly` **result**: `boolean`
 
-Defined in: [packages/duck-iam/src/core/explain/explain.types.ts:30](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/explain/explain.types.ts#L30)
+Defined in: [packages/duck-iam/src/core/explain/explain.types.ts:40](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/explain/explain.types.ts#L40)
 
 ***
 

@@ -3,7 +3,7 @@ title: "Interface: Effects"
 description: "Generated API reference for @gentleduck/iam — Interface: Effects."
 ---
 
-Defined in: [packages/duck-iam/src/core/pending/pending.types.ts:25](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/pending/pending.types.ts#L25)
+Defined in: [packages/duck-iam/src/core/pending/pending.types.ts:27](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/pending/pending.types.ts#L27)
 
 ## Type Parameters
 
@@ -21,7 +21,7 @@ Defined in: [packages/duck-iam/src/core/pending/pending.types.ts:25](https://git
 
 > `readonly` **mutationSize**: `number`
 
-Defined in: [packages/duck-iam/src/core/pending/pending.types.ts:29](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/pending/pending.types.ts#L29)
+Defined in: [packages/duck-iam/src/core/pending/pending.types.ts:31](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/pending/pending.types.ts#L31)
 
 Number of buffered mutation events; not de-duplicated, since each is a distinct history entry.
 
@@ -31,7 +31,7 @@ Number of buffered mutation events; not de-duplicated, since each is a distinct 
 
 > `readonly` **size**: `number`
 
-Defined in: [packages/duck-iam/src/core/pending/pending.types.ts:27](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/pending/pending.types.ts#L27)
+Defined in: [packages/duck-iam/src/core/pending/pending.types.ts:29](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/pending/pending.types.ts#L29)
 
 Number of distinct buffered invalidations. Mutation events are counted by [Pending.Effects.mutationSize](#mutationsize).
 
@@ -41,9 +41,10 @@ Number of distinct buffered invalidations. Mutation events are counted by [Pendi
 
 > **discard**(): `void`
 
-Defined in: [packages/duck-iam/src/core/pending/pending.types.ts:36](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/pending/pending.types.ts#L36)
+Defined in: [packages/duck-iam/src/core/pending/pending.types.ts:42](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/pending/pending.types.ts#L42)
 
-Drops everything buffered - invalidations and mutation events - for an explicit rollback path.
+Drops everything buffered - invalidations and mutation events - for an explicit rollback path. Also clears, on
+the shared engine alone, what the invalidations named, for an engine that read on the transaction's connection.
 
 #### Returns
 
@@ -55,10 +56,11 @@ Drops everything buffered - invalidations and mutation events - for an explicit 
 
 > **flush**(): `Promise`\<`void`\>
 
-Defined in: [packages/duck-iam/src/core/pending/pending.types.ts:34](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/pending/pending.types.ts#L34)
+Defined in: [packages/duck-iam/src/core/pending/pending.types.ts:37](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/pending/pending.types.ts#L37)
 
 Applies buffered invalidations in record order, then emits buffered mutation events; a no-op when empty.
-Failed invalidations stay buffered behind an `AggregateError` for retry; a throwing `onMutation` is only logged.
+Failed invalidations, a failed broadcast included, stay buffered behind an `AggregateError` for retry; a throwing
+`onMutation` is only logged.
 
 #### Returns
 
@@ -70,9 +72,9 @@ Failed invalidations stay buffered behind an `AggregateError` for retry; a throw
 
 > **peek**(): readonly [`Invalidation`](../type-aliases/Invalidation)\<`TRole`\>[]
 
-Defined in: [packages/duck-iam/src/core/pending/pending.types.ts:38](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/pending/pending.types.ts#L38)
+Defined in: [packages/duck-iam/src/core/pending/pending.types.ts:44](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/pending/pending.types.ts#L44)
 
-Inspects the invalidation buffer without draining it.
+Inspects the invalidation buffer without draining it: a copy of each entry.
 
 #### Returns
 
@@ -84,9 +86,9 @@ readonly [`Invalidation`](../type-aliases/Invalidation)\<`TRole`\>[]
 
 > **peekMutations**(): readonly [`IMutationEvent`](../../IamEngineTypes/type-aliases/IMutationEvent)\<`TRole`, `TScope`\>[]
 
-Defined in: [packages/duck-iam/src/core/pending/pending.types.ts:40](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/pending/pending.types.ts#L40)
+Defined in: [packages/duck-iam/src/core/pending/pending.types.ts:46](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/pending/pending.types.ts#L46)
 
-Inspects the mutation-event buffer without draining it.
+Inspects the mutation-event buffer without draining it: a copy of each event.
 
 #### Returns
 

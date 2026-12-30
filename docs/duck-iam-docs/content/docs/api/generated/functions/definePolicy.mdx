@@ -5,7 +5,7 @@ description: "Creates a PolicyBuilder; id doubles as the default name. With crea
 
 > **definePolicy**\<`TAction` *extends* `string` = `string`, `TResource` *extends* `string` = `string`, `TRole` *extends* `string` = `string`, `TScope` *extends* `string` = `string`, `TContext` *extends* `object` = [`IDefaultContext`](../duck-iam/namespaces/DotPath/interfaces/IDefaultContext)\>(`id`: `string`): [`PolicyBuilder`](../classes/PolicyBuilder)\<`TAction`, `TResource`, `TRole`, `TScope`, `TContext`\>
 
-Defined in: [packages/duck-iam/src/core/builder/policy.ts:198](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/policy.ts#L198)
+Defined in: [packages/duck-iam/src/core/builder/policy.ts:209](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/policy.ts#L209)
 
 Creates a [PolicyBuilder](../classes/PolicyBuilder); `id` doubles as the default name.
 With `createIam`, use `access.definePolicy()` for typed actions, resources and roles.
@@ -57,15 +57,17 @@ Shape of the full evaluation context for typed dot-paths.
 ```typescript
 import { definePolicy } from '@gentleduck/iam'
 
+// Writes only while the maintenance flag is off, written as an allow: a check during maintenance, or one that
+// carries no flag, is denied.
 const maintenanceMode = definePolicy('maintenance-mode')
   .name('Maintenance Mode')
-  .desc('Deny all writes when the maintenance flag is active')
+  .desc('Allow writes only when the maintenance flag is off')
   .algorithm('deny-overrides')
-  .rule('deny-writes', r => r
-    .deny()
+  .rule('allow-writes', r => r
+    .allow()
     .on('create', 'update', 'delete')
-    .of('*')
-    .when(w => w.env('maintenanceMode', 'eq', true))
+    .of('post', 'comment')
+    .when(w => w.env('maintenanceMode', 'eq', false))
   )
   .build()
 ```

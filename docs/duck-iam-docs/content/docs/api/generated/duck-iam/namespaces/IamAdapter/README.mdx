@@ -1,10 +1,12 @@
 ---
 title: "IamAdapter"
-description: "The storage contract every adapter implements, plus the types its methods exchange. Type-only. Optional members are capabilities: the engine falls back when an adapter omits one."
+description: "The storage contract every adapter implements, plus the types its methods exchange. Type-only. Optional members are capabilities: the engine falls back when an adapter omits one. SECURITY: every write throws when the store fails it. The engine takes a write that resolves as done: it clears its caches and sends the mutation event, so a revoke that swallowed the error reported a grant gone that still granted."
 ---
 
 The storage contract every adapter implements, plus the types its methods exchange. Type-only.
 Optional members are capabilities: the engine falls back when an adapter omits one.
+SECURITY: every write throws when the store fails it. The engine takes a write that resolves as done: it clears its
+caches and sends the mutation event, so a revoke that swallowed the error reported a grant gone that still granted.
 
 ## Interfaces
 
@@ -12,6 +14,7 @@ Optional members are capabilities: the engine falls back when an adapter omits o
 - [IAdapter](interfaces/IAdapter)
 - [IAssignOptions](interfaces/IAssignOptions)
 - [IAssignRow](interfaces/IAssignRow)
+- [IIdsKeptAsOne](interfaces/IIdsKeptAsOne)
 - [IPolicyStore](interfaces/IPolicyStore)
 - [IReadOptions](interfaces/IReadOptions)
 - [IRevokeOptions](interfaces/IRevokeOptions)
@@ -19,6 +22,7 @@ Optional members are capabilities: the engine falls back when an adapter omits o
 - [IRoleStore](interfaces/IRoleStore)
 - [ISubjectStore](interfaces/ISubjectStore)
 - [ITripleRow](interfaces/ITripleRow)
+- [IWriteOptions](interfaces/IWriteOptions)
 
 ## Type Aliases
 

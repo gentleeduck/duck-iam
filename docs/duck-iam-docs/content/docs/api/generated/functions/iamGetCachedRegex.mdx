@@ -1,16 +1,15 @@
 ---
 title: "Function: iamGetCachedRegex()"
-description: "Compiled regex for pattern, or null when it is invalid or refused by detectCatastrophicRegex. PERF: a hit is re-inserted, so Map order is recency order and eviction is LRU. A refusal is kept beside the cache, so a refused pattern costs the guard once: the slowest take it tens of milliseconds. Past REGEX\\_CACHE\\_MAX refusals, a new one is judged each time it is met."
+description: "getCachedRegex for callers outside the package: a new RegExp with the source and flags of the cached one. SECURITY: the cached object is the one every check through that cache runs. Handed out, compile() rewrote it in place, so a pattern a deny relies on tested another one, which the guard had never judged."
 ---
 
 > **iamGetCachedRegex**(`pattern`: `string`, `cache?`: `Map`\<`string`, `RegExp`\>): `RegExp` \| `null`
 
-Defined in: [packages/duck-iam/src/core/conditions/conditions.libs.ts:326](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/conditions/conditions.libs.ts#L326)
+Defined in: [packages/duck-iam/src/core/conditions/conditions.libs.ts:534](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/conditions/conditions.libs.ts#L534)
 
-Compiled regex for `pattern`, or `null` when it is invalid or refused by [detectCatastrophicRegex](iamDetectCatastrophicRegex).
-PERF: a hit is re-inserted, so Map order is recency order and eviction is LRU. A refusal is kept beside the cache, so
-a refused pattern costs the guard once: the slowest take it tens of milliseconds. Past [REGEX\_CACHE\_MAX](../variables/IAM_REGEX_CACHE_MAX)
-refusals, a new one is judged each time it is met.
+getCachedRegex for callers outside the package: a new `RegExp` with the source and flags of the cached one.
+SECURITY: the cached object is the one every check through that cache runs. Handed out, `compile()` rewrote it in
+place, so a pattern a deny relies on tested another one, which the guard had never judged.
 
 ## Parameters
 
@@ -18,13 +17,9 @@ refusals, a new one is judged each time it is met.
 
 `string`
 
-Regex source.
-
 ### cache?
 
-`Map`\<`string`, `RegExp`\> = `regexCache`
-
-Per-Engine cache that isolates tenants; defaults to the process-wide `regexCache`.
+`Map`\<`string`, `RegExp`\>
 
 ## Returns
 

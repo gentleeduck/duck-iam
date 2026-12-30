@@ -5,7 +5,7 @@ description: "Resolves a $-prefixed reference (e.g. $subject.id) against the req
 
 > **iamResolveValue**(`req`: [`IAccessRequest`](../duck-iam/namespaces/IamRequest/interfaces/IAccessRequest), `value`: [`AttributeValue`](../duck-iam/namespaces/IamPrimitives/type-aliases/AttributeValue), `caches?`: \{ `path?`: `Map`\<`string`, `string`[] \| `null`\>; \}): [`AttributeValue`](../duck-iam/namespaces/IamPrimitives/type-aliases/AttributeValue)
 
-Defined in: [packages/duck-iam/src/core/conditions/conditions.libs.ts:679](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/conditions/conditions.libs.ts#L679)
+Defined in: [packages/duck-iam/src/core/conditions/conditions.libs.ts:1037](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/conditions/conditions.libs.ts#L1037)
 
 Resolves a `$`-prefixed reference (e.g. `$subject.id`) against the request; other values pass through unchanged. A
 reference whose path has an empty segment, such as `$resource.attributes.tenant.`, resolves to nothing.

@@ -1,0 +1,28 @@
+---
+title: "Type Alias: ListValue"
+description: "An element of the list in() takes for the field at P: the field's own value, or an element of it when the field holds a list. Unlike FieldValue it offers no DollarPaths: a list is compared element by element as given, so '$resource.attributes.tier' in it is that text, never the value it names. Any IamPrimitives.Scalar when the context does not say what the field holds."
+---
+
+> **ListValue**\<`TContext`, `P` *extends* `string`\> = `ListElement`\<[`PathValue`](PathValue)\<`RequestContext`\<`TContext`\>, `P`\>\>
+
+Defined in: [packages/duck-iam/src/core/types/dot-path.ts:126](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/dot-path.ts#L126)
+
+An element of the list `in()` takes for the field at `P`: the field's own value, or an element of it when the field
+holds a list. Unlike [FieldValue](FieldValue) it offers no [DollarPaths](DollarPaths): a list is compared element by element as
+given, so `'$resource.attributes.tier'` in it is that text, never the value it names. Any
+[IamPrimitives.Scalar](../../IamPrimitives/type-aliases/Scalar) when the context does not say what the field holds.
+
+## Type Parameters
+
+### TContext
+
+`TContext`
+
+The full evaluation context type.
+
+### P
+
+`P` *extends* `string`
+
+A dot-separated path string.
+

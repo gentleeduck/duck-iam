@@ -1,13 +1,14 @@
 ---
 title: "Type Alias: FlexibleDotPaths"
-description: "Context-wide path: typed paths only when closed; accepts string when an open attribute bag is present."
+description: "Context-wide path: typed paths only when closed; accepts string when an open attribute bag is present. Paths follow what a request carries: a resourceAttributes map's keys are offered under resource.attributes."
 ---
 
-> **FlexibleDotPaths**\<`T`\> = `true` *extends* `HasOpenIndex`\<`T`\> ? [`DotPaths`](DotPaths)\<`T`\> \| `string` & \{ \} : [`DotPaths`](DotPaths)\<`T`\>
+> **FlexibleDotPaths**\<`T`\> = `true` *extends* `HasOpenIndex`\<`RequestContext`\<`T`\>\> ? [`DotPaths`](DotPaths)\<`RequestContext`\<`T`\>\> \| `string` & \{ \} : [`DotPaths`](DotPaths)\<`RequestContext`\<`T`\>\>
 
-Defined in: [packages/duck-iam/src/core/types/dot-path.ts:65](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/dot-path.ts#L65)
+Defined in: [packages/duck-iam/src/core/types/dot-path.ts:66](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/dot-path.ts#L66)
 
-Context-wide path: typed paths only when closed; accepts `string` when an open attribute bag is present.
+Context-wide path: typed paths only when closed; accepts `string` when an open attribute bag is present. Paths
+follow what a request carries: a `resourceAttributes` map's keys are offered under `resource.attributes`.
 
 ## Type Parameters
 

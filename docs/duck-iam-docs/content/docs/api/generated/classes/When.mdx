@@ -3,7 +3,7 @@ title: "Class: When"
 description: "Chainable condition builder passed to RuleBuilder.when, RuleBuilder.whenAny and RoleBuilder.grantWhen. buildAll/buildAny/buildNone emit the AND/OR/NOT group."
 ---
 
-Defined in: [packages/duck-iam/src/core/builder/when.ts:51](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L51)
+Defined in: [packages/duck-iam/src/core/builder/when.ts:59](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L59)
 
 Chainable condition builder passed to `RuleBuilder.when`, `RuleBuilder.whenAny` and
 `RoleBuilder.grantWhen`. `buildAll`/`buildAny`/`buildNone` emit the AND/OR/NOT group.
@@ -84,7 +84,7 @@ Resource narrowed by the parent `RuleBuilder.of()` (typed `resourceAttr`)
 
 > **and**(`fn`: [`WhenGroupFn`](../type-aliases/WhenGroupFn)\<`TAction`, `TResource`, `TRole`, `TScope`, `TContext`, `TActiveResource`\>): `this`
 
-Defined in: [packages/duck-iam/src/core/builder/when.ts:281](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L281)
+Defined in: [packages/duck-iam/src/core/builder/when.ts:340](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L340)
 
 Appends a nested AND group as a single item.
 
@@ -110,7 +110,7 @@ w.and(a => a.attr('tier', 'eq', 'premium').env('region', 'eq', 'us'))
 
 > **attr**\<`K` *extends* `string`\>(`path`: `K`, `op`: [`Operator`](../duck-iam/namespaces/AccessControl/type-aliases/Operator), `value?`: [`FlexibleDollarPaths`](../duck-iam/namespaces/DotPath/type-aliases/FlexibleDollarPaths)\<`TContext`\> \| [`ConditionValue`](../duck-iam/namespaces/DotPath/type-aliases/ConditionValue)\<`TContext`, [`AttrValue`](../duck-iam/namespaces/DotPath/type-aliases/AttrValue)\<[`SubjectAttrShape`](../duck-iam/namespaces/DotPath/type-aliases/SubjectAttrShape)\<`TContext`\>, `K`\>\>): `this`
 
-Defined in: [packages/duck-iam/src/core/builder/when.ts:207](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L207)
+Defined in: [packages/duck-iam/src/core/builder/when.ts:255](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L255)
 
 Asserts on `subject.attributes.<path>`.
 
@@ -150,7 +150,7 @@ w.attr('department', 'eq', 'engineering') // subject.attributes.department == 'e
 
 > **buildAll**(): \{ `all`: readonly ([`IConditionGroup`](../duck-iam/namespaces/AccessControl/type-aliases/IConditionGroup) \| [`ICondition`](../duck-iam/namespaces/AccessControl/interfaces/ICondition))[]; \}
 
-Defined in: [packages/duck-iam/src/core/builder/when.ts:310](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L310)
+Defined in: [packages/duck-iam/src/core/builder/when.ts:369](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L369)
 
 Emits a copy of the conditions as `{ all }` (AND); used by `when()` and `grantWhen()`.
 
@@ -168,7 +168,7 @@ Emits a copy of the conditions as `{ all }` (AND); used by `when()` and `grantWh
 
 > **buildAny**(): \{ `any`: readonly ([`IConditionGroup`](../duck-iam/namespaces/AccessControl/type-aliases/IConditionGroup) \| [`ICondition`](../duck-iam/namespaces/AccessControl/interfaces/ICondition))[]; \}
 
-Defined in: [packages/duck-iam/src/core/builder/when.ts:315](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L315)
+Defined in: [packages/duck-iam/src/core/builder/when.ts:374](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L374)
 
 Emits a copy of the conditions as `{ any }` (OR), as `RuleBuilder.whenAny` does.
 
@@ -186,7 +186,7 @@ Emits a copy of the conditions as `{ any }` (OR), as `RuleBuilder.whenAny` does.
 
 > **buildNone**(): \{ `none`: readonly ([`IConditionGroup`](../duck-iam/namespaces/AccessControl/type-aliases/IConditionGroup) \| [`ICondition`](../duck-iam/namespaces/AccessControl/interfaces/ICondition))[]; \}
 
-Defined in: [packages/duck-iam/src/core/builder/when.ts:320](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L320)
+Defined in: [packages/duck-iam/src/core/builder/when.ts:379](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L379)
 
 Emits a copy of the conditions as `{ none }` (NOT), as [When.not](#not) does.
 
@@ -204,7 +204,7 @@ Emits a copy of the conditions as `{ none }` (NOT), as [When.not](#not) does.
 
 > **check**\<`P`\>(`field`: `P`, `op`: [`Operator`](../duck-iam/namespaces/AccessControl/type-aliases/Operator), `value?`: [`FlexibleDollarPaths`](../duck-iam/namespaces/DotPath/type-aliases/FlexibleDollarPaths)\<`TContext`\> \| [`FieldValue`](../duck-iam/namespaces/DotPath/type-aliases/FieldValue)\<`TContext`, `P`\>): `this`
 
-Defined in: [packages/duck-iam/src/core/builder/when.ts:72](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L72)
+Defined in: [packages/duck-iam/src/core/builder/when.ts:95](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L95)
 
 Appends a raw condition. `field` is a typed dot-path into `TContext`; `value` is inferred from it, except that
 any string is accepted, since it may be a `$`-path. Omit `value` for `exists`.
@@ -247,7 +247,7 @@ w.check('subject.attributes.age', 'eq', 30)          // ERROR if 'age' not in ty
 
 > **contains**\<`P`\>(`field`: `P`, `value`: `string`): `this`
 
-Defined in: [packages/duck-iam/src/core/builder/when.ts:109](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L109)
+Defined in: [packages/duck-iam/src/core/builder/when.ts:134](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L134)
 
 Asserts the array at `field` contains `value`, e.g. `w.contains('subject.roles', 'admin')`.
 
@@ -277,7 +277,7 @@ Asserts the array at `field` contains `value`, e.g. `w.contains('subject.roles',
 
 > **env**\<`K` *extends* `string`\>(`path`: `K`, `op`: [`Operator`](../duck-iam/namespaces/AccessControl/type-aliases/Operator), `value?`: [`FlexibleDollarPaths`](../duck-iam/namespaces/DotPath/type-aliases/FlexibleDollarPaths)\<`TContext`\> \| [`ConditionValue`](../duck-iam/namespaces/DotPath/type-aliases/ConditionValue)\<`TContext`, [`AttrValue`](../duck-iam/namespaces/DotPath/type-aliases/AttrValue)\<[`EnvAttrShape`](../duck-iam/namespaces/DotPath/type-aliases/EnvAttrShape)\<`TContext`\>, `K`\>\>): `this`
 
-Defined in: [packages/duck-iam/src/core/builder/when.ts:245](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L245)
+Defined in: [packages/duck-iam/src/core/builder/when.ts:295](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L295)
 
 Asserts on `environment.<path>`, e.g. a time window.
 
@@ -317,7 +317,7 @@ w.env('hour', 'gte', 9).env('hour', 'lte', 17) // environment.hour >= 9 AND envi
 
 > **eq**\<`P`\>(`field`: `P`, `value`: [`FlexibleDollarPaths`](../duck-iam/namespaces/DotPath/type-aliases/FlexibleDollarPaths)\<`TContext`\> \| [`FieldValue`](../duck-iam/namespaces/DotPath/type-aliases/FieldValue)\<`TContext`, `P`\>): `this`
 
-Defined in: [packages/duck-iam/src/core/builder/when.ts:82](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L82)
+Defined in: [packages/duck-iam/src/core/builder/when.ts:105](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L105)
 
 Asserts `field == value`.
 
@@ -347,7 +347,7 @@ Asserts `field == value`.
 
 > **exists**\<`P`\>(`field`: `P`): `this`
 
-Defined in: [packages/duck-iam/src/core/builder/when.ts:115](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L115)
+Defined in: [packages/duck-iam/src/core/builder/when.ts:140](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L140)
 
 Asserts `field` is defined and non-null.
 
@@ -373,7 +373,7 @@ Asserts `field` is defined and non-null.
 
 > **gt**\<`P`\>(`field`: `P`, `value`: `number`): `this`
 
-Defined in: [packages/duck-iam/src/core/builder/when.ts:121](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L121)
+Defined in: [packages/duck-iam/src/core/builder/when.ts:146](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L146)
 
 Asserts `field > value`.
 
@@ -403,7 +403,7 @@ Asserts `field > value`.
 
 > **gte**\<`P`\>(`field`: `P`, `value`: `number`): `this`
 
-Defined in: [packages/duck-iam/src/core/builder/when.ts:127](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L127)
+Defined in: [packages/duck-iam/src/core/builder/when.ts:152](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L152)
 
 Asserts `field >= value`.
 
@@ -431,11 +431,14 @@ Asserts `field >= value`.
 
 ### in()
 
-> **in**\<`P`\>(`field`: `P`, `values`: ([`FlexibleDollarPaths`](../duck-iam/namespaces/DotPath/type-aliases/FlexibleDollarPaths)\<`TContext`\> \| [`FieldValue`](../duck-iam/namespaces/DotPath/type-aliases/FieldValue)\<`TContext`, `P`\>)[]): `this`
+> **in**\<`P`\>(`field`: `P`, `values`: `ListElement`\<[`PathValue`](../duck-iam/namespaces/DotPath/type-aliases/PathValue)\<`RequestContext`\<`TContext`\>, `P`\>\>[]): `this`
 
-Defined in: [packages/duck-iam/src/core/builder/when.ts:100](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L100)
+Defined in: [packages/duck-iam/src/core/builder/when.ts:128](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L128)
 
-Asserts `field` is one of `values`. An empty list matches nothing.
+Asserts `field` is one of `values`, or for a list field that it shares one. An empty list matches nothing.
+Each element is the field's own type, with no `$`-path: a list is compared as given, so a `$`-path in it is that
+text, never the value it names. Compare with a request value through `eq` or `check`, as `eq(field, '$path')`.
+Up to 6.0.0 the list offered `$`-paths, and a deny written with one never matched.
 
 #### Type Parameters
 
@@ -451,7 +454,7 @@ Asserts `field` is one of `values`. An empty list matches nothing.
 
 ##### values
 
-([`FlexibleDollarPaths`](../duck-iam/namespaces/DotPath/type-aliases/FlexibleDollarPaths)\<`TContext`\> \| [`FieldValue`](../duck-iam/namespaces/DotPath/type-aliases/FieldValue)\<`TContext`, `P`\>)[]
+`ListElement`\<[`PathValue`](../duck-iam/namespaces/DotPath/type-aliases/PathValue)\<`RequestContext`\<`TContext`\>, `P`\>\>[]
 
 #### Returns
 
@@ -463,7 +466,7 @@ Asserts `field` is one of `values`. An empty list matches nothing.
 
 > **isOwner**(`ownerField?`: [`FlexibleDotPaths`](../duck-iam/namespaces/DotPath/type-aliases/FlexibleDotPaths)\<`TContext`\>): `this`
 
-Defined in: [packages/duck-iam/src/core/builder/when.ts:185](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L185)
+Defined in: [packages/duck-iam/src/core/builder/when.ts:229](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L229)
 
 Asserts the subject owns the resource: `ownerField` equals `$subject.id`, resolved at evaluation time.
 
@@ -490,7 +493,7 @@ w.isOwner('resource.attributes.createdBy')
 
 > **lt**\<`P`\>(`field`: `P`, `value`: `number`): `this`
 
-Defined in: [packages/duck-iam/src/core/builder/when.ts:133](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L133)
+Defined in: [packages/duck-iam/src/core/builder/when.ts:158](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L158)
 
 Asserts `field < value`.
 
@@ -520,7 +523,7 @@ Asserts `field < value`.
 
 > **lte**\<`P`\>(`field`: `P`, `value`: `number`): `this`
 
-Defined in: [packages/duck-iam/src/core/builder/when.ts:139](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L139)
+Defined in: [packages/duck-iam/src/core/builder/when.ts:164](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L164)
 
 Asserts `field <= value`.
 
@@ -550,7 +553,7 @@ Asserts `field <= value`.
 
 > **matches**\<`P`\>(`field`: `P`, `regex`: `string`): `this`
 
-Defined in: [packages/duck-iam/src/core/builder/when.ts:145](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L145)
+Defined in: [packages/duck-iam/src/core/builder/when.ts:170](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L170)
 
 Asserts `field` matches the regular expression source `regex`.
 
@@ -580,7 +583,7 @@ Asserts `field` matches the regular expression source `regex`.
 
 > **neq**\<`P`\>(`field`: `P`, `value`: [`FlexibleDollarPaths`](../duck-iam/namespaces/DotPath/type-aliases/FlexibleDollarPaths)\<`TContext`\> \| [`FieldValue`](../duck-iam/namespaces/DotPath/type-aliases/FieldValue)\<`TContext`, `P`\>): `this`
 
-Defined in: [packages/duck-iam/src/core/builder/when.ts:91](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L91)
+Defined in: [packages/duck-iam/src/core/builder/when.ts:114](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L114)
 
 Asserts `field != value`.
 
@@ -610,7 +613,7 @@ Asserts `field != value`.
 
 > **not**(`fn`: [`WhenGroupFn`](../type-aliases/WhenGroupFn)\<`TAction`, `TResource`, `TRole`, `TScope`, `TContext`, `TActiveResource`\>): `this`
 
-Defined in: [packages/duck-iam/src/core/builder/when.ts:305](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L305)
+Defined in: [packages/duck-iam/src/core/builder/when.ts:364](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L364)
 
 Appends a nested NOT group: passes only if none of its conditions hold.
 
@@ -636,7 +639,7 @@ w.not(n => n.attr('status', 'eq', 'banned')) // status is NOT 'banned'
 
 > **or**(`fn`: [`WhenGroupFn`](../type-aliases/WhenGroupFn)\<`TAction`, `TResource`, `TRole`, `TScope`, `TContext`, `TActiveResource`\>): `this`
 
-Defined in: [packages/duck-iam/src/core/builder/when.ts:293](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L293)
+Defined in: [packages/duck-iam/src/core/builder/when.ts:352](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L352)
 
 Appends a nested OR group as a single item.
 
@@ -662,7 +665,7 @@ w.or(o => o.isOwner().role('admin')) // owner OR admin
 
 > **resourceAttr**\<`K` *extends* `string`\>(`path`: `K`, `op`: [`Operator`](../duck-iam/namespaces/AccessControl/type-aliases/Operator), `value?`: [`FlexibleDollarPaths`](../duck-iam/namespaces/DotPath/type-aliases/FlexibleDollarPaths)\<`TContext`\> \| [`ConditionValue`](../duck-iam/namespaces/DotPath/type-aliases/ConditionValue)\<`TContext`, [`AttrValue`](../duck-iam/namespaces/DotPath/type-aliases/AttrValue)\<[`ResolvedResourceAttrs`](../duck-iam/namespaces/DotPath/type-aliases/ResolvedResourceAttrs)\<`TContext`, `TActiveResource`\>, `K`\>\>): `this`
 
-Defined in: [packages/duck-iam/src/core/builder/when.ts:226](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L226)
+Defined in: [packages/duck-iam/src/core/builder/when.ts:275](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L275)
 
 Asserts on `resource.attributes.<path>`, typed by the resource selected with `RuleBuilder.of()`.
 
@@ -700,17 +703,18 @@ w.resourceAttr('status', 'eq', 'published') // resource.attributes.status == 'pu
 
 ### resourceType()
 
-> **resourceType**(...`types`: (`"*"` \| `TResource`)[]): `this`
+> **resourceType**(...`types`: `TResource`[]): `this`
 
-Defined in: [packages/duck-iam/src/core/builder/when.ts:193](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L193)
+Defined in: [packages/duck-iam/src/core/builder/when.ts:240](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L240)
 
-Asserts `resource.type` is one of `types`. Throws when called with none.
+Asserts `resource.type` is one of `types`. Throws when called with none, or with a type holding `'*'`: a condition
+compares text and cannot say "any type", so leave it out, or name the pattern in the rule's `.of()`.
 
 #### Parameters
 
 ##### types
 
-...(`"*"` \| `TResource`)[]
+...`TResource`[]
 
 #### Returns
 
@@ -722,9 +726,12 @@ Asserts `resource.type` is one of `types`. Throws when called with none.
 
 > **role**(`roleId`: `TRole`): `this`
 
-Defined in: [packages/duck-iam/src/core/builder/when.ts:151](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L151)
+Defined in: [packages/duck-iam/src/core/builder/when.ts:181](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L181)
 
-Asserts the subject holds `roleId`; same as `w.contains('subject.roles', roleId)`.
+Asserts the subject holds `roleId`; same as `w.contains('subject.roles', roleId)` for an id without `$`.
+SECURITY: the id is text. One that starts with `$` is written as `in [roleId]`, as `rolesToPolicy` writes it, since
+a `$` value is read as a reference to the request: `role('$scope')` held for whoever has the role named like the
+scope they asked in.
 
 #### Parameters
 
@@ -742,9 +749,10 @@ Asserts the subject holds `roleId`; same as `w.contains('subject.roles', roleId)
 
 > **roles**(...`roleIds`: `TRole`[]): `this`
 
-Defined in: [packages/duck-iam/src/core/builder/when.ts:157](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L157)
+Defined in: [packages/duck-iam/src/core/builder/when.ts:192](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L192)
 
-Asserts the subject holds at least one of `roleIds`. Throws when called with none.
+Asserts the subject holds at least one of `roleIds`. Throws when called with none, with an id that is no text, or
+with `'*'`, which a condition compares as text.
 
 #### Parameters
 
@@ -762,9 +770,10 @@ Asserts the subject holds at least one of `roleIds`. Throws when called with non
 
 > **scope**(`id`: `TScope`): `this`
 
-Defined in: [packages/duck-iam/src/core/builder/when.ts:164](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L164)
+Defined in: [packages/duck-iam/src/core/builder/when.ts:204](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L204)
 
-Asserts the request scope is `id`.
+Asserts the request scope is `id`, compared as text even when it starts with `$`; see [When.role](#role). Throws for
+`'*'`: leave the condition out, or use `.forScope('*')` on the rule.
 
 #### Parameters
 
@@ -782,9 +791,9 @@ Asserts the request scope is `id`.
 
 > **scopes**(...`ids`: `TScope`[]): `this`
 
-Defined in: [packages/duck-iam/src/core/builder/when.ts:170](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L170)
+Defined in: [packages/duck-iam/src/core/builder/when.ts:212](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L212)
 
-Asserts the request scope is one of `ids`. Throws when called with none.
+Asserts the request scope is one of `ids`. Throws when called with none, or with `'*'`.
 
 #### Parameters
 

@@ -1,13 +1,13 @@
 ---
 title: "Function: iamEvaluatePolicy()"
-description: "evaluatePolicy with the opt-in and the checks of iamEvaluate."
+description: "evaluatePolicy with the opt-in and the checks of iamEvaluate, and the roles read as it reads them."
 ---
 
 > **iamEvaluatePolicy**(`policy`: [`IPolicy`](../duck-iam/namespaces/AccessControl/interfaces/IPolicy), `request`: [`IAccessRequest`](../duck-iam/namespaces/IamRequest/interfaces/IAccessRequest), `defaultEffect?`: [`Effect`](../duck-iam/namespaces/AccessControl/type-aliases/Effect), `caches?`: `Caches`, `onRuleError?`: [`PolicyErrorHandler`](../duck-iam/namespaces/AccessControl/type-aliases/PolicyErrorHandler)\<`string`, `string`\>, `allowFailOpen?`: `boolean`): [`IDecision`](../duck-iam/namespaces/AccessControl/interfaces/IDecision)
 
-Defined in: [packages/duck-iam/src/core/evaluate/evaluate.public.ts:44](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/evaluate/evaluate.public.ts#L44)
+Defined in: [packages/duck-iam/src/core/evaluate/evaluate.public.ts:77](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/evaluate/evaluate.public.ts#L77)
 
-evaluatePolicy with the opt-in and the checks of [iamEvaluate](iamEvaluate).
+evaluatePolicy with the opt-in and the checks of [iamEvaluate](iamEvaluate), and the roles read as it reads them.
 
 ## Parameters
 

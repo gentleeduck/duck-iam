@@ -1,13 +1,17 @@
 ---
 title: "Function: iamIsAttributeValue()"
-description: "Whether value is storable as an IamPrimitives.AttributeValue: a scalar, an array of scalars, or a flat record of scalars."
+description: "Whether value is storable as an IamPrimitives.AttributeValue: a scalar, an array of scalars, or a flat record of scalars. A list with a hole is none: a hole holds no scalar. SECURITY: read by index, as every skips a hole. can() read [ , 'public'] as a list of public labels and allowed, while explain(), and an engine with a beforeEvaluate hook, read their copy of it, [undefined, 'public'], and denied, so one request got two answers."
 ---
 
 > **iamIsAttributeValue**(`value`: `unknown`): `value is AttributeValue`
 
-Defined in: [packages/duck-iam/src/core/types/primitives.ts:28](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/primitives.ts#L28)
+Defined in: [packages/duck-iam/src/core/types/primitives.ts:34](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/primitives.ts#L34)
 
-Whether `value` is storable as an [IamPrimitives.AttributeValue](../duck-iam/namespaces/IamPrimitives/type-aliases/AttributeValue): a scalar, an array of scalars, or a flat record of scalars.
+Whether `value` is storable as an [IamPrimitives.AttributeValue](../duck-iam/namespaces/IamPrimitives/type-aliases/AttributeValue): a scalar, an array of scalars, or a flat
+record of scalars. A list with a hole is none: a hole holds no scalar.
+SECURITY: read by index, as `every` skips a hole. `can()` read `[ , 'public']` as a list of public labels and allowed,
+while `explain()`, and an engine with a `beforeEvaluate` hook, read their copy of it, `[undefined, 'public']`, and
+denied, so one request got two answers.
 
 ## Parameters
 

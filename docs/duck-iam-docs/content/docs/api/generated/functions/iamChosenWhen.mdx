@@ -1,14 +1,17 @@
 ---
 title: "Function: iamChosenWhen()"
-description: "Picks the builder a condition callback meant: the returned one when it differs from the one given. SECURITY: ignoring a returned group leaves { all: [] }, an unconditional grant. Conditions on both throw."
+description: "Picks the builder a condition callback meant: the returned one when it differs from the one given. A callback that returns nothing, as plain JavaScript may, means the one given. SECURITY: ignoring a returned group leaves { all: [] }, an unconditional grant, so what cannot be read throws: a built group, a rule builder, or a When of a copy that predates the brand. A builder still being built around this group, and conditions on both, throw too."
 ---
 
-> **iamChosenWhen**\<`W` *extends* \{ `buildAll`: \{ `all`: readonly `unknown`[]; \}; \}\>(`given`: `W`, `returned`: `W`): `W`
+> **iamChosenWhen**\<`W` *extends* \{ `buildAll`: \{ `all`: readonly `unknown`[]; \}; \}\>(`given`: `W`, `returned`: `unknown`): `W`
 
-Defined in: [packages/duck-iam/src/core/builder/when.ts:338](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L338)
+Defined in: [packages/duck-iam/src/core/builder/when.ts:429](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/builder/when.ts#L429)
 
-Picks the builder a condition callback meant: the returned one when it differs from the one given.
-SECURITY: ignoring a returned group leaves `{ all: [] }`, an unconditional grant. Conditions on both throw.
+Picks the builder a condition callback meant: the returned one when it differs from the one given. A callback that
+returns nothing, as plain JavaScript may, means the one given.
+SECURITY: ignoring a returned group leaves `{ all: [] }`, an unconditional grant, so what cannot be read throws: a
+built group, a rule builder, or a `When` of a copy that predates the brand. A builder still being built around this
+group, and conditions on both, throw too.
 
 ## Type Parameters
 
@@ -24,7 +27,7 @@ SECURITY: ignoring a returned group leaves `{ all: [] }`, an unconditional grant
 
 ### returned
 
-`W`
+`unknown`
 
 ## Returns
 

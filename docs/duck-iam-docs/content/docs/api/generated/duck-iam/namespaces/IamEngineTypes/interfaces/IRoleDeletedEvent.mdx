@@ -1,11 +1,14 @@
 ---
 title: "Interface: IRoleDeletedEvent"
-description: "A role definition was deleted."
+description: "A role definition was deleted. NOTE: the delete also took the role from every subject that held it, at every scope, and out of the inherits of every other role. No role.revoked or role.saved is sent for those, so list the holders first to keep who lost it."
 ---
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:233](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L233)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:279](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L279)
 
 A role definition was deleted.
+NOTE: the delete also took the role from every subject that held it, at every scope, and out of the `inherits` of
+every other role. No `role.revoked` or `role.saved` is sent for those, so list the holders first to keep who lost
+it.
 
 ## Extends
 
@@ -23,7 +26,7 @@ A role definition was deleted.
 
 > `readonly` `optional` **actor?**: `string`
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:211](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L211)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:252](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L252)
 
 Who made the change, when the caller supplied it.
 
@@ -37,7 +40,7 @@ Who made the change, when the caller supplied it.
 
 > `readonly` **at**: `number`
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:209](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L209)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:250](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L250)
 
 `Date.now()` at the moment the write completed.
 
@@ -51,7 +54,7 @@ Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:209](https://gith
 
 > `readonly` **roleId**: `TRole`
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:235](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L235)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:281](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L281)
 
 ***
 
@@ -59,5 +62,5 @@ Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:235](https://gith
 
 > `readonly` **type**: `"role.deleted"`
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:234](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L234)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:280](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L280)
 
