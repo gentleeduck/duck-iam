@@ -47,7 +47,7 @@ const adapter = new IamFileAdapter({
   fs: await import('node:fs/promises'),
   path: path.join(stateDir, 'iam.json'),
   rootDir: stateDir,
-  onPolicyError: (err, ctx) => logger.error({ err, rowId: ctx.rowId }, 'unreadable iam row'),
+  onPolicyError: (err, ctx) => console.error('unreadable iam row', ctx.rowId, err),
 })
 
 const engine = new IamEngine({ adapter })
@@ -205,7 +205,7 @@ A driver that adds `stat` and `chmod` takes on a few things with them:
 An in-memory driver, the shape the package's own tests use:
 
 ```ts
-import type { IamFile } from '@gentleduck/iam/adapters/file'
+import { type IamFile, IamFileAdapter } from '@gentleduck/iam/adapters/file'
 
 function makeMemoryFS(initial?: string): IamFile.IFS {
   const files = new Map<string, string>()
@@ -453,6 +453,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { IamEngine } from '@gentleduck/iam'
 import { IamFileAdapter } from '@gentleduck/iam/adapters/file'
+
+import { afterEach, beforeEach, expect, it } from 'vitest'
 
 let dir: string
 beforeEach(async () => {

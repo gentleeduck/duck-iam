@@ -521,6 +521,7 @@ The adapter's own tests run the shared [compliance suite](/duck-iam/adapters/cus
 
 ```ts
 import { PrismaClient } from '@prisma/client'
+import { afterAll } from 'vitest'
 import { IamEngine } from '@gentleduck/iam'
 import { IamPrismaAdapter } from '@gentleduck/iam/adapters/prisma'
 

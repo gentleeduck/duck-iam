@@ -35,7 +35,7 @@ import { IamRedisAdapter } from '@gentleduck/iam/adapters/redis'
 const adapter = new IamRedisAdapter({
   client: new Redis(process.env.REDIS_URL!, { commandTimeout: 2_000 }),
   keyPrefix: 'iam:',
-  onPolicyError: (err, ctx) => logger.error({ err, ...ctx }, 'unreadable iam row'),
+  onPolicyError: (err, ctx) => console.error('unreadable iam row', err, ctx),
 })
 
 const engine = new IamEngine({ adapter })
@@ -48,7 +48,7 @@ import { IamRedisAdapter } from '@gentleduck/iam/adapters/redis'
 const adapter = new IamRedisAdapter({
   client: new Cluster([{ host: 'redis-1', port: 6379 }]),
   keyPrefix: 'iam:',
-  onPolicyError: (err, ctx) => logger.error({ err, ...ctx }, 'iam adapter report'),
+  onPolicyError: (err, ctx) => console.error('iam adapter report', err, ctx),
 })
 ```
 
@@ -497,8 +497,8 @@ for (const hash of ['policies', 'roles']) { // put your keyPrefix in front
       const row = JSON.parse(page[i])
       const compared =
         hash === 'policies'
-          ? [row.id, row.targets, row.rules?.map((rule) => rule?.conditions)]
-          : [row.id, row.scope, row.inherits, row.permissions?.map((p) => [p?.scope, p?.conditions])]
+          ? [row.id, row.targets, row.rules?.map((rule: { conditions?: unknown } | null) => rule?.conditions)]
+          : [row.id, row.scope, row.inherits, row.permissions?.map((p: { scope?: string; conditions?: unknown } | null) => [p?.scope, p?.conditions])]
       if (holdsLone(compared)) console.log(hash, JSON.stringify(row.id))
     }
   }

@@ -99,7 +99,7 @@ import type { Pg } from '@gentleduck/iam/adapters/drizzle/pg'
       db,
       tables: { policies: iamPolicies, roles: iamRoles, assignments: iamAssignments, attrs: iamSubjectAttrs },
       ops: { eq, and, isNull, or },
-      onPolicyError: (err, ctx) => logger.error({ err, ...ctx }, 'unreadable iam row'),
+      onPolicyError: (err, ctx) => console.error('unreadable iam row', err, ctx),
     })
 
     const engine = new IamEngine({ adapter })

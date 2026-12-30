@@ -290,8 +290,11 @@ This adapter is the test store for an engine. Build a fresh one in each test, so
 import { IamEngine } from '@gentleduck/iam'
 import { IamMemoryAdapter } from '@gentleduck/iam/adapters/memory'
 
+import { expect, it } from 'vitest'
+
 function makeEngine() {
-  const adapter = new IamMemoryAdapter({
+  // The type arguments name the actions the test asks about: inferred from the roles, they would be 'read' alone.
+  const adapter = new IamMemoryAdapter<'read' | 'delete', 'post'>({
     roles: [{ id: 'viewer', name: 'Viewer', permissions: [{ action: 'read', resource: 'post' }] }],
     assignments: { alice: ['viewer'] },
   })
