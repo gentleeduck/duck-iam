@@ -424,7 +424,10 @@ function iamEvalConditionGroup(
 The real evaluation entry points, as opposed to the raw `iamEvaluateOperator`.
 `iamEvalCondition` refuses a leaf that also carries a group key and a user-sourced `matches`
 pattern, resolves both sides, applies the operand-type table, then dispatches. `iamEvalConditionGroup` walks `all` / `any` /
-`none`.
+`none`. Both read the request as the engine does: they throw `IAM_VALIDATION_FAILED` for a request the
+engine refuses, and give it the current time as `environment.now` when it has none or `null`.
+Up to 6.0.0 they read the request as given, so a deny on `environment.now after ...` in a
+hand-built request with no `now` read nothing and was skipped.
 
 | Group | Result |
 |---|---|
