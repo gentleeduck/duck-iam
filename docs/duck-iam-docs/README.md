@@ -13,7 +13,20 @@ bun run --cwd docs/duck-iam-docs docs:api   # from the repo root
 Runs [TypeDoc](https://typedoc.org) + `typedoc-plugin-markdown` against `packages/duck-iam/src`
 and writes plain `.md` files into `content/docs/api/generated/`, then converts them to `.mdx`.
 Those files are generated output, not hand-edited — a wrong description means the JSDoc comment
-in `packages/duck-iam/src` is wrong, not the generated file.
+in `packages/duck-iam/src` is wrong, not the generated file. TypeDoc has one entry point,
+`src/index.ts`, so the pages cover the package root alone; the subpaths have no generated page.
+
+To check the committed pages against the source without touching them, generate into a folder of
+your own and compare:
+
+```sh
+NODE_OPTIONS="--import ./scripts/register-ts5-hook.mjs" bunx --no-install typedoc --out /tmp/iam-api
+node scripts/mdxify-api.mjs /tmp/iam-api
+diff -r /tmp/iam-api content/docs/api/generated
+```
+
+`scripts/mdxify-api.mjs` converts the folder it is given, and `content/docs/api/generated` when
+given none.
 
 ### Why `docs:api` sets `NODE_OPTIONS`
 
@@ -22,8 +35,11 @@ the `tsc` binary only). TypeDoc needs that API, so this package pins its own `ty
 `typedoc` itself hoists to the workspace root `node_modules`, though, so a plain run resolves the
 workspace's TS 7 instead of the local 5.9.3 anyway — `scripts/ts5-hook.mjs` is a Node module
 resolution hook (registered via `scripts/register-ts5-hook.mjs`) that redirects just `typedoc`'s
-`import 'typescript'` to this package's own nested copy, without touching resolution anywhere
-else in the workspace.
+`import 'typescript'` to `scripts/ts5.mjs`, without touching resolution anywhere else in the
+workspace. `ts5.mjs` loads this package's own TypeScript 5 copy with `require()` and hands it
+over as the default export: on Node 25.8, through a `node_modules` that is a symlink, an ESM
+import of `typescript.js` gives TypeDoc an empty default. It throws if the copy it finds is not
+TypeScript 5.
 
 ### Why `typedoc.json` sets `skipErrorChecking`
 
