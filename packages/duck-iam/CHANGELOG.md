@@ -75,7 +75,8 @@
 true` for a `locked` of `1`. A `Date` read as no field at all, so an allow on `deletedAt not_exists` let a deleted row
   through. Now a field that is there and of a type its operator cannot compare makes the condition throw
   `IAM_CONDITION_OPERAND_TYPE`, so its policy denies if it holds a deny rule, and `onPolicyError` names the field. That
-  goes for `eq` and `neq` too, for a number that is `NaN`, and for a list that holds none of the type it is compared with.
+  goes for `eq` and `neq` too, and for a list that holds none of the type it is compared with. A number that is `NaN` was
+  refused only by `gt`, `gte`, `lt`, `lte`, `before` and `after`; 6.0.1 refuses it in every operator that compares it.
   A value that a `$`-reference reads from the request is held to the same rule, so `deny if environment.now after
 $resource.attributes.expiresAt` no longer passes over an `expiresAt` of `''`. A missing field answers as before, and a
   `Date` is there for `exists` and `not_exists`. **Convert what your database returns before the check**: numbers to
@@ -126,8 +127,8 @@ $resource.attributes.expiresAt` no longer passes over an `expiresAt` of `''`. A 
   finds. Otherwise start the pattern with `^` if the text is at the start, or say what stands between the repeats, as in
   `prod[^-]*-.*eu` or `<script[^>]*>`.
 
-  Node 24 and 25 read some `(?i:...)` patterns wrong, so a rule written with one can match the wrong values. The page on
-  conditions says which, and what to write instead.
+  Node 24 and 25 read some `(?i:...)` patterns wrong, so a rule written with one can match the wrong values, and Deno
+  misreads others. 6.0.1 refuses every such group, and the page on conditions says what to write instead.
 
   **An `operator` or an `algorithm` that is not text is refused.** A stored condition can hold the list `["matches"]`
   where the text `matches` belongs. The engine ran the operator but skipped the checks on it, so a pattern could come from
@@ -267,7 +268,7 @@ iamDefaultCsrfCheck(req) || ADMIN_ORIGINS.has(origin)`.
 
   **Conditions that cannot be read never grant.** On a role permission, `conditions` of `''`, `0` or `false` counted as no
   conditions, so everyone with the role got the permission. They now skip it, like any other `conditions` that cannot be
-  read. Leaving `conditions` out, or `null`, still means there are none.
+  read. Leaving `conditions` out, or `null`, still means there are none, and so do `{}` and `[]`, which hold no condition.
 
   **The file adapter refuses a store whose `assignments` or `attributes` is not an object.** It read such a field as empty,
   so a deny that looks at a role or an attribute stopped applying, and the next write replaced the field in the file.
