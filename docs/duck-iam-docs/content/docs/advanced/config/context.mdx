@@ -191,6 +191,8 @@ access
   .build()
 ```
 
+`owner-deletes` is an allow, so it only narrows a `delete` some role grants. On a resource no role lets anyone delete, it is the only vote and lets every owner delete, whatever role they hold.
+
 The same narrowing applies inside `grantWhen` on a role, which takes the resource as its second argument:
 
 ```ts

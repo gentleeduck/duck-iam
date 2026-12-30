@@ -34,6 +34,8 @@ access
   .build()
 ```
 
+This allow narrows `update` and `delete` on `post` only where a role grants them. On a pair no role grants it is the only vote, and lets every owner in the same department through, whatever role they hold; see [when no rule matched](/duck-iam/core/policies/combining-algorithms#when-no-rule-matched).
+
 ## Build time versus evaluation time
 
 Nothing about a `$`-reference is resolved while you build a policy. The string is stored verbatim in `ICondition.value` and serialises to JSON unchanged, which is why a policy loaded from a database behaves identically to one built in code.
