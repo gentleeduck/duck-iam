@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from 'vitest'
+import { describe, expect, expectTypeOf, it } from 'vitest'
 import {
+  type Component,
   computed,
   createApp,
   createSSRApp,
@@ -21,12 +22,14 @@ import { createIamVueAccess } from '../index'
 // Vue's functions no longer fits what the client asks for.
 const access = createIamVueAccess({ computed, defineComponent, h, inject, provide, ref })
 
-// The client knows no Vue types, so it returns its components as `unknown`.
-const Can = access.Can as ReturnType<typeof defineComponent>
-const Cannot = access.Cannot as ReturnType<typeof defineComponent>
+// Vue components, which `h()` and a template take as they are.
+const { Can, Cannot } = access
 
 describe('createIamVueAccess with Vue itself', () => {
-  const render = (component: typeof Can, props: Record<string, string>): Promise<string> => {
+  const render = (
+    component: typeof Can,
+    props: { action: string; resource: string; scope?: string },
+  ): Promise<string> => {
     const slots = { default: () => 'the button', fallback: () => 'the fallback' }
     const app = createSSRApp({ render: () => h('p', [h(component, props, slots)]) })
     app.use(access.createAccessPlugin({ '@org-1:delete:post': true, 'read:post': true }))
@@ -70,6 +73,26 @@ describe('createIamVueAccess with Vue itself', () => {
 
   it('needs only the four functions it calls', () => {
     expect(() => createIamVueAccess({ defineComponent, inject, provide, ref })).not.toThrow()
+  })
+
+  // The type check is the point, which `check-types` runs: `h(Can, props, slots)` and a template take the components
+  // with no cast, and check their props against the actions and resources the binding was built for.
+  it('types Can and Cannot as components whose props are the permission', () => {
+    const typed = createIamVueAccess<'read' | 'delete', 'post', 'org-1'>({ defineComponent, inject, provide, ref })
+    expectTypeOf(typed.Can).toExtend<Component>()
+    expectTypeOf(typed.Cannot).toExtend<Component>()
+    const slots = { default: () => 'the button', fallback: () => 'the fallback' }
+    expect(h(typed.Can, { action: 'delete', resource: 'post', scope: 'org-1' }, slots).type).toBe(typed.Can)
+    expect(h(typed.Cannot, { action: 'read', resource: 'post', resourceId: 'p1' }, slots).type).toBe(typed.Cannot)
+    // @ts-expect-error an action the binding was not built for
+    h(typed.Can, { action: 'write', resource: 'post' }, slots)
+    // @ts-expect-error a permission names its resource
+    h(typed.Cannot, { action: 'read' }, slots)
+    // What a template checks its attributes against.
+    expectTypeOf<InstanceType<typeof typed.Can>['$props']>().toHaveProperty('action').toEqualTypeOf<'read' | 'delete'>()
+    expectTypeOf<InstanceType<typeof typed.Can>['$props']>()
+      .toHaveProperty('scope')
+      .toEqualTypeOf<'org-1' | undefined>()
   })
 })
 

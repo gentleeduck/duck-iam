@@ -104,8 +104,8 @@ function createIamVueAccess<
   createAccessPlugin: (permissions: IamClient.PartialPermissionMap<TAction, TResource, TScope>) => {
     install(app: VueApp): void
   }
-  Can: unknown
-  Cannot: unknown
+  Can: DefineComponent<{ action: TAction; resource: TResource; resourceId?: string; scope?: TScope }>
+  Cannot: DefineComponent<{ action: TAction; resource: TResource; resourceId?: string; scope?: TScope }>
   IAM_ACCESS_INJECTION_KEY: symbol
 }
 ```
@@ -326,7 +326,7 @@ Behaviour worth knowing:
 
 ### Can and Cannot
 
-Both are `defineComponent` results with `name: 'Can'` and `name: 'Cannot'`, and both call `useAccess` inside `setup` - so they inherit the throw above when no provider exists.
+Both are `defineComponent` results with `name: 'Can'` and `name: 'Cannot'`, and both call `useAccess` inside `setup` - so they inherit the throw above when no provider exists. They are typed as Vue components whose props are the permission, so `h(Can, props, slots)` and a template take them with no cast and check `action`, `resource` and `scope` against the binding's generics.
 
 ```vue
 <template>
@@ -451,7 +451,7 @@ A check never throws on a bad map: a key that is absent, `false` or not a boolea
 Render through the bindings your app exports, with a map written in the test. `renderToString` needs no DOM:
 
 ```ts check=needs-service:test-runner
-import { type Component, createSSRApp, h } from 'vue'
+import { createSSRApp, h } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { expect, it } from 'vitest'
 import { Can, createAccessPlugin, createAccessState } from '@/lib/access'
@@ -459,9 +459,8 @@ import { Can, createAccessPlugin, createAccessState } from '@/lib/access'
 it('renders what the map grants and hides the rest', async () => {
   const app = createSSRApp({
     render: () => [
-      // The binding types the components it makes as unknown, so name them as components to render them.
-      h(Can as Component, { action: 'delete', resource: 'post' }, { default: () => 'Delete' }),
-      h(Can as Component, { action: 'manage', resource: 'team' }, { default: () => 'Manage' }),
+      h(Can, { action: 'delete', resource: 'post' }, { default: () => 'Delete' }),
+      h(Can, { action: 'manage', resource: 'team' }, { default: () => 'Manage' }),
     ],
   })
   app.use(createAccessPlugin({ 'delete:post': true }))

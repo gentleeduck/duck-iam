@@ -11,6 +11,7 @@
  *   <button v-if="can('delete', 'post')">Delete</button>
  */
 
+import type { DefineComponent } from 'vue'
 import { throwIamError } from '../../core/errors'
 import { toError } from '../../core/errors/normalize'
 import type { IamClient } from '../../core/types'
@@ -26,7 +27,8 @@ export { iamAllowedActions, iamBuildPermissionKey, iamHasAnyOn }
  */
 export const IAM_ACCESS_INJECTION_KEY = Symbol.for('@gentleduck/iam:access')
 
-// Vue is a peer dep; consumers inject their own Vue via createIamVueAccess(vue).
+// Vue is a peer dep; consumers inject their own Vue via createIamVueAccess(vue). Only Vue's types are imported here,
+// and a type import is erased from the build.
 
 /** Minimal Vue ref type. */
 interface VueRef<T> {
@@ -364,6 +366,13 @@ export function createIamVueAccess<
   type PermissionSlotProps = { action: TAction; resource: TResource; resourceId?: string; scope?: TScope }
 
   /**
+   * What Vue's `defineComponent` returns for `Can` and `Cannot`, so `h()` and a template take them with no cast and
+   * check their props.
+   * NOTE: named here, since `VueLike` types what the app's `defineComponent` returns as `unknown`.
+   */
+  type PermissionSlot = DefineComponent<PermissionSlotProps>
+
+  /**
    * Renders the default slot when the permission is granted, otherwise the `fallback` slot.
    *
    *   <Can action="read" resource="analytics">
@@ -384,7 +393,7 @@ export function createIamVueAccess<
         return slots.fallback?.()
       }
     },
-  })
+  }) as PermissionSlot
 
   /** Renders the default slot only when the permission is denied. */
   const Cannot = defineComponent({
@@ -400,7 +409,7 @@ export function createIamVueAccess<
         return null
       }
     },
-  })
+  }) as PermissionSlot
 
   return {
     createAccessState,

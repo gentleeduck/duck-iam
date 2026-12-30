@@ -137,14 +137,23 @@ describe('createIamVueAccess - createAccessPlugin', () => {
   })
 })
 
+/** A component the stand-in made: its `defineComponent` returns the options it is given. */
+interface StandInComponent {
+  name: string
+  setup: (props: Record<string, string>, ctx: { slots: Record<string, (() => unknown) | undefined> }) => () => unknown
+}
+
+/** The options behind `component`, which the binding types as what Vue's own `defineComponent` returns. */
+function optionsOf(component: unknown): StandInComponent {
+  return component as StandInComponent
+}
+
 describe('createIamVueAccess - Can/Cannot components', () => {
   it('Can renders default slot when allowed, fallback when denied', () => {
     const { vue } = makeFakeVue()
     const access = createIamVueAccess<A, R, S>(vue)
     access.provideAccess(map)
-    const Can = access.Can as {
-      setup: (props: Record<string, string>, ctx: { slots: Record<string, () => unknown> }) => () => unknown
-    }
+    const Can = optionsOf(access.Can)
 
     const defaultSlot = vi.fn(() => 'OK')
     const fallbackSlot = vi.fn(() => 'NO')
@@ -167,9 +176,7 @@ describe('createIamVueAccess - Can/Cannot components', () => {
     const { vue } = makeFakeVue()
     const access = createIamVueAccess<A, R, S>(vue)
     access.provideAccess(map)
-    const Can = access.Can as {
-      setup: (p: Record<string, string>, c: { slots: Record<string, undefined | (() => unknown)> }) => () => unknown
-    }
+    const Can = optionsOf(access.Can)
     const render = Can.setup({ action: 'create', resource: 'post' }, { slots: { default: () => 'OK' } })
     expect(render()).toBeUndefined()
   })
@@ -178,9 +185,7 @@ describe('createIamVueAccess - Can/Cannot components', () => {
     const { vue } = makeFakeVue()
     const access = createIamVueAccess<A, R, S>(vue)
     access.provideAccess(map)
-    const Cannot = access.Cannot as {
-      setup: (p: Record<string, string>, c: { slots: Record<string, () => unknown> }) => () => unknown
-    }
+    const Cannot = optionsOf(access.Cannot)
 
     const slot = vi.fn(() => 'denied')
     const denied = Cannot.setup({ action: 'create', resource: 'post' }, { slots: { default: slot } })
@@ -192,8 +197,8 @@ describe('createIamVueAccess - Can/Cannot components', () => {
   it('Can returns options with name="Can"', () => {
     const { vue } = makeFakeVue()
     const { Can, Cannot } = createIamVueAccess<A, R, S>(vue)
-    expect((Can as { name: string }).name).toBe('Can')
-    expect((Cannot as { name: string }).name).toBe('Cannot')
+    expect(optionsOf(Can).name).toBe('Can')
+    expect(optionsOf(Cannot).name).toBe('Cannot')
   })
 })
 

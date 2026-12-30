@@ -118,11 +118,11 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `client/vanilla/__tests__/vanilla-map-ownership.test.ts` | 4 | the client owns its permission map |
 | `client/vanilla/__tests__/vanilla-partial-map.test.ts` | 2 | IamAccessClient partial permission map |
 | `client/vanilla/__tests__/vanilla.test.ts` | 31 | IamAccessClient |
-| `client/vue/__tests__/vue-itself.test.ts` | 19 | createIamVueAccess with Vue itself |
+| `client/vue/__tests__/vue-itself.test.ts` | 20 | createIamVueAccess with Vue itself |
 | `client/vue/__tests__/vue-partial-map.test.ts` | 1 | createIamVueAccess partial permission map |
 | `client/vue/__tests__/vue-reactivity-triggers.test.ts` | 6 | every vue state change the client makes is one a real ref would notify on |
 | `client/vue/__tests__/vue.test.ts` | 14 | createIamVueAccess - createAccessState |
-| **Subtotal** | **186** | |
+| **Subtotal** | **187** | |
 
 ---
 
@@ -505,7 +505,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 |---|---|---|
 | Core / compiled engine | 13 | 290 |
 | Adapters | 62 | 3915 |
-| Clients | 12 | 186 |
+| Clients | 12 | 187 |
 | Core | 211 | 6328 |
 | Devtools | 16 | 337 |
 | Invalidators | 16 | 232 |
@@ -514,4 +514,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 12 | 220 |
 | Package surface | 16 | 249 |
 | Other | 1 | 4 |
-| **Total** | **396** | **14188** |
+| **Total** | **396** | **14189** |
