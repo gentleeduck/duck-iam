@@ -271,6 +271,8 @@ Tag policies with `version`, increment on write, and refetch when the stored ver
 ## Tuning
 
 ```ts
+import { IamEngine } from '@gentleduck/iam'
+
 // High traffic, policies change rarely
 new IamEngine({ adapter, cacheTTL: 300, maxCacheSize: 10_000 })
 

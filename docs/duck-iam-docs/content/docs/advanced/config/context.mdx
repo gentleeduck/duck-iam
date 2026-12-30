@@ -155,6 +155,8 @@ The depth limits that do exist are at runtime and belong to other parts of the e
 Add a `resourceAttributes` map to your context and `resourceAttr()` narrows its keys to whichever resource the enclosing rule selected with `.of()`.
 
 ```ts
+import { createIam, type DotPath } from '@gentleduck/iam'
+
 interface AppContext extends DotPath.IDefaultContext {
   resourceAttributes: {
     post: { ownerId: string; status: 'draft' | 'published' | 'archived'; title: string }
@@ -163,6 +165,13 @@ interface AppContext extends DotPath.IDefaultContext {
     dashboard: { name: string }
   }
 }
+
+const access = createIam({
+  actions: ['create', 'read', 'update', 'delete'] as const,
+  resources: ['post', 'comment', 'user', 'dashboard'] as const,
+  roles: ['viewer', 'editor', 'admin'] as const,
+  context: {} as unknown as AppContext,
+})
 ```
 
 ```ts

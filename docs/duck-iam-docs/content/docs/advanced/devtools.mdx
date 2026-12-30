@@ -468,6 +468,8 @@ break the recorder.
 shipped aggregator satisfies exactly:
 
 ```tsx
+import { IamEngine } from '@gentleduck/iam'
+import { IamDevtools } from '@gentleduck/iam/dt'
 import { iamCreateMetricsAggregator } from '@gentleduck/iam/observability/metrics'
 
 const metrics = iamCreateMetricsAggregator({ sampleSize: 2000 })
@@ -478,7 +480,9 @@ const engine = new IamEngine({
   hooks: { onMetrics: metrics.record },
 })
 
-<IamDevtools engine={engine} metrics={metrics} />
+export function Panel() {
+  return <IamDevtools engine={engine} metrics={metrics} />
+}
 ```
 
 `onMetrics` is cheap in both modes, so the same wiring works in production for a real

@@ -682,6 +682,8 @@ superseded 5.3.0 behaviour.
 Because the builders validate on `build()`, most authoring mistakes never reach a store:
 
 ```ts
+import { definePolicy } from '@gentleduck/iam'
+
 definePolicy('p1')
   .name('P1')
   .target({ actions: ['publish'], resources: ['post'] })

@@ -131,7 +131,8 @@ const invalidator = createIamRedisInvalidator({
   // Once the connection is back, drop what this node cached while it heard nothing.
   client: ioredisPubSub(pub, sub, () => engine.cache.invalidate({ broadcast: false })),
   secret: process.env.IAM_INVALIDATE_SECRET, // required in production
-  onSubscribeError: (err, channel) => alerts.page('iam-invalidation-deaf', { channel, err }),
+  // Page someone here: until the channel is back, this node serves revoked grants from its cache.
+  onSubscribeError: (err, channel) => console.error('iam: not subscribed to', channel, err),
 })
 
 const engine = new IamEngine({ adapter, invalidator })

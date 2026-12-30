@@ -18,6 +18,13 @@ export type FlexibleDollarPaths<TContext> = DollarPaths<TContext> | (string & {}
 `FlexibleDollarPaths` is the one the builders use. The `(string & {})` arm is what keeps the literal suggestions visible: a bare `string` in a union swallows the literals and the IDE shows nothing, while `string & {}` is treated as a distinct branch so the editor still lists `$subject.id`, `$resource.attributes.ownerId`, and the rest. It is spliced directly into each method signature rather than nested inside a computed type, because TypeScript only surfaces the literals when the union is visible at the signature site.
 
 ```ts
+import { createIam } from '@gentleduck/iam'
+
+const access = createIam({
+  actions: ['read', 'update', 'delete'] as const,
+  resources: ['post'] as const,
+})
+
 access
   .definePolicy('owner-only')
   .rule('owner-can-change', (r) =>

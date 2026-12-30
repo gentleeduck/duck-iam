@@ -335,6 +335,8 @@ interface IImportResult {
 ```
 
 ```ts
+import { readFileSync, writeFileSync } from 'node:fs'
+
 const snapshot = await stagingEngine.admin.export()
 writeFileSync('iam-snapshot.json', JSON.stringify(snapshot, null, 2))
 
@@ -427,7 +429,8 @@ Use it for environment promotion, GitOps-style policy review, disaster recovery,
 The shipped admin routers refuse to be constructed without an `authorize` callback:
 
 ```ts
-import { iamAdminRouter } from '@gentleduck/iam/server/express'
+import express, { type Router } from 'express'
+import { type ExpressRouterLike, iamAdminRouter } from '@gentleduck/iam/server/express'
 
 app.use(
   '/api/access-admin',
@@ -441,7 +444,7 @@ app.use(
       req.user && !req.user.actingAs && (await engine.can(req.user.id, 'manage', { type: 'access-admin', attributes: {} }))
         ? { id: req.user.id }
         : false,
-  })(() => express.Router()),
+  })(() => express.Router() as unknown as ExpressRouterLike) as unknown as Router,
 )
 ```
 

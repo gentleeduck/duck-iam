@@ -388,6 +388,8 @@ Inside a `none` the negation turns it into a grant outright. Indeterminate is th
 answer that does not depend on which effect the rule carries.
 
 ```ts
+import { iamIsUserSourcedValue } from '@gentleduck/iam'
+
 iamIsUserSourcedValue('$subject.id')  // true
 iamIsUserSourcedValue('^user-\\d+$')  // false
 iamIsUserSourcedValue(42)             // false

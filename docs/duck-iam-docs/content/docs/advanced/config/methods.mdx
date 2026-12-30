@@ -42,6 +42,19 @@ The object `createIam()` returns has eight methods. Four construct builders, one
 
 ## API reference
 
+The examples below share one `access`:
+
+```ts
+import { createIam } from '@gentleduck/iam'
+
+const access = createIam({
+  actions: ['create', 'read', 'update', 'delete', 'manage'] as const,
+  resources: ['post', 'comment', 'user', 'dashboard'] as const,
+  roles: ['viewer', 'editor', 'admin'] as const,
+  scopes: ['org-1', 'org-2'] as const,
+})
+```
+
 ### `access.defineRole()`
 
 ```ts
@@ -229,7 +242,7 @@ The parameter is the **unconstrained** `IRole`, deliberately. A runtime validato
 Unlike the bare `validateRoles` export, this one is handed the config's declared vocabulary, so it also flags a grant naming an action, resource or scope the config never declared. Such a grant can never match a request - `createIam` constrains `engine.check` to the declared unions, so nothing will ever ask for the pair it answers. It reads as access granted and behaves as access denied.
 
 ```ts
-const result = access.validateRoles([viewer, editor, admin])
+const result = access.validateRoles([viewer, editor])
 
 if (!result.valid) {
   const errors = result.issues.filter((i) => i.type === 'error')
@@ -269,7 +282,7 @@ if (!result.valid) {
   for (const issue of result.issues) {
     console.error(issue.code, issue.path, issue.message)
   }
-  return
+  throw new Error('policy rejected')
 }
 ```
 

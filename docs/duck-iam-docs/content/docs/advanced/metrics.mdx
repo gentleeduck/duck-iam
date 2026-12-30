@@ -209,6 +209,9 @@ setInterval(() => {
 The hook is one function, so any split you want is a branch inside it:
 
 ```ts
+import { IamEngine } from '@gentleduck/iam'
+import { iamCreateMetricsAggregator } from '@gentleduck/iam/observability/metrics'
+
 const allowMetrics = iamCreateMetricsAggregator()
 const denyMetrics = iamCreateMetricsAggregator()
 

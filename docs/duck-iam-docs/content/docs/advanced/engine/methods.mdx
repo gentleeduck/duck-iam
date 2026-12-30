@@ -117,7 +117,7 @@ const decision = await engine.check('user-1', 'delete', {
   attributes: { ownerId: 'user-2' },
 })
 
-if (!decision.allowed) log.warn('denied', { reason: decision.reason, policy: decision.policy })
+if (!decision.allowed) console.warn('denied', { reason: decision.reason, policy: decision.policy })
 ```
 
 Failure modes are fail-closed and mode-shaped:
