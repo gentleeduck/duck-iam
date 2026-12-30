@@ -675,6 +675,7 @@ The helpers take plain values, so a test needs no framework. Bind a subject on a
 import { IamEngine } from '@gentleduck/iam'
 import { IamMemoryAdapter } from '@gentleduck/iam/adapters/memory'
 import { createIamSubjectCan, iamRunAccessCheck } from '@gentleduck/iam/server/generic'
+import { expect, it } from 'vitest'
 
 const engine = new IamEngine({
   adapter: new IamMemoryAdapter({

@@ -62,7 +62,7 @@ app.delete('/posts/:id', iamGuard(engine, 'delete', 'post', {
 </Steps>
 
 <Callout tone="info" title="In TypeScript, cast where you mount">
-The package does not depend on Express, so its request and response types are its own, and Express's `Request` is not assignable to them. The examples on this page leave the cast out, but for the nested route under `iamGuard`, whose handler reads the route's parameters: the cast names them, so `req.params.orgId` is text. It changes nothing at runtime.
+The package does not depend on Express, so its request and response types are its own, and Express's `Request` is not assignable to them. The examples that show only a mount leave the cast out. The whole ones show it, and so does the nested route under `iamGuard`, whose handler reads the route's parameters: there the cast names them, so `req.params.orgId` is text. It changes nothing at runtime.
 </Callout>
 
 ```ts
@@ -317,12 +317,16 @@ The default `getEnvironment` is `iamExtractEnvironment` applied directly to the 
 Opt in explicitly, after configuring Express's own `trust proxy` so `req.ip` is a value you believe:
 
 ```ts
+import type { RequestHandler } from 'express'
+import { iamAccessMiddleware } from '@gentleduck/iam/server/express'
+import { iamExtractEnvironment } from '@gentleduck/iam/server/generic'
+
 // Behind exactly one trusted proxy.
 app.set('trust proxy', 1)
 
 app.use(iamAccessMiddleware(engine, {
   getEnvironment: (req) => iamExtractEnvironment(req, { trustProxy: true }),
-}))
+}) as unknown as RequestHandler)
 ```
 
 Under `trustProxy` the Express request is read from `req.ip` alone, through the same normaliser as every adapter's, which writes the address in one spelling (`::ffff:1.2.3.4` becomes `1.2.3.4`, a port comes off). When `req.ip` is undefined, as on a Unix socket or once the client has gone, `ip` stays undefined. Up to 6.0.0 it then fell back to the leftmost `x-forwarded-for` hop, which the client writes. The full decision path is on the [generic helpers page](/duck-iam/server/generic#forwarded-ip-normalisation).
@@ -344,8 +348,9 @@ export function iamAdminRouter<
 ```
 
 ```ts
-import express, { Router } from 'express'
+import express, { type Router } from 'express'
 import rateLimit from 'express-rate-limit'
+import { type ExpressRouterLike, iamAdminRouter } from '@gentleduck/iam/server/express'
 
 const adminLimiter = rateLimit({ windowMs: 60_000, max: 30 })
 
@@ -365,7 +370,7 @@ app.use(
         : false,
     onAdminMutation: (event) => auditLog.write(event),
     redactPath: (p) => p.replace(/(\/subjects\/)[^/]+/, '$1:id'),
-  })(Router),
+  })(() => express.Router() as unknown as ExpressRouterLike) as unknown as Router,
 )
 ```
 
@@ -459,8 +464,9 @@ A blank subject id is refused here with 401, not by the engine, which would take
 Send real requests through the app, with the engine on a [memory adapter](/duck-iam/adapters/memory) and `cacheTTL: 0`. A guard reads the id only from a route Express runs it on, so a hand-made `req` passed to the guard is refused; go through the router. With `supertest`:
 
 ```ts
-import express from 'express'
+import express, { type RequestHandler } from 'express'
 import request from 'supertest'
+import { it } from 'vitest'
 import { IamEngine } from '@gentleduck/iam'
 import { IamMemoryAdapter } from '@gentleduck/iam/adapters/memory'
 import { iamGuard } from '@gentleduck/iam/server/express'
@@ -479,7 +485,7 @@ function makeApp(userId?: string) {
     req.user = userId ? { id: userId } : undefined
     next()
   })
-  app.delete('/posts/:id', iamGuard(engine, 'delete', 'post'), (_req, res) => res.status(204).end())
+  app.delete('/posts/:id', iamGuard(engine, 'delete', 'post') as unknown as RequestHandler, (_req, res) => res.status(204).end())
   return app
 }
 

@@ -694,7 +694,7 @@ describe('the Nest docs say an override needs its own @IamAuthorize', () => {
 describe('the Nest guard options read the id every route names', () => {
   it('the options sample reads the innermost id first, and the page says the options apply to every route', () => {
     const page = read('docs/duck-iam-docs/content/docs/server/nest.mdx')
-    const sample = codeBlocks(page).find((code) => code.startsWith('const canActivate = iamNestAccessGuard(engine, {'))
+    const sample = codeBlocks(page).find((code) => code.includes('\nconst canActivate = iamNestAccessGuard(engine, {'))
     expect(sample).toContain('iamResourceIdOf(req.params?.id ?? req.params?.postId)')
     expect(page).toContain('These options apply to every route the guard checks.')
   })

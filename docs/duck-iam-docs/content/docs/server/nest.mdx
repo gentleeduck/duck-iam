@@ -34,7 +34,7 @@ All runtime exports carry the `iam` / `Iam` / `IAM_` prefix since 5.0.0. `nestAc
 import { Module } from '@nestjs/common'
 import { IamEngine } from '@gentleduck/iam/core'
 import { IamDrizzleAdapter } from '@gentleduck/iam/adapters/drizzle'
-import { createIamEngineProvider } from '@gentleduck/iam/server/nest'
+import { createIamEngineProvider, IAM_ACCESS_ENGINE_TOKEN } from '@gentleduck/iam/server/nest'
 
 @Module({
   providers: [createIamEngineProvider(async () => new IamEngine({ adapter: await buildAdapter() }))],
@@ -121,6 +121,8 @@ export class PostsController {
 Builds the `canActivate` body.
 
 ```ts
+import { iamResourceIdOf } from '@gentleduck/iam/server/generic'
+
 const canActivate = iamNestAccessGuard(engine, {
   getUserId: (req) => req.identity?.id ?? req.user?.id ?? null,
   // The org your auth layer put on the session, not one the request names. A numeric id is sent as text, and a
@@ -137,7 +139,7 @@ const canActivate = iamNestAccessGuard(engine, {
   // `iamResourceIdOf` (`@gentleduck/iam/server/generic`) keeps the checks the guard makes on its own `id`.
   getResourceId: (req) => iamResourceIdOf(req.params?.id ?? req.params?.postId),
   onError: (err, req) => {
-    logger.error({ err, path: req.path }, 'access check failed')
+    console.error('access check failed', req.path, err)
     return false
   },
 })
@@ -610,6 +612,7 @@ import request from 'supertest'
 import { IamEngine } from '@gentleduck/iam'
 import { IamMemoryAdapter } from '@gentleduck/iam/adapters/memory'
 import { IamAuthorize, iamNestAccessGuard } from '@gentleduck/iam/server/nest'
+import { it } from 'vitest'
 
 @Controller('posts')
 class PostsController {

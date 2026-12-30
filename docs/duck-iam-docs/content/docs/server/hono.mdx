@@ -551,6 +551,7 @@ import { Hono } from 'hono'
 import { IamEngine } from '@gentleduck/iam'
 import { IamMemoryAdapter } from '@gentleduck/iam/adapters/memory'
 import { iamGuard } from '@gentleduck/iam/server/hono'
+import { expect, it } from 'vitest'
 
 function makeApp(userId?: string) {
   const engine = new IamEngine({

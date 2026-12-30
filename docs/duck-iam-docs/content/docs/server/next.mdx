@@ -188,6 +188,7 @@ A server component has no `Request` to derive an environment from, so the last t
 // app/posts/[id]/page.tsx
 import { Suspense } from 'react'
 import { checkIamAccess } from '@gentleduck/iam/server/next'
+import { auth } from '@/lib/auth'
 import { engine } from '@/lib/engine'
 
 // Reads the session and checks on each request, so under Cache Components it sits inside <Suspense>.
@@ -261,6 +262,7 @@ export async function getIamPermissions<
 // app/layout.tsx
 import { Suspense } from 'react'
 import { getIamPermissions } from '@gentleduck/iam/server/next'
+import { auth } from '@/lib/auth'
 import { engine } from '@/lib/engine'
 // export const { AccessProvider } = createIamAccessControl(React): see client/react
 import { AccessProvider } from '@/lib/access-client'
@@ -679,6 +681,7 @@ A route handler is a function of a `Request`, so a test calls it with no server.
 import { IamEngine } from '@gentleduck/iam'
 import { IamMemoryAdapter } from '@gentleduck/iam/adapters/memory'
 import { withIamAccess } from '@gentleduck/iam/server/next'
+import { expect, it } from 'vitest'
 
 function makeHandler(userId: string | null) {
   const engine = new IamEngine({

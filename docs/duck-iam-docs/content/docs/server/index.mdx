@@ -132,6 +132,9 @@ So the record must belong to the scope it is checked in. The wrappers name a rec
 - Check in the handler once the row is loaded, with the row's own org as the scope.
 
 ```ts
+import type { Request } from 'express'
+import { iamGuard } from '@gentleduck/iam/server/express'
+
 // The org your auth layer put on the session, not one the request names.
 const orgOf = (req: Request) => req.user?.orgId
 
@@ -274,6 +277,8 @@ Up to 6.0.0 such a guard checked the request with no id, or with an id the clien
 
 ```ts
 import path from 'node:path'
+import express, { type Request } from 'express'
+import { iamGuard } from '@gentleduck/iam/server/express'
 
 /** The file express.static sends for this request, as one id. */
 const staticFileOf = (req: Request) => {
@@ -291,7 +296,7 @@ On Hono, `serveStatic` joins the whole path, `/files` included, to its `root`, s
 ```ts
 import path from 'node:path'
 import { serveStatic } from '@hono/node-server/serve-static'
-import type { HonoContext } from '@gentleduck/iam/server/hono'
+import { type HonoContext, iamGuard } from '@gentleduck/iam/server/hono'
 
 /** The file serveStatic({ root: './' }) sends for this request, as one id, such as `/files/report.pdf`. */
 const staticFileOf = (c: HonoContext) => {
@@ -315,6 +320,8 @@ If the parameter has another name, read it through `iamResourceIdOf`, which join
 
 ```ts
 import path from 'node:path'
+import type { Request } from 'express'
+import { iamGuard } from '@gentleduck/iam/server/express'
 
 /** One id per path, however its slashes and dots are written: `secret/` and `x/../secret` are `/secret` too. */
 const fileIdOf = (req: Request) => path.posix.resolve('/', [req.params.path].flat().join('/'))
