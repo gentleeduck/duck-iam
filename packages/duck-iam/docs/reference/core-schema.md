@@ -181,10 +181,16 @@ export type CombiningAlgorithm =
   | 'highest-priority'  // identical to first-match
 
 export type PolicyCombine =
-  | 'and'               // every policy must allow; any deny is final. Default
+  | 'and'               // every applicable policy must allow; any deny is final. Default
   | 'allow-overrides'   // any policy that allows wins
   | 'first-applicable'  // first non-NotApplicable policy wins, including one voting its default
 ```
+
+A policy with no rule for the pair, the roles' policy included, does not vote
+under `'and'`. So where no role grants a pair, a policy's allow decides alone:
+deleting a role, or taking away its last grant of a pair a policy allows, makes
+that allow a grant to everyone. In an incident, save a deny policy rather than
+editing the role.
 
 "Source order" is the order rules arrive in `policy.rules`, which for a stored
 policy is the order they were saved in. Equal-priority rules of opposing effect
@@ -221,7 +227,7 @@ export interface IRole<TAction, TResource, TId, TScope> {
 | `IRole.inherits` | yes | No parents. A role inherited from more than `MAX_INHERITANCE_DEPTH` = 32 levels up is an **error**, because the runtime denies every check of whoever holds the role below it |
 | `IRole.scope` | yes | Unscoped role. `''` is refused for the same reason as the permission-level one; `validateRole` gained this check late — before it, `admin.saveRole({ scope: '' })` went through the *validated* write API and stored a role no request can satisfy |
 | `IRole.metadata` | yes | — |
-| `IRole.name` | **no in the type** | The runtime does not enforce it: `validateRole` checks `id`, `scope`, `permissions` and `inherits` and never reads `name`, so `{ id: 'role1', permissions: [...] }` returns `valid: true` and stores through `saveRole`. TypeScript is the only thing requiring it, so a role assembled from untyped JSON can reach a store without one. If your admin UI needs a display name, check `typeof role.name === 'string' && role.name !== ''` yourself before the write |
+| `IRole.name` | **no in the type** | `validateRole` refuses a missing or blank name with `MISSING_FIELD`, `build()` a blank one (it names a role by its id when `.name()` is not called), and every save and `import` refuse it too, since the SQL stores do. The evaluator never reads it, so a stored row without one is still read (`isReadableWhenStored`). Up to 6.0.0 `validateRole` never read `name`, so `{ id: 'role1', permissions: [...] }` returned `valid: true` and only the save refused it |
 
 `rolesToPolicy()` turns every role into a single synthetic ABAC policy whose id
 is `IAM_RBAC_POLICY_ID` = `'__rbac__'`, so RBAC and ABAC compose through one
@@ -274,7 +280,7 @@ export interface IAccessRequest<TAction, TResource, TScope> {
 | Field | Optional | Omitting it means |
 |---|---|---|
 | `ISubject.scopedRoles` | yes | No scoped assignments; only the flat `roles` list applies. An adapter that omits `getSubjectScopedRoles` leaves this undefined |
-| `IScopedRole.scope` | yes | A grant held at no scope, so it grants nothing. A global grant belongs in `ISubject.roles`, or in `getSubjectRoles()` for an adapter. On a subject handed to `authorize()` such an entry is read and held nowhere; from `getSubjectScopedRoles()` the engine refuses the answer, and the subject's checks deny |
+| `IScopedRole.scope` | yes | A grant held at no scope, so it grants nothing. A global grant belongs in `ISubject.roles`, or in `getSubjectRoles()` for an adapter. On a subject handed to `authorize()` such an entry is read and held nowhere, and holds nothing its role inherits, as a row at `''` does; from `getSubjectScopedRoles()` the engine refuses the answer, and the subject's checks deny |
 | `IScopedRole.attributes` | yes | Per-*assignment* attributes, distinct from `ISubject.attributes` which describe the subject globally. Undefined when the store carries none |
 | `IResource.id` | yes | The check is about the resource *type*, not one instance |
 | `IEnvironment.now` | yes | **Auto-injected by the engine as `Date.now()` when absent** (`ensureEnvNow`, `engine.libs.ts`), so `before` / `after` and `$environment.now` always resolve. An explicit `now` is never overwritten — pin it in tests or a `beforeEvaluate` hook |
@@ -307,7 +313,7 @@ export interface IDecision {
 | Field | Present when |
 |---|---|
 | `rule` | A rule fired. Absent on a default-effect verdict |
-| `policy` | The policy whose vote decided, also one that voted its default. Absent when no policy applied, when the deciding policy threw, and on a reserved-refusal denial |
+| `policy` | The policy whose vote decided, also one that voted its default, and the policy that threw on a policy-error deny, as `explain()` names it. Absent when no policy applied and on a reserved-refusal denial |
 | `applicable` | `false` when targets did not match or no rule has the request's action and resource — the policy is NotApplicable and contributes nothing to the cross-policy combine. Omitted or `true` otherwise |
 | `failure` | Only when the deny came from the *engine failing*, never from a policy saying no. `'input'` = the request was rejected (a malformed `subjectId`, or the reserved refusal token); `'resolution'` = the subject could not be resolved, which is where an adapter outage lands; `'evaluation'` = evaluation threw |
 
@@ -432,7 +438,7 @@ function parseRoleRow<TAction, TResource, TRole, TScope>(raw: unknown): AccessCo
 |---|---|---|---|
 | `validatePolicy` | `unknown` — a store row, an admin form payload, parsed JSON — plus an optional declared vocabulary | `IResult` | never; `validate-boundary-robustness.test.ts` pins that for malformed rule rows |
 | `validateRole` | `unknown` | `IResult` | never — every path returns an `IResult`, including the `!isPlainObject` early return in `validate.ts` |
-| `validateRoles` | `unknown` rows, plus an optional declared vocabulary | `IResult` | never — a row that is not an `IRole` is reported as an `INVALID_TYPE` issue (`validate.ts`), not thrown |
+| `validateRoles` | `unknown` rows, plus an optional declared vocabulary | `IResult` | never — a row that is not an `IRole`, and a list that is none (text, `null`, `{ roles: [...] }`), is reported as an `INVALID_TYPE` issue (`validate.ts`), not thrown. Up to 6.0.0 a list that was none threw a `TypeError` |
 | `parsePolicyRow` | `unknown` | the row itself (same reference) when `valid`, or when its only errors are ones `isReadableWhenStored` lets through, else `null` | never |
 | `parseRoleRow` | `unknown` | ditto | never |
 
@@ -486,17 +492,17 @@ Errors block. Warnings do not.
 | Code | Level | Emitted by | Means | Fix |
 |---|---|---|---|---|
 | `INVALID_TYPE` | error | policy, rule, role, roles | The value is the wrong JS type: non-object policy/role, non-string `description` (policy or rule), non-number `version`, non-object or `null` `targets`, non-array `targets.*`, non-object rule `metadata`, non-string entry in `targets.actions`/`.resources`/`.roles`, non-finite `priority`, non-string action/resource of a rule (a permission's is `MISSING_FIELD`), control chars (in a rule's `actions`/`resources`, an entry of `targets.*`, a role `id`, or a permission's `action`/`resource` — §3.7 lists what is not covered), non-string or empty `scope`, non-array `inherits` or a non-string entry in it, non-object `permissions[i]` or `permissions[i].conditions`, a malformed row in `validateRoles` | Fix the type. For `scope`, omit the field rather than passing `''` |
-| `MISSING_FIELD` | error | policy, rule, role | A required field is absent or empty: policy `id` and `name`, policy `rules`; rule `id`, `actions`, `resources`, `conditions`; role `id`, `permissions`, `permissions[i].action`/`.resource`; condition `field`. Note the `name` here is the **policy** name — `validateRole` does not check a role's `name` (§3.7) | Supply it. For `conditions`, `{ all: [] }` is the unconditional spelling |
+| `MISSING_FIELD` | error | policy, rule, role | A required field is absent or empty: policy `id` and `name`, policy `rules`; rule `id`, `actions`, `resources`, `conditions`; role `id`, `name`, `permissions`, `permissions[i].action`/`.resource`; condition `field`. A role's `name` must hold a character other than white space; a stored row without one is still read | Supply it. For `conditions`, `{ all: [] }` is the unconditional spelling |
 | `RESERVED_ID` | error | policy | The policy `id` is `'__rbac__'` (`IAM_RBAC_POLICY_ID`), the id of the policy `rolesToPolicy` builds. The interpreter tells that policy by its id, putting it last under `first-applicable` and letting a throwing rule abstain in it, so an authored policy under it lost its deny there. The engine refuses one in the store too (`storedPolicyProblem`) | Pick another id |
 | `INVALID_ALGORITHM` | error | policy | `algorithm` is not one of the four | Use `deny-overrides`, `allow-overrides`, `first-match` or `highest-priority` |
 | `INVALID_EFFECT` | error | rule | `effect` is not `allow` or `deny` | — |
 | `INVALID_RULE` | error | rule | The rule is not a plain object (`null`, a string, an array) | — |
-| `INVALID_CONDITION` | error | condition | Not an object; no `all`/`any`/`none` key; **more than one** of them; the group key's value is not an array | Split a multi-key group into nested single-key groups. The evaluator refuses such a group too, and its policy then votes as one it cannot evaluate |
+| `INVALID_CONDITION` | error | condition | Not an object; no `all`/`any`/`none` key; **more than one** of them; the group key's value is not an array | Split a multi-key group into nested single-key groups. The evaluator refuses each of these shapes too, and its policy then votes as one it cannot evaluate, except a group with no keys at all (`{}`, `[]`, an empty item inside a group), which it reads as no conditions. For that shape `validatePolicy`, `savePolicy`, `preload({ validator: true })` and the five adapters' reads are the only check |
 | `INVALID_OPERATOR` | error | condition | `operator` is absent or outside the 19 | See §3.5 |
 | `MISSING_VALUE` | error | condition | An operator other than `exists`/`not_exists` has no `value`, or has `value: undefined` | Supply an operand. `JSON.stringify` drops `undefined`, so both spellings arrive at a store identically, and the evaluator throws `IAM_CONDITION_OPERAND_TYPE` on both |
 | `OPERAND_TYPE_MISMATCH` | error | condition | The operand's type does not match what the operator compares, or it holds a number that is not finite or a list with a hole, which JSON writes as `null`. See the matrix in §3.5 | Fix the operand type. `nin: 'gold'` should be `nin: ['gold']` |
 | `LIMIT_EXCEEDED` | error | policy, rule, condition | One of the caps in §3.4 | Split the policy/rule, shorten the field or value, or flatten the condition tree |
-| `UNKNOWN_FIELD` | error | policy, targets, rule, leaf condition, condition group | A key `POLICY_JSON_SCHEMA` forbids — it sets `additionalProperties: false` on each of those five. `checkKnownKeys` runs on those five and nowhere else, so a **role** or a **permission** carrying an extra key validates clean (§3.7) | Fix the spelling. A key explicitly set to `undefined` is **not** reported — `JSON.stringify` drops it |
+| `UNKNOWN_FIELD` | error | policy, targets, rule, leaf condition, condition group, role, permission | A key `POLICY_JSON_SCHEMA` forbids — it sets `additionalProperties: false` on the first five — or a key `IRole` or `IPermission` does not declare. A stored role row with one is not read, since `scopes` or `inherit` misspelt made a scoped role global and `effect: 'deny'` on a permission granted it. Up to 6.0.0 `checkKnownKeys` ran on the first five only | Fix the spelling. A key explicitly set to `undefined` is **not** reported — `JSON.stringify` drops it |
 | `ERR_REGEX_CATASTROPHIC` | error | condition | A `matches` pattern that `detectCatastrophicRegex` screens out | Rewrite the pattern; see §3.6 |
 | `ERR_REGEX_INVALID` | error | condition | A `matches` pattern that will not compile | Fix the syntax. An uncompilable pattern throws `IAM_CONDITION_PATTERN_REFUSED` at evaluation, which makes the policy Indeterminate |
 | `ERR_REGEX_USER_SOURCED` | error | condition | A `matches` pattern read from the request (`value` starting with `$`) | Use a literal pattern. `evalCondition` refuses a caller-supplied pattern outright (a ReDoS vector), so it throws on every request and the policy is Indeterminate: a deny if it has any deny rule, else its `defaultEffect` |
@@ -605,9 +611,11 @@ is exported, so you can screen a pattern before offering it in a form.
 | adjacent unbounded quantifiers over the same characters | `.*.*`, `a+a+` |
 | three or more unbounded quantifiers competing for the same characters | `.*/.*/.*` |
 | `bounded-large-quantifier` | `a{1,1000000}` (`a{1,1000}` is accepted, at the threshold) |
-| `^` after a part that can read a character | `a?^b`, `x(?=y^)` |
+| `^` after a part that can read a character, which then matches only where that part reads nothing | `a?^b`, `x(?=y^)` |
 | too many ways to split a value between its parts | `(\d+)(\d+)x`, `.*foo.*bar` |
 | too many ways to read 8 characters in a row | 30 optional letters, `a?b?c?...` |
+| a repeated group a round of which can read nothing, with many ways to split a value (weighted, as it is slow on Bun) | `(?:a?){6}[a-z]+[a-z]$`; write `a{0,6}[a-z]+[a-z]$` |
+| a modifier group that names `i`, at any depth | `^(?i:admin)$`, `(?-i:a)`; write both cases out, as `^[Aa][Dd][Mm][Ii][Nn]$` |
 
 The pattern is read the way `RegExp` reads it, so the literal `*` in a glob-shaped
 `^([a-z0-9*-])+$` is no quantifier. `(\+)+` is accepted for the same reason.
@@ -627,9 +635,7 @@ one names what to do instead.
 
 | Not checked | Where | What happens | What to do |
 |---|---|---|---|
-| `role.name` | `validateRole` (`validate.ts`) | A role with no `name` returns `valid: true`. `IRole` requires it, so only TypeScript enforces it | Check it yourself on any role built from untyped JSON |
 | Control chars in a **policy** `id` or `name`, or a **rule** `id` | `validatePolicy` / `validateRuleShape` | Accepted. The check (`hasControlChar`) is applied to a rule's `actions` and `resources` (`validate.libs.ts`), every entry of `targets.actions` / `.resources` / `.roles`, a role `id` (`validate.ts`) and a permission's `action` / `resource` (`validate.ts`), and nowhere else. `POLICY_JSON_SCHEMA` agrees on the policy side: its `NO_CONTROL_CHARS` pattern (`schema.ts`) is on rule `actions` / `resources` items only, and the schema describes policies only — there is no published role schema | Screen ids in your admin form. A control char is invisible in a UI, so the id reads as a different id than it is |
-| Unknown keys on a **role** or a **permission** | `validateRole` | Accepted. `checkKnownKeys` is called on the policy, its `targets`, each rule, each leaf condition and each condition group — never on a role or a permission object. `{ id, name, permissions: [], typo: 1 }` returns `valid: true` with no issues, where the same stray key on a policy is an `UNKNOWN_FIELD` error | Watch for misspelled `scope` / `conditions` on a permission — the engine ignores the key and the grant is not the one you wrote |
 | The reserved refusal token `'unknown'` | every validator | A rule with `actions: ['unknown']`, or a permission `{ action: 'unknown', resource: 'unknown' }`, validates clean and stores clean. The engine refuses any request naming it before consulting a policy, so nothing ever asks the question that grant answers — see §6.1 | Do not use `'unknown'` as an action or resource name. If your vocabulary needs the word, rename it (`unspecified`, `other`) |
 
 ---
@@ -741,7 +747,9 @@ uncompilable `matches` pattern throws `IAM_CONDITION_PATTERN_REFUSED`, and a
 compiled; a group past `MAX_CONDITION_DEPTH` throws `IAM_CONDITION_GROUP_INVALID`
 instead of returning `false`. All of these become
 Indeterminate, and the engine fails closed on Indeterminate. The validator's job
-is to make that path rare, not to be the only line.
+is to make that path rare, not to be the only line. One shape has no second
+line: a group with no keys at all (`{}`, `[]`, an empty item inside a group) is
+read by the evaluator as no conditions, so the validator alone refuses it.
 
 **`explain()` runs no validator either**, and until commit `e15213c0` it did not
 even apply the reserved-refusal gate — see §6.
@@ -974,7 +982,7 @@ whole policy closed. Give your own policies their own ids.
 | Value | Refused where | Why |
 |---|---|---|
 | control characters in a rule's `actions` / `resources` | `validateRuleShape` | Invisible in every UI that would show one, so a name reads as a different name than it is. Rejected rather than normalised: silently rewriting a name would change which rules a policy matches |
-| a non-string or control-character entry in `targets.actions` / `.resources` / `.roles` | `validatePolicy` | No request names a non-string, so on the roles axis the policy would apply to nobody and the denies inside it would never run; on the other two the comparison itself throws. The compiled table refuses such a policy by name, and every request is denied until it is fixed. Reported per axis and per index |
+| a non-string or control-character entry in `targets.actions` / `.resources` / `.roles` | `validatePolicy` | No request names a non-string, so on the roles axis the policy would apply to nobody and the denies inside it would never run; on the other two the comparison itself throws. The compiled table refuses a policy with a non-string entry by name, and every request is denied until it is fixed. A control character is refused only by `validatePolicy` and the paths that run it (the builders, `savePolicy`, `import`, `preload({ validator: true })`) and by the five store reads: from a memory seed, a custom adapter or `iamEvaluate` such a policy loads, and its deny never runs. Reported per axis and per index |
 | control characters in a role `id` or a permission's `action` / `resource` | `validateRole` | Same, plus a concrete failure: NUL is the redis assignment member separator, so `saveRole` stored a role that `assignRole` then threw on |
 | `scope: ''` on a role or a permission | `validateRole` | `''` is a scope value, not a missing one. Omit the field for global |
 | `scope: ''` or `scope: '*'` on an **assignment** | `iamAssertAssignableScope` (`shared/scope.ts`), write path only | `'*'` means "every scope" on a role's *declared* scope but is matched **literally** on an assignment, so the grant answers only a request whose own scope is the string `'*'`. A lookup (`revokeRole`) still accepts `'*'`, so pre-guard rows can be deleted; `''` is refused there too |
@@ -1140,15 +1148,14 @@ if (policy === null) {
   not run through `validatePolicy` / `validateRole`. The constructor accepts
   what `savePolicy` refuses, and a suite built on such a fixture certifies
   behaviour the product cannot produce.
-- `validateRoles` accepts untyped data. It shape-checks each row first and
-  reports a malformed one as an `INVALID_TYPE` issue rather than throwing, then
-  runs the cross-role passes over the well-formed remainder.
+- `validateRoles` accepts untyped data. It reports a list that is none, and
+  shape-checks each row first and reports a malformed one, as an `INVALID_TYPE`
+  issue rather than throwing, then runs the cross-role passes over the
+  well-formed remainder.
 - Do not name an action or resource `'unknown'`. It validates clean, and the
   engine refuses every request that names it. See §3.7 and §6.1.
 - Do not give a policy the id `'__rbac__'`. `validatePolicy` answers
   `RESERVED_ID`, and a stored row under it denies every check. See §6.2.
-- Do not rely on the validator for `role.name`. It does not check it (§3.7), so
-  a role assembled from untyped JSON can reach a store without one.
 - Do not spell "global" as `''`. Omit the field. Both `''` and, on an
   assignment, `'*'` are refused.
 - Do not rely on a warning to stop a deploy. `valid` ignores warnings by design.
