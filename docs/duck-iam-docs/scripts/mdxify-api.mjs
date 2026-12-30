@@ -6,10 +6,17 @@
 // Filenames and relative link targets are kept exactly as typedoc emits them (minus the
 // .md extension) because api/index.mdx already links to this tree that way
 // (./generated/README, ./generated/functions/createIam, ...).
+//
+// Usage: node scripts/mdxify-api.mjs [folder]
+// The folder defaults to content/docs/api/generated. Pass another one, such as a TypeDoc
+// `--out` in a temporary folder, to build the pages there and compare them with the
+// committed tree.
 import { readFileSync, writeFileSync, unlinkSync, readdirSync, statSync } from 'node:fs'
-import { join, relative } from 'node:path'
+import { join, relative, resolve } from 'node:path'
 
-const ROOT = join(import.meta.dirname, '..', 'content', 'docs', 'api', 'generated')
+const ROOT = process.argv[2]
+  ? resolve(process.argv[2])
+  : join(import.meta.dirname, '..', 'content', 'docs', 'api', 'generated')
 const PKG_TITLE = '@gentleduck/iam'
 
 function walk(dir) {
@@ -85,7 +92,7 @@ function convert(file) {
   if (isRootIndex) title = 'API / Generated Reference'
 
   const description = isRootIndex
-    ? `Every export of ${PKG_TITLE} in one page, generated straight from source with TypeDoc.`
+    ? `Every export of the package root, ${PKG_TITLE}, in one page, generated straight from source with TypeDoc. The subpaths have no generated page.`
     : (extractDescription(body) ?? `Generated API reference for ${PKG_TITLE} — ${title}.`)
 
   const frontmatter = ['---', `title: ${yamlString(title)}`, `description: ${yamlString(description)}`, '---', '']
