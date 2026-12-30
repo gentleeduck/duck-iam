@@ -90,7 +90,11 @@ await engine.admin.saveRole(
 )
 ```
 
-`saveRole` invalidates with `role.id`, `deleteRole` with the ID you passed. Both therefore evict only the subject-cache entries that hold that role - directly or through inheritance - not the whole subject cache. With no role list cached, the engine cannot tell who they are, and every subject goes.
+`saveRole` and `deleteRole` drop every cached subject, and publish `{ kind: 'roles' }` with no role id to the other engines. A store whose id column ignores case may have rewritten another spelling of the role, so the subjects that hold the id as typed are not all that change.
+
+<Callout tone="warning" title="A role edit can open a pair to a policy's allow">
+The roles vote only on a pair some role grants. Take away the last grant of a pair that a policy allows, by editing a role or deleting it, and that allow becomes the only vote there: it lets everyone in, a subject with no role included. To take access away in an incident, save a deny policy rather than edit a role. See [cross-policy evaluation](/duck-iam/core/cross-policy).
+</Callout>
 
 ### Assignments
 
