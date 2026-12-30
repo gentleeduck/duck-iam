@@ -7,10 +7,170 @@ order: 999
 
 This page mirrors the package changelog shipped inside `@gentleduck/iam` at
 `packages/duck-iam/CHANGELOG.md`. That file is the source of truth; this page is
-kept in sync with it by hand. Entries run newest first, from 6.0.0 down to the
+kept in sync with it by hand. Entries run newest first, from 6.0.1 down to the
 first published release. Names in each entry are the names that were current in
 that release: the `Iam*` / `IAM_*` export prefixes only exist from 5.0.0 onward,
 so a 2.x entry naming `FileAdapter` refers to what is called `IamFileAdapter` today.
+
+## 6.0.1
+
+6.0.1 closes many ways a check that should deny got through in 6.0.0. Much of it refuses input 6.0.0 accepted, so read
+the first list before you upgrade. Everything below changed since 6.0.0.
+
+### Before you upgrade
+
+- Stop every 6.0.0 process that writes to the store. Then, on 6.0.1, run `engine.preload({ validator: true })`, or
+  `validatePolicy` and `validateRoles` over the stored rows. They find what 6.0.1 refuses: a key a role or a permission
+  does not have, a role with a blank name, a condition group with two keys, a `matches` pattern with an `(?i:` group,
+  and `before` or `after` text with a date and time but no offset.
+- A stored role with a key it does not have cannot be read, and every check is denied until the row is fixed. The same
+  goes for a store that holds two policies, or two roles, with one id.
+- On MySQL, run the migration to exact ids, and first look for ids that differ only in case or accents; the Drizzle
+  adapter page has the queries. On Postgres, check that `DateStyle` is ISO. On MySQL, check that mysql2's `charset` is
+  unset or utf8mb4.
+- On Redis, look for rows that hold a lone surrogate with the script on the Redis adapter page, and save them again. A
+  6.0.0 store that holds one denies every check.
+- Under a Hono or Nest prefix, look at every policy written for the prefix's type, such as `api`. Checks now use the
+  real type, so such a policy stops matching.
+- Add `uuid` to your app's dependencies if you import it. On Node 18 an `import` of a Drizzle schema needs
+  `--experimental-global-webcrypto` to make an id.
+- If you deleted a role on 6.0.0 with Redis, Prisma or Drizzle, follow the checks on that adapter's page: grants or
+  `inherits` edges may have stayed.
+
+### Engine and checks
+
+- A check reads what decides it as it was at the call. A field `beforeEvaluate` leaves out of the request it returns is
+  the one it was handed; set it to `undefined` to drop it.
+- A request the engine cannot read is denied with `failure: 'input'` and the reason `invalid request`. So is one with no
+  resource, or with a scope or resource id over 1,024 characters.
+- The engine refuses a config key it does not read, a misspelt hook and a hook that is not a function, with
+  `IAM_ENGINE_INVALID_CONFIG`. A config built from a class or from `Object.create(defaults)` keeps every option.
+- A `permissions()` batch waits `hookTimeoutMs` in all on its `afterEvaluate`, `onDeny` and `onError` hooks, and refuses
+  a check whose action, resource, resource id or scope is over 1,024 characters.
+- `authorize()` matches roles reached through `inherits` in `targets.roles`, as `can()` did.
+- `explain()` shows the roles the decision used, traces a policy that does not apply as not applicable, and names a held
+  value no condition compares in `actualKind`.
+- `healthCheck()` says when `dispose()` released the engine's invalidator.
+
+### Roles and scopes
+
+- A deny aimed at the granted role, or at a role between it and a role that declares its own scope, now counts at that
+  declared scope. Those roles grant nothing there.
+- A scoped grant at `''` or at no scope holds none of the roles it inherits.
+- A deny on a role of an `inherits` cycle holds where the cycle brings back the assigned role's own permissions.
+- A scoped grant whose roles reach one another only past 32 levels of `inherits` is refused.
+- `validateRole` and the role builder refuse a role with a blank name, and `validateRole` refuses a key a role or a
+  permission does not have, on a save and on a read. A role built without `.name()` is named by its id.
+- `preload({ validator: true })` checks the stored roles against each other, so it finds a dangling parent.
+- The engine reports a condition on `subject.roles` that names a role no stored role defines.
+
+### Conditions and patterns
+
+- A field that is `NaN` is refused by every operator that compares it.
+- A `matches` pattern with any modifier group that names `i`, such as `(?i:`, is refused. Write both cases out, as
+  `[Aa]dmin`.
+- A pattern that repeats a group a round of which can read nothing, such as `(?:a?){6}`, counts each step 8 times, since
+  Bun takes that much longer on it.
+- A policy may hold at most 256 `matches` patterns, and 500 million steps for all of them. The patterns of every policy
+  one check reads share those steps, and the policy that would pass them is not evaluated.
+- A stored row with a pattern refused only by these new rules is still read; only that condition is refused when it
+  runs.
+- A condition group with two keys is refused, and so is an item of a group's list that is not an object.
+- `before` and `after` read a date the same way on every server. Text that is no date, or a date and time with no
+  offset, is refused.
+- A list the request hands a set operator may not hold text over 16,383 characters.
+- `iamEvalCondition` and `iamEvalConditionGroup` read the request as the engine does: they refuse a request it refuses,
+  and set `environment.now` when it is missing.
+- A `$` reference with an empty segment resolves to nothing, and a condition field with one is Indeterminate.
+
+### Policies and validation
+
+- The unreachable target check reads rule patterns, and its message says to add an allow only for a pair a role grants.
+- `validatePolicy` warns with `UNRESOLVABLE_VALUE` for a `$` path inside an `in` or `nin` list, and for `environment.ip`
+  written in another spelling.
+- `validatePolicy` with declared roles reports a condition on a role it does not declare.
+- A policy that holds a deny keeps its place under the reserved id `__rbac__`.
+- A save checks the copy it stores, and refuses a row nested more than 100 levels deep, an operand JSON would write as
+  `null`, and a row that is not plain data.
+- The rule builder refuses a rule whose conditions hold for everyone, and the `When` builders refuse a wildcard and an
+  id or key that is not text.
+- Only the boolean `true` opts in to `defaultEffect: 'allow'`.
+
+### Cache and invalidation
+
+- A write drops every cached answer it may change, whatever spelling of the id it was given. A role or assignment write
+  drops every cached subject.
+- A cached entry ends with its TTL when the wall clock is set back or the host sleeps.
+- A grant boundary that names no moment, such as `NaN` or text, is no longer cached for a full `cacheTTL`.
+- A check that comes in after a grant ends no longer takes the answer of a load begun before.
+- A subject load the engine gave up on counts against `maxConcurrentSubjectLoads` until the store answers it.
+- An admin write that lands after `adapterTimeoutMs`, or that the adapter gave up on itself, no longer leaves the old
+  answer cached.
+- The engine skips the echo of its own invalidation. A second invalidation in the same millisecond is no longer dropped
+  as a replay, and a captured one is no longer applied again with its signature spelled another way, or from a node
+  whose clock runs ahead.
+- `createIamRedisInvalidator` refuses options it cannot use and reports dropped messages per reason, and a hook whose
+  promise rejects no longer ends the process.
+
+### Admin and import
+
+- An admin write refuses a row or an attribute bag the store would not keep as written, such as half a surrogate pair,
+  U+0000, or a number the store would keep as another. Set an attribute to `null` to blank it.
+- An import checks every row against the store before its first write, and refuses ids the store keeps as one.
+- A batch grant with a role nothing defines writes nothing.
+- The engine's own scope move no longer widens a grant or lifts a ban: it refuses to move a time-boxed grant or an
+  unscoped one.
+
+### Adapters
+
+- The memory, file, HTTP, Redis and Drizzle adapters refuse an option they do not know.
+- The file adapter sees another process's writes, keeps its store's folder, links, mode and group, reads a store saved
+  with a byte-order mark, and refuses a row whose id is not its key.
+- The HTTP adapter has one deadline across all its tries, and `timeoutMs` covers the body. It no longer sends a write
+  again after a 5xx, which could bring a revoked grant back, and it refuses headers it would drop or leak.
+- The Redis adapter merges attributes in one compare-and-set script, moves a grant itself, which needs `eval`, and
+  refuses a `keyPrefix` with `assignments:` in it. `deleteRole` takes the role from every holder, behind an ioredis
+  `keyPrefix` and on a Cluster too.
+- Drizzle compares role ids, policy ids and scopes exactly on every dialect. A grant whose start is ahead is held like
+  an active one, a grant keeps the window and bag it asks for or is refused, and writes go to the primary under
+  `withReplicas`. On MySQL an id over 191 characters is refused instead of cut.
+- Prisma checks every value a MySQL `varchar(191)` column would cut, and its grant batches no longer leave rows the
+  engine was told were not written.
+- A Postgres attribute write no longer loses a write that ran at the same time, and a SQL write onto a corrupt attribute
+  bag no longer drops its deny keys.
+- The adapter compliance suite checks grant windows and attributes on every grant path, lists more than one page, and
+  can run each write against a store that fails.
+
+### Server integrations
+
+- Under `trustProxy` the client address comes from the framework alone, and `environment.ip` holds each address in one
+  spelling.
+- A server setup refuses an option key it does not read, wherever the options object holds it.
+- An admin `authorize` must return `true` or an actor to let a caller in. The admin CSRF check must answer `true`, and
+  only `csrfCheck: false` turns it off.
+- The admin routers' reads answer with `Cache-Control: no-store`, every router has a route that revokes a scoped role,
+  and an assign body with a key the router does not read is refused.
+- The Express, Hono, Next and Nest gates await an async extractor, and a failing Express hook no longer stops the
+  process.
+- The Nest guard works registered as it is or with `useClass`, checks a handler that a decorator above `@IamAuthorize`
+  wrapped, and refuses metadata it does not read.
+
+### Client and devtools
+
+- The devtools Subjects panel saves only the attributes you changed. Its flow log and trace tree render nothing under
+  `NODE_ENV=production`.
+- `IamAccessClient.fromServer` refuses a redirect and a body that is no permission map.
+- React's `usePermissions` no longer shows one account's map to the next, and Vue's `provideAccess` follows a ref, a
+  getter or a reactive map.
+- A client check on a map that never arrived denies instead of throwing.
+
+### Types
+
+- A typo in a server helper's action, resource or scope fails to compile again on a typed engine.
+- The built types no longer pass an engine of either mode as a production engine.
+- `attr()`, `resourceAttr()` and `env()` work with an interface attribute bag.
+- The `drizzle-orm` peer range starts at 0.30.5.
+
 
 ## 6.0.0
 
