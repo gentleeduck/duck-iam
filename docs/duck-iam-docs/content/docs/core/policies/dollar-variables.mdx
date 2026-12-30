@@ -269,6 +269,8 @@ Full type machinery on [typed dollar-paths](/duck-iam/advanced/config/dollar-pat
 )
 ```
 
+This allow is a real grant wherever no role grants the pair: under `'and'` it is then the only vote, so a subject with a `tenantId` and no role may do anything to every document of its tenant. Name the actions your roles grant on `document` in place of `'*'`, or keep a role that grants every pair. See [when no rule matched](/duck-iam/core/policies/combining-algorithms#when-no-rule-matched).
+
 ### Prevent self-actions
 
 ```ts
