@@ -204,6 +204,8 @@ Inside a segment, `:` and `\` are backslash-escaped, and a leading `@` is escape
   under a plain `Record<string, boolean>`.
 </Callout>
 
+A key the batch did not check is not in the map, and reads `undefined`. Read a key with `=== true`, or with the client's `iamCan(map, action, resource, resourceId, scope)`, never with `!== false` or `in`: both read a key that was never checked as a grant. The keys are plain text, checked when the batch runs: the type does not tie a key to the checks you passed.
+
 `opts.telemetry` defaults to `true`. Passing `{ telemetry: false }` skips the per-check `onMetrics` emission and its `performance.now()` calls, for hot UI gates where an outer `authorize()` already records the signal. It saves about a tenth of the time with the package's own metrics aggregator wired, and nothing when the hook is not. Available since 2.2.0.
 
 Throws - unlike `can` and `check`, an invalid batch is a caller bug, not a fail-closed deny:
