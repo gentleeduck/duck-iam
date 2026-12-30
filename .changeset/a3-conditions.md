@@ -6,8 +6,8 @@
 Runtimes do not agree on such a group. Deno, and Node 25 once it has compiled about 17,000 patterns, read even a group
 of one branch, such as `^(?i:admin)$`, with the case told apart, so a deny on it was skipped for `ADMIN` there and not
 elsewhere. Past ASCII each runtime folds case by its own Unicode tables: Bun 1.4 lacks five letter pairs of Unicode 16,
-so a deny on `(?i:[\u0180-\u024f])` skipped some letters on Bun only. 6.0.1 refused such a group only when it held a
-`|`, and told you to write one group per branch, which these runtimes misread too. Now the guard and `validatePolicy`
+so a deny on `(?i:[\u0180-\u024f])` skipped some letters on Bun only. One group per branch is misread the same way.
+Now the guard and `validatePolicy`
 refuse every `(?i:`, `(?is:` or `(?-i:` group with `ERR_REGEX_CATASTROPHIC`, and the reason says to write both cases
 out, as `^[Aa][Dd][Mm][Ii][Nn]$`. A stored row that holds one is still read, and the condition is Indeterminate, so a
 deny on it denies every request it targets and an allow on it grants nothing. Search your `matches` patterns for
