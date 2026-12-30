@@ -1058,7 +1058,10 @@ describe("the course's Express middleware reads the path as Express routes it", 
 // was not JSON gave 500.
 describe('the course samples check the status a body sets', () => {
   const blocks = codeBlocks(read('docs/duck-iam-docs/content/docs/course/chapter-6.mdx'))
-  const writers = blocks.filter((code) => /\b(createDocument|setDocumentStatus|updateDocument)\(/.test(code))
+  // The blocks that call the writes; src/documents.ts, which defines them, stores what it is handed.
+  const writers = blocks.filter((code) =>
+    /(?<!function )\b(createDocument|setDocumentStatus|updateDocument)\(/.test(code),
+  )
 
   it('reads the status through bodyStatus, and answers 400 before storing one it does not know', () => {
     for (const code of writers) {
