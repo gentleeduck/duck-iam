@@ -562,16 +562,6 @@ function makeMysqlMock({ collation = 'exact' }: { collation?: 'exact' | 'folding
           }),
         }
       }) as unknown as MysqlTestConfig['db']['update'],
-      // As drizzle's MySQL drivers do: the body runs on the same tables, and a throw puts the grants back as they were.
-      transaction: async (body: (tx: unknown) => Promise<unknown>) => {
-        const before = tables.assignments.map((row) => ({ ...row }))
-        try {
-          return await body(config.db)
-        } catch (err) {
-          tables.assignments.splice(0, tables.assignments.length, ...before)
-          throw err
-        }
-      },
     },
     dialect: 'mysql',
     // `isNull` and `or` gate optional paths, as in the pg mock.
@@ -583,6 +573,18 @@ function makeMysqlMock({ collation = 'exact' }: { collation?: 'exact' | 'folding
     },
     tables: tableRefs as unknown as MysqlTestConfig['tables'],
   }
+  // As drizzle's MySQL drivers do: the body runs on the same tables, and a throw puts the grants back as they were.
+  Object.assign(config.db, {
+    transaction: async (body: (tx: unknown) => Promise<unknown>) => {
+      const before = tables.assignments.map((row) => ({ ...row }))
+      try {
+        return await body(config.db)
+      } catch (err) {
+        tables.assignments.splice(0, tables.assignments.length, ...before)
+        throw err
+      }
+    },
+  })
   return { config, tables }
 }
 
