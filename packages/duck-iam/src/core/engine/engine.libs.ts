@@ -1025,12 +1025,15 @@ function assertOptionalNonEmptyStringParam(name: string, value: unknown): assert
  * for one over 256 keys. For `setAttributes` and for a grant's `attributes`.
  * NOTE: a value is at most a flat record of scalars, so no walk of it can go deeper than two levels.
  */
+/** Keys a subject's attribute bag, or a grant's, may hold. */
+const MAX_ATTRIBUTE_KEYS = 256
+
 function assertAttributesParam(value: unknown): asserts value is IamPrimitives.Attributes {
   const problem = iamAttributesProblem(value)
   if (problem !== undefined) throwIamError('IAM_ENGINE_ATTRIBUTES_PARAM_INVALID', problem)
   // SECURITY: capped so a hostile caller cannot store an unbounded bag that every resolve() then walks.
   const keyCount = Object.keys(value as object).length
-  if (keyCount > 256) {
+  if (keyCount > MAX_ATTRIBUTE_KEYS) {
     throwIamError('IAM_ENGINE_ATTRIBUTES_PARAM_INVALID', { reason: 'too-many-keys', count: keyCount })
   }
 }
@@ -3055,6 +3058,14 @@ export function createAdmin<
       assertWellFormedId('subjectId', subjectId)
       assertAttributesParam(attrs)
       assertOptionalNonEmptyStringParam('actor', opts?.actor)
+      // SECURITY: the cap counted one call's keys, and the write merges, so calls of new keys grew one subject's bag
+      // without bound, and every check of the subject walks it. The keys the bag holds after the merge are counted,
+      // a key cleared with `null` among them, as some stores keep it. Two writers at once can still pass it together.
+      const stored = await run((o) => adapter.getSubjectAttributes(subjectId, o), 'admin.getSubjectAttributes')
+      const count = new Set([...Object.keys(stored ?? {}), ...Object.keys(attrs)]).size
+      if (count > MAX_ATTRIBUTE_KEYS) {
+        throwIamError('IAM_ENGINE_ATTRIBUTES_PARAM_INVALID', { reason: 'too-many-keys', count })
+      }
       await writeThenInvalidate(
         () => run(() => adapter.setSubjectAttributes(subjectId, attrs, opts), 'admin.setSubjectAttributes'),
         dropEverySubject,

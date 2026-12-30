@@ -247,6 +247,27 @@ describe('engine.admin input validation', () => {
       expect(Object.keys(await adapter.getSubjectAttributes('user-1'))).toHaveLength(256)
     })
 
+    // SECURITY: the cap counted one call's keys and the write merges, so calls of 256 new keys each grew one subject's
+    // bag without bound, and every check of that subject walked it.
+    it('rejects a call whose merge with the stored bag passes 256 keys, and writes nothing', async () => {
+      const { adapter, engine } = buildEngine()
+      const bag = (from: number, keys: number) =>
+        Object.fromEntries(Array.from({ length: keys }, (_, i) => [`k${from + i}`, i]))
+      await engine.admin.setAttributes('user-1', bag(0, 200))
+      const meta = await attributesParamInvalid(engine.admin.setAttributes('user-1', bag(200, 57)))
+      expect(meta).toEqual({ count: 257, reason: 'too-many-keys' })
+      expect(Object.keys(await adapter.getSubjectAttributes('user-1'))).toHaveLength(200)
+    })
+
+    it('CONTROL: writes again, or clears, keys of a full bag', async () => {
+      const { adapter, engine } = buildEngine()
+      const bag = (from: number, keys: number) =>
+        Object.fromEntries(Array.from({ length: keys }, (_, i) => [`k${from + i}`, i]))
+      await engine.admin.setAttributes('user-1', bag(0, 256))
+      await engine.admin.setAttributes('user-1', { ...bag(0, 100), k0: null })
+      expect(Object.keys(await adapter.getSubjectAttributes('user-1'))).toHaveLength(256)
+    })
+
     // SECURITY: the file, SQL and Prisma adapters read a bag holding such a value back as corrupt, and the next
     // setAttributes merges onto `{}`, so a deny attribute such as `suspended` written before it is gone.
     it('rejects a value nested past a flat record, at any depth, under the key that holds it', async () => {
