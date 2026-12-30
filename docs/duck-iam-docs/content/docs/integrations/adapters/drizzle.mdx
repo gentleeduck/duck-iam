@@ -474,6 +474,8 @@ A bad **policy** row throws `IAM_UNREADABLE_POLICY` (`meta: { adapter: 'drizzle'
 
 Both halves of the parse are covered: a JSON column that will not parse, and one that parses into the wrong shape. The second is the nastier: a `rules` value that was encoded twice parses to the string `'[]'`, which reads loosely like a policy with no rules, and under `deny-overrides` that is a policy that denies nothing. On a text column, as SQLite's, it is refused. A Postgres `jsonb` column holding a JSON string is different: the adapter decodes it once more, since `json: 'string'` and bun-sql stored values there as strings, so `'"[]"'` reads as `[]`, a policy with no rules, and rules stored as a string read as those rules. A plain `[]` is valid: a policy with no rules.
 
+JSON the adapter reads as text, as on SQLite or with `json: 'string'`, must give each key once in each object. Text that gives one twice, such as `{"suspended":true,"suspended":false}`, is refused as JSON that does not parse is, and the report names the key: a policy or role row throws as above, a bag throws `IAM_ATTRIBUTES_CORRUPT` with `reason: 'parse-failed'`, and a grant's bag is dropped from the scoped role and reported. `JSON.parse` keeps the later of two equal keys, while SQLite's `json_extract` and `json_set` act on the first, so up to 6.0.0 a hand edit, a text append or a `json_object` with a key given twice made the adapter read a deny's `effect` or a suspension otherwise than the store, and the next write erased the other copy. The library never writes such text. A `jsonb` column keeps one copy of each key, so Postgres is not affected.
+
 Subject attributes follow the same rule.
 
 <Callout tone="warning" title="SEC-058: a corrupt attribute blob throws, it does not return `{}`">

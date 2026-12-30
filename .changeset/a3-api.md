@@ -24,3 +24,12 @@ tell from an outage. `assignRole`, `assignRoleMany` and `updateAssignmentScope` 
 such a grant before any write with `IAM_ENGINE_PARAM_INVALID` (`reason: 'too-long'`, `name: 'subjectId, roleId,
 scope'`), through the same shared check Drizzle uses, which counts 2,667 bytes of UTF-8. Nothing to change, unless an
 app gives one subject very long non-ASCII ids, which it must shorten.
+
+**Drizzle refuses stored JSON text that gives a key twice.** This is a security weakness that 6.0.0 has. A policy, a
+role, a bag or a grant's bag stored as text, as on SQLite, that gave a key twice in one object was read with the later
+copy, while SQLite's `json_extract` and `json_set` act on the first, so a hand edit, a text append or a `json_object`
+with a repeated key made a deny's `effect` or a `suspended` read otherwise than the store, with no report, and the
+next write erased the other copy. Such text is now refused as text that does not parse: a policy or role read throws
+`IAM_UNREADABLE_POLICY` or `IAM_UNREADABLE_ROLE`, a bag throws `IAM_ATTRIBUTES_CORRUPT` with `reason: 'parse-failed'`,
+and a grant's bag is dropped and reported, each naming the key. The library never writes such text. An app whose rows
+were edited by hand must give each key once.

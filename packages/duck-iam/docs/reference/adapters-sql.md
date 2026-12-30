@@ -774,7 +774,11 @@ exactly those three.
 `getSubjectAttributes` returns `{}` only when there is **no row**. A row that
 exists and holds anything other than a JSON object of scalars, arrays of scalars
 and flat records of scalars throws `IAM_ATTRIBUTES_CORRUPT` (`{ adapter, subjectId, reason }`). `reason` is
-`'parse-failed'` when the text is not JSON and `'not-object'` otherwise.
+`'parse-failed'` when the text is not JSON, or gives a key twice in one object, and `'not-object'` otherwise.
+On Drizzle every JSON column read as text goes through `readJsonColumn`, which refuses text that gives a key
+twice (`iamDuplicateJsonKey`, `shared/rows.ts`), so a policy or role row holding one is unreadable and a
+grant's bag holding one is dropped and reported. `JSON.parse` keeps the later of two equal keys, where SQLite's
+`json_extract` and `json_set` act on the first.
 
 There is deliberately no `data === null → {}` short circuit (`index.ts`).
 `data` is `NOT NULL` in all three shipped schemas, so a row that exists cannot

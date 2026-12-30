@@ -16,6 +16,8 @@ import { iamAssertAttributesParam, iamNarrowAttributes, iamRepairableAttributes 
 import { iamIsExactId, iamIsSameStoredId, iamRefuseOtherSpelling } from '../../shared/exact-id'
 import { type IamRowReportKind, iamRowErrorReporter } from '../../shared/row-error-reporter'
 import {
+  iamDuplicateJsonKey,
+  iamDuplicateKeyReport,
   iamOmitNullishField,
   iamRoleWithoutInherit,
   iamSavablePolicyCopy,
@@ -253,9 +255,20 @@ function chunksOf<T>(items: readonly T[], size: number): T[][] {
   return out
 }
 
-/** A JSON column's value: parsed when the driver returned it as a string (SQLite, or `'string'` mode); passed through when it arrived native (`jsonb`/`json`). */
+/**
+ * A JSON column's value: parsed when the driver returned it as a string (SQLite, or `'string'` mode); passed through
+ * when it arrived native (`jsonb`/`json`), so a Postgres `jsonb` string is decoded once.
+ * SECURITY: text that gives a key twice in one object throws, naming the key. `JSON.parse` keeps the later of the two,
+ * where SQLite's `json_extract` and `json_set` act on the first, so a hand edit or a foreign writer made the adapter read
+ * a deny's `effect`, a role's permissions or a grant's bag otherwise than the store, with no report. Every caller
+ * reports such a row as it reports one that does not parse. See {@link iamDuplicateJsonKey}.
+ */
 function readJsonColumn(value: unknown): unknown {
-  return typeof value === 'string' ? JSON.parse(value) : value
+  if (typeof value !== 'string') return value
+  const parsed: unknown = JSON.parse(value)
+  const twice = iamDuplicateJsonKey(value)
+  if (twice !== null) throw new Error(iamDuplicateKeyReport(twice))
+  return parsed
 }
 
 /** A field in which a held grant and the grant a call asks for differ. */
@@ -2454,6 +2467,20 @@ export class IamDrizzleAdapter<
       } catch (err) {
         // SECURITY: corruption is not "no attributes"; surface it so the engine fails closed.
         this._reportPolicyError(toError(err), subjectId)
+        return {
+          ok: false,
+          error: fail('IAM_ATTRIBUTES_CORRUPT', { adapter: 'drizzle', subjectId, reason: 'parse-failed' }),
+        }
+      }
+      // SECURITY: up to 6.0.0 the later of two equal keys won with no report, while SQLite's `json_set` and
+      // `json_extract` act on the first, so `{"suspended":true,"suspended":false}` read as not suspended. Refused as a
+      // bag that does not parse, which only a repair by hand ends. See `readJsonColumn`.
+      const twice = iamDuplicateJsonKey(data)
+      if (twice !== null) {
+        this._reportPolicyError(
+          new Error(`Attributes for "${subjectId}" have a ${iamDuplicateKeyReport(twice)}`),
+          subjectId,
+        )
         return {
           ok: false,
           error: fail('IAM_ATTRIBUTES_CORRUPT', { adapter: 'drizzle', subjectId, reason: 'parse-failed' }),

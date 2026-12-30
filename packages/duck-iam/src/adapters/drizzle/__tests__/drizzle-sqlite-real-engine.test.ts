@@ -529,6 +529,83 @@ describe('attribute bags SQLite holds as a BLOB, against a real SQLite engine', 
   })
 })
 
+// SECURITY: JSON.parse keeps the later of two equal keys with no word, while SQLite's json_extract and json_set act on
+// the first. A hand edit, a text append or a json_object with a key given twice made the adapter read a deny's effect,
+// a suspension or a role's permissions otherwise than the store and its own SQL, and the next write erased the other.
+describe('stored JSON text that gives a key twice, against a real SQLite engine', () => {
+  it('refuses a bag that gives a key twice on read and on write, names the key, and keeps the row', async () => {
+    const errors: Error[] = []
+    const { db, raw } = makeEngine([])
+    const adapter = adapterFor('sqlite', db, (err) => errors.push(err))
+    const data = '{"suspended":true,"plan":"free","suspended":false}'
+    raw.prepare('insert into iam_subject_attrs (subject_id, data) values (?, ?)').run('u1', data)
+
+    await expect(adapter.getSubjectAttributes('u1')).rejects.toMatchObject({
+      code: 'IAM_ATTRIBUTES_CORRUPT',
+      meta: { adapter: 'drizzle', reason: 'parse-failed', subjectId: 'u1' },
+    })
+    await expect(adapter.setSubjectAttributes('u1', { plan: 'pro' })).rejects.toMatchObject({
+      code: 'IAM_ATTRIBUTES_CORRUPT',
+    })
+    expect(raw.prepare('select data from iam_subject_attrs').get()).toEqual({ data })
+    expect(errors.map((e) => e.message)).toContain('Attributes for "u1" have a duplicate key "suspended"')
+  })
+
+  it('refuses a policy whose rules give a key twice, as an unreadable policy', async () => {
+    const errors: Error[] = []
+    const { db, raw } = makeEngine([])
+    const adapter = adapterFor('sqlite', db, (err) => errors.push(err))
+    const rules =
+      '[{"id":"d","effect":"deny","priority":1,"actions":["read"],"resources":["post"],"conditions":{"all":[]},' +
+      '"effect":"allow"}]'
+    raw
+      .prepare('insert into iam_policies (id, name, algorithm, rules) values (?, ?, ?, ?)')
+      .run('p1', 'P', 'deny-overrides', rules)
+
+    await expect(adapter.listPolicies()).rejects.toMatchObject({
+      code: 'IAM_UNREADABLE_POLICY',
+      meta: { adapter: 'drizzle', detail: 'duplicate key "effect"', policyId: 'p1' },
+    })
+    expect(errors.map((e) => e.message)).toEqual(['duplicate key "effect"'])
+  })
+
+  it('refuses a role whose permissions give a key twice, as an unreadable role', async () => {
+    const { db, raw } = makeEngine([])
+    const adapter = adapterFor('sqlite', db, () => {})
+    const permissions = '[{"action":"read","resource":"post","resource":"comment"}]'
+    raw.prepare('insert into iam_roles (id, name, permissions) values (?, ?, ?)').run('editor', 'E', permissions)
+
+    await expect(adapter.getRole('editor')).rejects.toMatchObject({
+      code: 'IAM_UNREADABLE_ROLE',
+      meta: { adapter: 'drizzle', detail: 'duplicate key "resource"', roleId: 'editor' },
+    })
+  })
+
+  it("drops a grant's bag that gives a key twice from the scoped role, and reports it", async () => {
+    const errors: Error[] = []
+    const { db, raw } = makeEngine([])
+    const adapter = adapterFor('sqlite', db, (err) => errors.push(err))
+    await adapter.saveRole(role('editor', 'Editor'))
+    raw
+      .prepare(
+        `insert into iam_assignments (id, subject_id, role_id, scope, attributes) values ('a1', 'u1', 'editor', 'org-1', ?)`,
+      )
+      .run('{"risk":90,"risk":10}')
+
+    expect(await adapter.getSubjectScopedRoles('u1')).toEqual([{ role: 'editor', scope: 'org-1' }])
+    expect(errors.map((e) => e.message)).toEqual(['duplicate key "risk"'])
+  })
+
+  it('CONTROL: reads a key that appears in two objects, and a value that holds the text of a key', async () => {
+    const { db, raw } = makeEngine([])
+    const adapter = adapterFor('sqlite', db)
+    raw
+      .prepare('insert into iam_subject_attrs (subject_id, data) values (?, ?)')
+      .run('u1', '{"plan":"plan","note":"\\"plan\\":1"}')
+    expect(await adapter.getSubjectAttributes('u1')).toEqual({ note: '"plan":1', plan: 'plan' })
+  })
+})
+
 describe('attribute writes the store cannot keep as given, against a real SQLite engine', () => {
   // node:sqlite reads `a\u0000b` back as `a`, so the bag of another subject was read and written.
   it('refuses a subject id a SQLite driver hands back as another', async () => {
