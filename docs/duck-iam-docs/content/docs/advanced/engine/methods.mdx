@@ -306,7 +306,7 @@ interface IHealth {
 | `adapter` | Outcome of the probe. |
 | `cacheHitRate` | Hits divided by hits plus misses, summed across all five caches. `0` when there has been no traffic. |
 | `adapterLatencyMs` | Probe round trip, rounded to a whole millisecond. |
-| `lastError` | The probe's error message. Present only when `adapter === 'fail'`. |
+| `lastError` | The probe's error message, as the adapter or the driver wrote it. Present only when `adapter === 'fail'`. It can name a host, a user or a table, so keep it off an unauthenticated route, or answer `ok` alone there. |
 | `invalidator` | Present only when the attached invalidator says it is not receiving, so a revocation made on another node stays cached here for up to `cacheTTL`. `ok` stays `true`, since failing every replica at once would be an outage. A subscription that drops later is not noticed. |
 
 ```ts
