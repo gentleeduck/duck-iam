@@ -131,7 +131,7 @@ All three invalidate exactly one subject.
 
 #### `'*'` is refused as an assignment scope
 
-`'*'` is a global wildcard on the *lookup* side, so granting it would write a row that covers every scope at once. The engine refuses it on the grant direction and accepts it on the lookup direction:
+`'*'` is no wildcard anywhere: a stored `'*'` is the literal tenant `"*"`, matched as that text. The engine refuses it on the grant direction, so that tenant cannot be made again, and accepts it on the lookup direction, so an old row can go. A revoke at `'*'` deletes only such a row; to take a role at every scope, call `revokeRole` with no scope:
 
 | Call | Direction | `'*'` |
 | --- | --- | --- |
