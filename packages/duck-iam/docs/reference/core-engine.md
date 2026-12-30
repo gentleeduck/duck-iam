@@ -303,7 +303,8 @@ it, and `explain` tests it again, so a grant left for them to find would refuse
 those while the other checks allowed what its other roles grant. Refused at the
 load, the subject is denied on every path alike, until the grant is revoked by
 its exact text. The grant is not dropped instead, since a condition
-can read a grant by its place, as `subject.scopedRoles.0.role`.
+can read a grant by its place, as `subject.scopedRoles.0.role` or
+`subject.grants.0.role`.
 
 Each test is one `isWellFormed` call, about 8 ns, and allocates nothing. A
 cached `can()` with neither a scope nor a resource id costs the same as
@@ -415,6 +416,18 @@ takes out of `subject.roles` stays out, whatever the list says. A
 are not merged, as in 6.0.0. A subject it returns with another id keeps none of
 the roles the engine added for the one it was handed, unless the hook made it a
 new list of roles, and its own `subject.scopedRoles` are closed and merged.
+The hook is handed `subject.grants`, the grants held at the scope, but what it
+sets there is not read: the engine sets the field again from the merged grants
+(`heldAsReturned`). When the hook returns `subject.scopedRoles`, each grant held
+at the scope keeps its place in `subject.grants` and takes the attributes of
+the grant the hook returned of the same role and scope, one whose attributes are
+the same first, then the others in order, so a grant the hook marks suspended
+is read suspended through both lists. For each role and scope held there the
+hook must return as many grants as are held, or none: one more or one fewer
+cannot be paired, and attributes nobody can read are refused as the store's
+are, both with `IAM_VALIDATION_FAILED`. With none, the hook left them out while
+it kept the role, so they stay as given. A grant it adds of a role and scope not
+held there merges no role and is not listed. Since 6.1.0.
 Roles that are not a list of text are left for the hook to repair, and closed at
 `N`. The role list is then read before `J`: when it is not cached and the
 adapter fails, a request with the reserved token is denied as an evaluation

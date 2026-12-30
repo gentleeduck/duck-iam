@@ -309,6 +309,8 @@ app.use('/access-admin', express.json(), createAdmin(() => express.Router() as u
 
 **Where the scope comes from.** The scope names the org whose grants apply, so take it from the session. A scope the request names, in the path, a header, the query or the body, is only a claim: the client picks it, and picks an org where it holds a role. And the row must belong to the scope it is checked in. The middleware and the guards name a row by its id and never load it, so they cannot see which org it is in. When a route acts on a row, load the row inside the scope, compare its own org with the scope exactly, as text, and answer 404 when the row is missing or its org differs.
 
+**A grant's own attributes are read through `subject.grants`.** Drizzle stores attributes on a grant, and the HTTP adapter reads them from your server. A condition reads them by the grant's place in `subject.grants`, the grants held at the request's scope, as the field `subject.grants.0.attributes.suspended`. Never read them through `subject.scopedRoles.0...`: that list holds every grant in every tenant, in store order, so its first place may be another tenant's grant. The engine sets `subject.grants` on every check and replaces one a caller, a subject handed to `authorize()` or a hook gives. Since 6.1.0.
+
 **An org admin page needs routes of its own.** The admin router is for platform admins. An org admin's routes check the caller in the org from the session, call `engine.admin.assignRole(subjectId, roleId, org)` and `engine.admin.revokeRole(subjectId, roleId, org)` with that org as the scope, and save no roles or policies.
 
 #### Hono

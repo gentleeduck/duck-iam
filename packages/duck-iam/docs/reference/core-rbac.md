@@ -87,7 +87,8 @@ assignment rows ──> resolveSubject ──> ISubject { roles, scopedRoles, at
 `subject.roles` is the closure of the *global* assignments over `inherits`.
 `subject.scopedRoles` is the closure of each *scoped* assignment, retagged (§3.4).
 Only at request time does `enrichSubjectWithScopedRoles` merge the scoped half
-into `roles` for the scope being asked about. Full sequence in §4.
+into `roles` for the scope being asked about, and set `subject.grants` to the
+grants it merged (§3.2). Full sequence in §4.
 
 A subject handed to `authorize()` is closed the same way before anything reads
 it (`closedSubject` in `engine.loaders.ts`): its `roles`, and with a scope each
@@ -451,6 +452,17 @@ function enrichSubjectWithScopedRoles<TScope extends string = string>(
   **first level that has any grant at all**, discarding every ancestor level above
   it.
 
+It sets `subject.grants` to the grants it matched (`grantsAt`, same file), in
+their order in `scopedRoles`, so a condition reads a grant's attributes by its
+place among the grants held at the request's scope, as
+`subject.grants.0.attributes.risk`. `subject.scopedRoles` keeps every grant the
+subject holds, in every tenant, in store order, so `subject.scopedRoles.N` reads
+a grant by its place among all tenants and may read another tenant's grant. With
+no scope, or no grant held there, the engine sets `subject.grants` to an empty
+list. It sets the field on every check, after `beforeEvaluate` too, from the
+`scopedRoles` the check reads, so a `grants` a caller, a subject handed to
+`authorize` or a hook gives is replaced, never read. Since 6.1.0.
+
 `scopeCombine` is inert under `flat` — pinned in
 `e2e-scope-modes-and-order.e2e.test.ts`. The prefix is a path segment, not a
 string prefix: `org-10` is not under `org-1`, and `org-a` is not under `org`.
@@ -588,7 +600,8 @@ Use the engine.
 
 The rows stay in their places, and the roles each row inherits follow them,
 row by row, in both paths. So `can()` and `authorize()` give a condition that
-reads a grant by its place, as `subject.scopedRoles.1.role`, the same grant. Up
+reads a grant by its place, as `subject.scopedRoles.1.role` or
+`subject.grants.0.role`, the same grant. Up
 to 6.0.0 `can()` put each row's inherited roles right after it.
 
 The consequences, each pinned in `e2e-scope-inheritance.e2e.test.ts`:
@@ -751,7 +764,11 @@ it on a request path.
 function of *this* request's scope (§3.2). It runs in `authorize` (only when
 `req.scope` is set and `scopedRoles` is not an empty list), in `getEffectiveRoles`, in
 `explain`, and once per distinct scope in the `permissions()` batch, memoized in
-`enrichedByScope`. `can` and `check` do not call it
+`enrichedByScope`. It sets `subject.grants` with the roles; with no scope, or no
+grant held there, the engine sets it to the frozen empty `NO_GRANTS`, so
+`subject.grants` is a list on every check and `exists` reads it alike on every
+path. The cached subject holds `NO_GRANTS` too; a check at a scope sets the
+grants held there on a subject of its own. `can` and `check` do not call it
 themselves — they reach it through `authorize`. It returns the
 original subject object unchanged when nothing matches, and the callers compare
 by identity to avoid a needless request clone. A role assigned at `''` matches no
