@@ -1949,7 +1949,7 @@ describe('a batch that takes more than one statement', () => {
    * The pg mock, with `db.transaction` that runs its body on the same tables and puts the grants back as they were
    * when it began where the body throws. `inTransaction` says whether a statement runs inside one.
    */
-  function store({ transactions }: { transactions: boolean }) {
+  function store({ onCommit, transactions }: { onCommit?: () => void; transactions: boolean }) {
     const mock = makeDrizzleMock()
     mock.tables.roles.push({ id: 'editor' }, { id: 'viewer' })
     let depth = 0
@@ -1959,7 +1959,9 @@ describe('a batch that takes more than one statement', () => {
           const before = mock.tables.assignments.map((row) => ({ ...row }))
           depth++
           try {
-            return await body(mock.config.db)
+            const result = await body(mock.config.db)
+            onCommit?.()
+            return result
           } catch (err) {
             mock.tables.assignments.splice(0, mock.tables.assignments.length, ...before)
             throw err
@@ -1989,6 +1991,28 @@ describe('a batch that takes more than one statement', () => {
     await expect(adapter.assignRoleMany(twoRoles(PER_INSERT))).rejects.toThrow('connection reset')
     expect([inserts, outside, mock.tables.assignments.length]).toEqual([2, [], 0])
   }, 60_000)
+
+  // SECURITY: read only inside the transaction, a role another connection deleted as the batch committed, whose delete
+  // could not see the batch's rows, left grants with no role on a table with no foreign key, and they went to their
+  // holders again with a role created later under that id.
+  it('assignRoleMany reads its roles again once its own transaction commits', async () => {
+    const { adapter, mock } = store({
+      onCommit: () =>
+        mock.tables.roles.splice(
+          mock.tables.roles.findIndex((r) => r.id === 'viewer'),
+          1,
+        ),
+      transactions: true,
+    })
+
+    const err = await adapter
+      .assignRoleMany([
+        { roleId: 'editor' as Ro, subjectId: 'alice' },
+        { roleId: 'viewer' as Ro, subjectId: 'bob' },
+      ])
+      .catch((e: unknown) => e)
+    expect([hasIamErrorCode(err, 'IAM_ROLE_NOT_FOUND'), mock.tables.assignments]).toEqual([true, []])
+  })
 
   it('revokeRoleMany takes every run inside one transaction', async () => {
     const { adapter, inTransaction, mock } = store({ transactions: true })

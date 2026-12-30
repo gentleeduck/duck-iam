@@ -1864,7 +1864,11 @@ export class IamDrizzleAdapter<
    * `IAM_ASSIGN_GRANT_HELD` before any write. On Postgres and SQLite two rows are the same grant when the subject column
    * takes their subjects for one, as a `citext` or `collate nocase` column of your own does.
    * A batch refused after its inserts, as for a role deleted meanwhile, deletes the grants it stored. The batch runs in
-   * one transaction where one opens: see {@link IamDrizzleAdapter._atomically}.
+   * one transaction where one opens: see {@link IamDrizzleAdapter._atomically}. Its roles are read again once that
+   * transaction commits.
+   * WARN: on a transaction of yours, `withClient(tx)`, the roles are read before your commit, so a role another
+   * connection deletes meanwhile leaves the grants without one, unless the table has a foreign key on the role, as the
+   * shipped schemas' `fk_iam_assignments_role` is.
    * @returns Indices of rows this call inserted (read via `RETURNING`), or `null` on MySQL.
    */
   async assignRoleMany(rows: readonly IamAdapter.IAssignRow<TRole, TScope>[]): Promise<readonly number[] | null> {
@@ -1877,7 +1881,17 @@ export class IamDrizzleAdapter<
     }
     if (rows.length === 0) return []
     const inserts = Math.ceil(rows.length / this._grantsPerInsert())
-    return await this._atomically(rows, inserts, (adapter) => adapter._assignMany(rows))
+    const done = await this._atomically(
+      rows,
+      inserts,
+      (adapter) => adapter._assignMany(rows),
+      // SECURITY: read only inside the transaction, a role another connection deleted as the batch committed, whose
+      // delete could not see the batch's rows, left grants with no role where no foreign key refuses them, and they
+      // went to their holders again with a role created later under that id. Read after the commit, as `assignRole`
+      // does, the grants of a role gone go, and so do the other rows this call stored.
+      (result) => this._refuseIfRoleGone(new Set<string>(rows.map((r) => r.roleId)), result.stored),
+    )
+    return done.written
   }
 
   /** Rows one multi-row insert of grants takes: as many as its bound parameters allow, one to each column. */
@@ -1895,20 +1909,26 @@ export class IamDrizzleAdapter<
    * and on a driver that opens none, as neon-http and the Postgres proxy, a batch in more than one statement that gives
    * one subject more than one role is refused before any write, with `IAM_ENGINE_BATCH_NOT_ATOMIC`, as the engine
    * refuses it over an adapter with no batch form; on a transaction of yours, as `withClient(tx)` makes, it runs.
+   * `committed` runs on this adapter once a transaction this call opened has committed, and only then.
    * SECURITY: a batch in more than one statement, as one over a statement's bound parameters or a revoke with no
    * `ops.or`, let a check between two of them see a grant without the ban beside it.
+   * WARN: on a transaction of yours, what `committed` reads after a commit is read before yours: a role another
+   * connection deletes meanwhile, where the table has no foreign key on the role, leaves the grants without one. The
+   * shipped schemas' `fk_iam_assignments_role` closes that.
    */
   private async _atomically<T>(
     rows: readonly { readonly subjectId: string; readonly roleId: string }[],
     statements: number,
     write: (adapter: IamDrizzleAdapter<TAction, TResource, TRole, TScope, TDb, TType>) => Promise<T>,
+    committed?: (value: T) => Promise<void>,
   ): Promise<T> {
     if (this._inOwnTransaction) return await write(this)
     const transaction: unknown = this._dialect === 'sqlite' ? undefined : Reflect.get(this._db, 'transaction')
     if (typeof transaction === 'function') {
       let started = false
+      let value: T | undefined
       try {
-        return await Reflect.apply(transaction, this._db, [
+        value = await Reflect.apply(transaction, this._db, [
           (tx: unknown) => {
             started = true
             const bound = this.withClient(tx)
@@ -1921,6 +1941,10 @@ export class IamDrizzleAdapter<
         // A driver that opens no transaction refuses before the callback runs, and nothing is written.
         if (started) throw err
       }
+      if (started) {
+        await committed?.(value as T)
+        return value as T
+      }
     }
     // A drizzle transaction has `rollback`; a database has not.
     const onTransaction = typeof Reflect.get(this._db, 'rollback') === 'function'
@@ -1931,8 +1955,13 @@ export class IamDrizzleAdapter<
     return await write(this)
   }
 
-  /** The body of {@link IamDrizzleAdapter.assignRoleMany}, after its checks. */
-  private async _assignMany(rows: readonly IamAdapter.IAssignRow<TRole, TScope>[]): Promise<readonly number[] | null> {
+  /**
+   * The body of {@link IamDrizzleAdapter.assignRoleMany}, after its checks: the indices of the rows it inserted, or
+   * `null` on MySQL, and the grants it stored, none on MySQL.
+   */
+  private async _assignMany(
+    rows: readonly IamAdapter.IAssignRow<TRole, TScope>[],
+  ): Promise<{ readonly written: readonly number[] | null; readonly stored: readonly ReturnedTriple[] }> {
     const roleIds = new Set<string>(rows.map((r) => r.roleId))
     if (!this._charsetOk) await this._assertCharset()
     for (const roleId of roleIds) {
@@ -1991,7 +2020,7 @@ export class IamDrizzleAdapter<
       }
       await this._refuseIfRoleGone(roleIds)
       await this._refuseRacedGrants(rows, existing, null, now)
-      return null
+      return { stored: [], written: null }
     }
     // Only the ids: a time column the driver hands over as text this schema cannot read would fail the call after
     // the write landed.
@@ -2014,7 +2043,7 @@ export class IamDrizzleAdapter<
       await this._deleteWritten(stored).catch(() => undefined)
       throw err
     }
-    return written
+    return { stored, written }
   }
 
   /**
