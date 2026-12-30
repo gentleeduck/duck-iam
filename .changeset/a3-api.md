@@ -5,17 +5,18 @@
 **A Prisma grant that races another connection inside your transaction throws `IAM_ASSIGN_GRANT_RACED`.** This is a
 weakness that 6.0.0 has. When another connection committed the same grant while a transaction of yours ran, the create
 failed on the unique key and the adapter read again to see whether the grant was there. On MySQL that read sees only
-the transaction's snapshot, so the call threw a misleading `IAM_ENGINE_PARAM_INVALID` with `reason: 'collides'`, and on
-Postgres it failed with a raw "current transaction is aborted". It now throws the new code `IAM_ASSIGN_GRANT_RACED`
+the transaction's snapshot, so the call threw a misleading `IAM_ENGINE_PARAM_INVALID` with `reason: 'collides'`, and
+on Postgres it failed with a raw "current transaction is aborted". It now throws the new code `IAM_ASSIGN_GRANT_RACED`
 (status 409, `meta: { adapter: 'prisma' }`) with Prisma's `P2002` as `cause`, and writes nothing. An app that runs
 `assignRole` inside `engine.withTransaction` should catch the code and run the transaction again.
 
 **A Drizzle bound refused for a column that keeps whole seconds names the step the column keeps.** This is a weakness
 that 6.0.0 has, closed in two parts. 6.0.0 let such a column move a ban's end up to 999 ms early; this release refuses
-a `startsAt` or `expiresAt` with milliseconds there, and the refusal said nothing about why. `IAM_ASSIGN_WINDOW_INVALID_DATE`
-now carries `meta.unitMs`, the step the column keeps (`1000` for drizzle's `integer({ mode: 'timestamp' })`, a
-Postgres `timestamp(0)` or a MySQL `datetime` with no fraction, `100` for `datetime(1)`). The field is optional and
-given only for that refusal. An app that sees it should round the bound to `unitMs`, or give the column milliseconds.
+a `startsAt` or `expiresAt` with milliseconds there, and the refusal said nothing about why.
+`IAM_ASSIGN_WINDOW_INVALID_DATE` now carries `meta.unitMs`, the step the column keeps (`1000` for drizzle's `integer({
+mode: 'timestamp' })`, a Postgres `timestamp(0)` or a MySQL `datetime` with no fraction, `100` for `datetime(1)`). The
+field is optional and given only for that refusal. An app that sees it should round the bound to `unitMs`, or give the
+column milliseconds.
 
 **Prisma on Postgres refuses a grant whose three ids together pass the grant index.** This is a weakness that 6.0.0
 has. Each of the subject id, role id and scope passed the check of its own column, but `@@unique([subjectId, roleId,
@@ -30,6 +31,14 @@ role, a bag or a grant's bag stored as text, as on SQLite, that gave a key twice
 copy, while SQLite's `json_extract` and `json_set` act on the first, so a hand edit, a text append or a `json_object`
 with a repeated key made a deny's `effect` or a `suspended` read otherwise than the store, with no report, and the
 next write erased the other copy. Such text is now refused as text that does not parse: a policy or role read throws
-`IAM_UNREADABLE_POLICY` or `IAM_UNREADABLE_ROLE`, a bag throws `IAM_ATTRIBUTES_CORRUPT` with `reason: 'parse-failed'`,
-and a grant's bag is dropped and reported, each naming the key. The library never writes such text. An app whose rows
-were edited by hand must give each key once.
+`IAM_UNREADABLE_POLICY` or `IAM_UNREADABLE_ROLE`, and a bag throws `IAM_ATTRIBUTES_CORRUPT` with `reason:
+'parse-failed'`, each report naming the key. The library never writes such text. An app whose rows were edited by hand
+must give each key once.
+
+**Drizzle refuses a subject whose grant bag does not read, instead of keeping the grant without it.** This is a
+security weakness that 6.0.0 has. A grant whose `attributes` column did not parse, gave a key twice, or held no object
+was reported and read without its bag, so the role still granted while a deny reading the grant's `suspended` or
+`risk` missed. `getSubjectScopedRoles` now reports it and throws `IAM_ATTRIBUTES_CORRUPT` (`reason: 'parse-failed'` or
+`'not-object'`), as a corrupt bag of the subject's own does, and the engine denies that subject until the row is
+repaired. A grant that has ended is not read. The library never writes such a bag; an app whose rows were edited by
+hand must repair them.

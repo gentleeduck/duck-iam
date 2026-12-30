@@ -513,7 +513,7 @@ describe('attribute bags SQLite holds as a BLOB, against a real SQLite engine', 
     expect(raw.prepare('select typeof(data) as t from iam_subject_attrs').get()).toEqual({ t: 'blob' })
   })
 
-  it("drops a grant's BLOB bag from the scoped role, and reports it", async () => {
+  it('refuses the read of a grant whose bag is a BLOB, and reports it', async () => {
     const errors: Error[] = []
     const { db, raw } = makeEngine([])
     const adapter = adapterFor('sqlite', db, (err) => errors.push(err))
@@ -524,7 +524,10 @@ describe('attribute bags SQLite holds as a BLOB, against a real SQLite engine', 
       )
       .run(new TextEncoder().encode('{"risk":90}'))
 
-    expect(await adapter.getSubjectScopedRoles('u1')).toEqual([{ role: 'editor', scope: 'org-1' }])
+    await expect(adapter.getSubjectScopedRoles('u1')).rejects.toMatchObject({
+      code: 'IAM_ATTRIBUTES_CORRUPT',
+      meta: { adapter: 'drizzle', reason: 'not-object', subjectId: 'u1' },
+    })
     expect(errors.length).toBe(1)
   })
 })
@@ -581,7 +584,8 @@ describe('stored JSON text that gives a key twice, against a real SQLite engine'
     })
   })
 
-  it("drops a grant's bag that gives a key twice from the scoped role, and reports it", async () => {
+  // SECURITY: kept without its bag, the grant still granted the role while a deny reading `risk` from it missed.
+  it("refuses a subject whose grant's bag gives a key twice, and the engine denies them", async () => {
     const errors: Error[] = []
     const { db, raw } = makeEngine([])
     const adapter = adapterFor('sqlite', db, (err) => errors.push(err))
@@ -592,8 +596,16 @@ describe('stored JSON text that gives a key twice, against a real SQLite engine'
       )
       .run('{"risk":90,"risk":10}')
 
-    expect(await adapter.getSubjectScopedRoles('u1')).toEqual([{ role: 'editor', scope: 'org-1' }])
+    await expect(adapter.getSubjectScopedRoles('u1')).rejects.toMatchObject({
+      code: 'IAM_ATTRIBUTES_CORRUPT',
+      meta: { adapter: 'drizzle', reason: 'parse-failed', subjectId: 'u1' },
+    })
     expect(errors.map((e) => e.message)).toEqual(['duplicate key "risk"'])
+    const engine = new IamEngine({ adapter, cacheTTL: 0, hooks: { onError: () => undefined } })
+    const post = { attributes: {}, type: 'post' }
+    expect(await engine.can('u1', 'read', post, undefined, 'org-1')).toBe(false)
+    raw.prepare(`update iam_assignments set attributes = '{"risk":10}'`).run()
+    expect(await engine.can('u1', 'read', post, undefined, 'org-1')).toBe(true)
   })
 
   it('CONTROL: reads a key that appears in two objects, and a value that holds the text of a key', async () => {

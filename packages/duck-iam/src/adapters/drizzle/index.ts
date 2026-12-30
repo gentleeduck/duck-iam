@@ -1236,20 +1236,24 @@ export class IamDrizzleAdapter<
   }
 
   /**
-   * Parses an assignment's `attributes` column.
-   * A corrupt value is reported and dropped, not thrown, so one bad field does not fail the whole role list.
+   * Parses an assignment's `attributes` column. A value that does not read is reported, then throws
+   * `IAM_ATTRIBUTES_CORRUPT`, as the subject's own bag does in `_readStoredAttributes`, so the engine denies the subject.
+   * SECURITY: up to 6.0.0 it was dropped and the grant kept, so the role still granted while a deny reading the grant's
+   * `suspended` or `risk` missed. Text that gives a key twice is refused here too: see `readJsonColumn`.
    */
   private _parseAssignmentAttributes(row: IamDrizzle.AssignmentRow): IamPrimitives.Attributes | undefined {
     const raw = row.attributes
     if (raw === null || raw === undefined) return undefined
     // Name the row by subject when it has no `id`.
     const rowId = row.id ?? row.subjectId
+    const corrupt = (reason: 'parse-failed' | 'not-object') =>
+      fail('IAM_ATTRIBUTES_CORRUPT', { adapter: 'drizzle', reason, subjectId: row.subjectId })
     let value: unknown
     try {
       value = readJsonColumn(raw)
     } catch (err) {
       this._reportPolicyError(toError(err), rowId)
-      return undefined
+      throw corrupt('parse-failed')
     }
     const attrs = iamNarrowAttributes(value)
     if (attrs === null) {
@@ -1257,7 +1261,7 @@ export class IamDrizzleAdapter<
         new Error(`Assignment attributes for "${rowId}" must be a JSON object of scalar values`),
         rowId,
       )
-      return undefined
+      throw corrupt('not-object')
     }
     return attrs
   }

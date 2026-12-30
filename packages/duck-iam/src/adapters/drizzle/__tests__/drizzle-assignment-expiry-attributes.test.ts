@@ -497,11 +497,15 @@ describe('IamDrizzleAdapter assignment attributes', () => {
     ])
   })
 
-  it('drops a corrupted attributes value without dropping the assignment, and reports it', async () => {
+  // SECURITY: the grant was kept without its bag, so a deny reading `suspended` from it missed while the role still
+  // granted. The read now refuses, as one of the subject's own bag does, and the engine denies the subject.
+  it('refuses the read of a grant whose bag is no object, and reports it', async () => {
     mock.assignments.push({ id: 'a1', subjectId: 'sub-1', roleId: 'editor', scope: 'org-1', attributes: [1, 2, 3] })
     const adapter = new IamDrizzleAdapter<A, R, Ro, S>(mock.config)
-    const [scoped] = await adapter.getSubjectScopedRoles('sub-1')
-    expect(scoped).toEqual({ role: 'editor', scope: 'org-1' })
+    await expect(adapter.getSubjectScopedRoles('sub-1')).rejects.toMatchObject({
+      code: 'IAM_ATTRIBUTES_CORRUPT',
+      meta: { adapter: 'drizzle', reason: 'not-object', subjectId: 'sub-1' },
+    })
     expect(mock.onPolicyError).toHaveBeenCalled()
   })
 
@@ -554,55 +558,39 @@ describe('IamDrizzleAdapter assignment attributes', () => {
     expect(scoped?.attributes).toEqual(nested)
   })
 
-  it('drops an invalid JSON string and reports it, instead of throwing', async () => {
-    mock = makeMock('string')
-    mock.assignments.push({
-      id: 'a1',
-      subjectId: 'sub-1',
-      roleId: 'editor',
-      scope: 'org-1',
-      attributes: '{not valid json',
+  it.each<[string, 'native' | 'string', unknown, 'parse-failed' | 'not-object']>([
+    ['an invalid JSON string', 'string', '{not valid json', 'parse-failed'],
+    ['a JSON string that parses to null, rather than treating it as {}', 'string', 'null', 'not-object'],
+    ['a native number', 'native', 42, 'not-object'],
+    ['a native boolean', 'native', true, 'not-object'],
+  ])('refuses the read of a grant whose bag is %s, and reports it', async (_what, mode, attributes, reason) => {
+    mock = makeMock(mode)
+    mock.assignments.push({ id: 'a1', subjectId: 'sub-1', roleId: 'editor', scope: 'org-1', attributes })
+    const adapter = new IamDrizzleAdapter<A, R, Ro, S>(mock.config)
+    await expect(adapter.getSubjectScopedRoles('sub-1')).rejects.toMatchObject({
+      code: 'IAM_ATTRIBUTES_CORRUPT',
+      meta: { adapter: 'drizzle', reason, subjectId: 'sub-1' },
     })
-    const adapter = new IamDrizzleAdapter<A, R, Ro, S>(mock.config)
-    const [scoped] = await adapter.getSubjectScopedRoles('sub-1')
-    expect(scoped).toEqual({ role: 'editor', scope: 'org-1' })
     expect(mock.onPolicyError).toHaveBeenCalled()
   })
 
-  it('drops a JSON string that parses to null, rather than treating it as {}', async () => {
-    mock = makeMock('string')
-    mock.assignments.push({ id: 'a1', subjectId: 'sub-1', roleId: 'editor', scope: 'org-1', attributes: 'null' })
-    const adapter = new IamDrizzleAdapter<A, R, Ro, S>(mock.config)
-    const [scoped] = await adapter.getSubjectScopedRoles('sub-1')
-    expect(scoped).toEqual({ role: 'editor', scope: 'org-1' })
-    expect(mock.onPolicyError).toHaveBeenCalled()
-  })
-
-  it('drops a native number and reports it', async () => {
-    mock.assignments.push({ id: 'a1', subjectId: 'sub-1', roleId: 'editor', scope: 'org-1', attributes: 42 })
-    const adapter = new IamDrizzleAdapter<A, R, Ro, S>(mock.config)
-    const [scoped] = await adapter.getSubjectScopedRoles('sub-1')
-    expect(scoped).toEqual({ role: 'editor', scope: 'org-1' })
-    expect(mock.onPolicyError).toHaveBeenCalled()
-  })
-
-  it('drops a native boolean and reports it', async () => {
-    mock.assignments.push({ id: 'a1', subjectId: 'sub-1', roleId: 'editor', scope: 'org-1', attributes: true })
-    const adapter = new IamDrizzleAdapter<A, R, Ro, S>(mock.config)
-    const [scoped] = await adapter.getSubjectScopedRoles('sub-1')
-    expect(scoped).toEqual({ role: 'editor', scope: 'org-1' })
-    expect(mock.onPolicyError).toHaveBeenCalled()
-  })
-
-  it('a corrupted attributes value on one row does not affect a clean row for the same subject', async () => {
+  it("refuses the whole read when one grant's bag is unreadable, a clean grant of the subject included", async () => {
     mock.assignments.push(
       { id: 'a1', subjectId: 'sub-1', roleId: 'editor', scope: 'org-1', attributes: [1, 2, 3] },
       { id: 'a2', subjectId: 'sub-1', roleId: 'viewer', scope: 'org-2', attributes: { department: 'sales' } },
     )
     const adapter = new IamDrizzleAdapter<A, R, Ro, S>(mock.config)
-    const scoped = await adapter.getSubjectScopedRoles('sub-1')
-    expect(scoped).toEqual([
-      { role: 'editor', scope: 'org-1' },
+    await expect(adapter.getSubjectScopedRoles('sub-1')).rejects.toMatchObject({ code: 'IAM_ATTRIBUTES_CORRUPT' })
+  })
+
+  it('CONTROL: reads the grants of another subject, and an unreadable bag on a grant no longer held', async () => {
+    mock.assignments.push(
+      { id: 'a1', subjectId: 'sub-1', roleId: 'editor', scope: 'org-1', attributes: [1, 2, 3] },
+      { id: 'a2', subjectId: 'sub-2', roleId: 'viewer', scope: 'org-2', attributes: { department: 'sales' } },
+      { expiresAt: new Date(1000), id: 'a3', subjectId: 'sub-2', roleId: 'editor', scope: 'org-1', attributes: 7 },
+    )
+    const adapter = new IamDrizzleAdapter<A, R, Ro, S>(mock.config)
+    expect(await adapter.getSubjectScopedRoles('sub-2')).toEqual([
       { role: 'viewer', scope: 'org-2', attributes: { department: 'sales' } },
     ])
   })
@@ -610,7 +598,7 @@ describe('IamDrizzleAdapter assignment attributes', () => {
   it('falls back to subjectId in the error report when mysql leaves id null', async () => {
     mock.assignments.push({ id: null, subjectId: 'sub-1', roleId: 'editor', scope: 'org-1', attributes: [1, 2] })
     const adapter = new IamDrizzleAdapter<A, R, Ro, S>(mock.config)
-    await adapter.getSubjectScopedRoles('sub-1')
+    await expect(adapter.getSubjectScopedRoles('sub-1')).rejects.toMatchObject({ code: 'IAM_ATTRIBUTES_CORRUPT' })
     const [, ctx] = mock.onPolicyError.mock.calls[0] ?? []
     expect(ctx?.rowId).toBe('sub-1')
   })

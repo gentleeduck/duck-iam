@@ -776,8 +776,10 @@ exists and holds anything other than a JSON object of scalars, arrays of scalars
 and flat records of scalars throws `IAM_ATTRIBUTES_CORRUPT` (`{ adapter, subjectId, reason }`). `reason` is
 `'parse-failed'` when the text is not JSON, or gives a key twice in one object, and `'not-object'` otherwise.
 On Drizzle every JSON column read as text goes through `readJsonColumn`, which refuses text that gives a key
-twice (`iamDuplicateJsonKey`, `shared/rows.ts`), so a policy or role row holding one is unreadable and a
-grant's bag holding one is dropped and reported. `JSON.parse` keeps the later of two equal keys, where SQLite's
+twice (`iamDuplicateJsonKey`, `shared/rows.ts`), so a policy or role row holding one is unreadable.
+A grant's bag that does not read, for that or any other reason, throws the same `IAM_ATTRIBUTES_CORRUPT`
+from `getSubjectScopedRoles`, so the engine denies the subject; up to 6.0.0 it was dropped and the grant kept,
+which a deny on the grant's `suspended` missed. `JSON.parse` keeps the later of two equal keys, where SQLite's
 `json_extract` and `json_set` act on the first.
 
 There is deliberately no `data === null → {}` short circuit (`index.ts`).
