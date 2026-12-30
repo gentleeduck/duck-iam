@@ -128,8 +128,9 @@ export const IAM_ERRORS = {
    * grant, and the ones written before it were taken back, so the subject holds what it held. `'unsettled'`: a write
    * failed in a way that may still land, a take-back failed, a grant at its old scope could not be taken, or one at its
    * new scope could not be written again after the store took the two scopes for one. The subject may hold the role at
-   * both scopes, or at neither until a write lands. After such a failure nothing more is written, and `unsettled`
-   * lists every move of the call not done. `'lost'` is no longer thrown.
+   * both scopes, or at neither until a write lands. After such a failure the only write is a missing ban put back at
+   * its new scope, a role with no permissions and no inherited roles, and `unsettled` lists every move of the call not
+   * done. `'lost'` is no longer thrown.
    * The Redis adapter moves a grant itself, in one Lua script. `'no-eval'`: refused, nothing written, as the client has
    * no `eval` or the server refuses it. Give the client `eval` and its Redis user `+eval`. Failing that, revoke the grant
    * with its scope named, never with none, which takes the role at every scope, then grant it at the new one; the moved

@@ -1051,6 +1051,19 @@ function scopesAlike(a: string, b: string | undefined): boolean {
 }
 
 /**
+ * Whether `role` grants nothing itself, as a ban: a stored role with no permissions and no inherited roles. Anything
+ * else, a role not stored or read in another shape included, may grant.
+ * NOTE: a policy that allows by the role, through its targets or a condition on the subject's roles, still makes it
+ * grant; such a role is taken for one that grants nothing.
+ */
+function grantsNothing(role: unknown): boolean {
+  if (typeof role !== 'object' || role === null) return false
+  const { inherits, permissions } = role as { readonly inherits?: unknown; readonly permissions?: unknown }
+  const none = (list: unknown): boolean => Array.isArray(list) && list.length === 0
+  return none(permissions) && (inherits == null || none(inherits))
+}
+
+/**
  * One grant the engine moves in two writes, planned before the first: what it writes, and how far it got, which says
  * what the events of a move stopped part-way are.
  */
@@ -2647,22 +2660,31 @@ export function createAdmin<
     if (plan.state === 'removed') await emitter()?.(grantEvent('role.revoked', subjectId, roleId, fromScope, actor))
   }
   /**
-   * Reads, and nothing more, whether a grant removed from its old scope is held at its new one, for a move stopped by
-   * a failure: held, the move is done.
+   * Reads whether a grant removed from its old scope is held at its new one, for a move stopped by a failure: held, the
+   * move is done. Missing, it is written again only for a role that grants nothing itself, as a ban: see
+   * {@link grantsNothing}.
+   * SECURITY: a ban so lost was held at neither scope while the error said only that its move was not done. Putting
+   * back a ban cannot widen access; putting back a plain grant could land it before the ban beside it.
    */
   const settledAfterFailure = async (plan: IMovePlan<TRole, TScope>): Promise<void> => {
+    const { roleId, subjectId, toScope } = plan
     try {
-      if ((await heldGrant(plan.subjectId, plan.roleId, plan.toScope)) !== null) plan.state = 'moved'
+      if ((await heldGrant(subjectId, roleId, toScope)) === null) {
+        const role = await run((o) => adapter.getRole(roleId, o), 'admin.getRole')
+        if (!grantsNothing(role)) return
+        await assignAt(subjectId, roleId, toScope, plan.grant)
+      }
+      plan.state = 'moved'
     } catch {
-      /* unread: the move stays unsettled */
+      /* unread or unwritten: the move stays unsettled */
     }
   }
   /**
    * Writes moves the engine makes as two writes in two stages, rows as given: every grant added at its new scope, then
    * every grant removed from its old one. Then each grant removed is read again at its new scope and, while nothing has
-   * failed, written again where missing; see {@link confirmNew}. After a failure nothing more is written: each grant is
-   * only read, and the error lists every move not done as `unsettled`. Events follow, for what was done, also when a
-   * write throws.
+   * failed, written again where missing; see {@link confirmNew}. After a failure only a missing ban is written again,
+   * see {@link settledAfterFailure}: every other grant is only read, and the error lists every move not done as
+   * `unsettled`. Events follow, for what was done, also when a write throws.
    * SECURITY: removed first, a ban held at neither scope for a moment, so a check at either allowed. Between the stages
    * the subject holds each role at both scopes, at each scope what it held before and after together; a batch reaches
    * here only with one role per subject, or inside a transaction. When an add fails, the adds before it are taken

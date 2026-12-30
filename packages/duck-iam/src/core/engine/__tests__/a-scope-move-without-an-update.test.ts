@@ -943,12 +943,14 @@ describe('moveRoleScopes when a removal fails after others landed', () => {
   })
 })
 
-// After a failure, writing a missing grant again could put a plain grant back before the ban beside it. Nothing is
-// written then: each grant is read, and the error lists every move not done.
+// After a failure, writing a missing grant again could put a plain grant back before the ban beside it. Only a role
+// that grants nothing itself, as a ban, is written again; any other grant is read, and the error lists every move not
+// done. A ban left missing was lost while the error said only that the move was not done.
 describe('moveRoleScopes after a removal fails', () => {
-  it('writes nothing more, and lists as unsettled a move whose new grant is missing', async () => {
+  it('writes again only a missing ban, and lists as unsettled a plain grant whose new grant is missing', async () => {
     const { store } = blindTo((scope) => scope.replace('_', '-'))
     await holding(store, ['banned', 'org-1'])
+    await IamMemoryAdapter.prototype.assignRole.call(store, 'carol', 'editor', 'org-5')
     await IamMemoryAdapter.prototype.assignRole.call(store, 'bob', 'editor', 'org-3')
     const written: string[] = []
     const assign = store.assignRole.bind(store)
@@ -968,6 +970,7 @@ describe('moveRoleScopes after a removal fails', () => {
     // Inside a transaction, as the case-alike scopes of alice's move are refused outside one.
     const failed = engine.withTransaction(store).admin.moveRoleScopes([
       { fromScope: 'org-1', roleId: 'banned', subjectId: 'alice', toScope: 'org_1' },
+      { fromScope: 'org-5', roleId: 'editor', subjectId: 'carol', toScope: 'org_5' },
       { fromScope: 'org-3', roleId: 'editor', subjectId: 'bob', toScope: 'org-4' },
     ])
 
@@ -976,12 +979,22 @@ describe('moveRoleScopes after a removal fails', () => {
       meta: {
         reason: 'unsettled',
         unsettled: [
-          { fromScope: 'org-1', roleId: 'banned', subjectId: 'alice', toScope: 'org_1' },
+          { fromScope: 'org-5', roleId: 'editor', subjectId: 'carol', toScope: 'org_5' },
           { fromScope: 'org-3', roleId: 'editor', subjectId: 'bob', toScope: 'org-4' },
         ],
       },
     })
-    expect(written).toEqual(['+alice:banned@org_1', '+bob:editor@org-4', '-alice:banned@org-1', '-bob:editor@org-3'])
+    expect(written).toEqual([
+      '+alice:banned@org_1',
+      '+carol:editor@org_5',
+      '+bob:editor@org-4',
+      '-alice:banned@org-1',
+      '-carol:editor@org-5',
+      '-bob:editor@org-3',
+      '+alice:banned@org_1',
+    ])
+    expect(await store.getSubjectScopedRoles('alice')).toEqual([{ role: 'banned', scope: 'org_1' }])
+    expect(await store.getSubjectScopedRoles('carol')).toEqual([])
   })
 })
 
