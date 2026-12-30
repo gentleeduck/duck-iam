@@ -343,6 +343,21 @@ describe('drizzle grants and revokes, against a real SQLite engine', () => {
     expect(await adapter.getSubjectRoles('sub-1')).toEqual(['editor'])
   })
 
+  // The drivers refuse an async transaction callback, so the batch opens none here, and takes no lock on a role.
+  it('assignRoleMany opens no transaction and locks no role on SQLite', async () => {
+    const log: string[] = []
+    const { db } = makeEngine(log)
+    const adapter = adapterFor('sqlite', db)
+    for (const id of ['admin', 'viewer']) await adapter.saveRole(role(id, id))
+    log.length = 0
+    await adapter.assignRoleMany([
+      { roleId: 'admin', subjectId: 'sub-1' },
+      { roleId: 'viewer', subjectId: 'sub-2' },
+    ])
+    expect(log.filter((sql) => /\bfor (share|update)\b|\bbegin\b|\bsavepoint\b/i.test(sql))).toEqual([])
+    expect(log.some((sql) => /^\s*insert/i.test(sql))).toBe(true)
+  })
+
   // SQLite opens no transaction for the adapter, so a revoke in one statement for each row that takes more than one role
   // of a subject is refused before any delete: a check between two deletes could see a grant without the ban beside it.
   it('revokeRoleMany removes the same rows without `ops.or`, one statement for each', async () => {

@@ -2074,6 +2074,114 @@ describe('a batch that takes more than one statement', () => {
   })
 })
 
+/**
+ * Gives a mock `db` a `transaction` that runs its body on the same tables, puts the grants back where it throws, and
+ * calls `onCommit` once it resolves; and gives each read of the roles table a `for(mode)` that records the lock and
+ * whether it was taken inside a transaction.
+ */
+function withLockingTransactions(
+  config: { db: unknown; tables: { roles: unknown } },
+  tables: { assignments: Row[] },
+  onCommit?: () => void,
+) {
+  const db = config.db as { select: (fields?: unknown) => { from: (ref: unknown) => Record<string, unknown> } }
+  const select = db.select.bind(db)
+  let depth = 0
+  const locks: [mode: string, inTransaction: boolean][] = []
+  Object.assign(db, {
+    select: (fields?: unknown) => ({
+      from: (ref: unknown) => {
+        const chain = select(fields).from(ref)
+        if (ref === config.tables.roles) {
+          chain.for = (mode: string) => {
+            locks.push([mode, depth > 0])
+            return chain
+          }
+        }
+        return chain
+      },
+    }),
+    transaction: async (body: (tx: unknown) => Promise<unknown>) => {
+      const before = tables.assignments.map((row) => ({ ...row }))
+      depth++
+      try {
+        const result = await body(db)
+        onCommit?.()
+        return result
+      } catch (err) {
+        tables.assignments.splice(0, tables.assignments.length, ...before)
+        throw err
+      } finally {
+        depth--
+      }
+    },
+  })
+  return { locks }
+}
+
+// SECURITY: read without a lock, a role another connection deleted while the batch ran was gone before the batch
+// committed, and that delete could not see the batch's rows, so on a table with no foreign key on the role the grants
+// stayed with no role. Locked, the delete waits for the commit, and its second sweep of the grants takes them.
+describe('a grant batch on a transaction of its own locks each role it reads', () => {
+  const BATCH = [
+    { roleId: 'editor' as Ro, subjectId: 'u1' },
+    { roleId: 'viewer' as Ro, subjectId: 'u2' },
+  ]
+
+  it('with FOR SHARE on Postgres, inside the transaction', async () => {
+    const mock = makeDrizzleMock()
+    mock.tables.roles.push({ id: 'editor' }, { id: 'viewer' })
+    const { locks } = withLockingTransactions(mock.config, mock.tables)
+    await new IamDrizzleAdapter<A, R, Ro, S>(mock.config).assignRoleMany(BATCH)
+    expect(locks).toEqual([
+      ['share', true],
+      ['share', true],
+    ])
+  })
+
+  it('with FOR UPDATE on MySQL, inside the transaction', async () => {
+    const mock = makeMysqlMock()
+    const adapter = new IamDrizzleAdapter<A, R, Ro, S, IamDrizzle.AnyDrizzleDb, 'mysql'>(mock.config)
+    for (const id of ['editor', 'viewer'] as Ro[]) await adapter.saveRole({ id, name: id, permissions: [] })
+    const { locks } = withLockingTransactions(mock.config, mock.tables)
+    await adapter.assignRoleMany(BATCH)
+    expect(locks).toEqual([
+      ['update', true],
+      ['update', true],
+    ])
+  })
+
+  it('CONTROL: with no lock where the driver opens no transaction', async () => {
+    const mock = makeDrizzleMock()
+    mock.tables.roles.push({ id: 'editor' }, { id: 'viewer' })
+    const { locks } = withLockingTransactions(mock.config, mock.tables)
+    Reflect.deleteProperty(mock.config.db as object, 'transaction')
+    await new IamDrizzleAdapter<A, R, Ro, S>(mock.config).assignRoleMany(BATCH)
+    expect(locks).toEqual([])
+  })
+
+  // MySQL names no rows it inserted, so a role found gone once the batch committed dropped the grants of that role and
+  // kept the rest of the batch, with no event, where the other dialects keep none.
+  it('on MySQL, keeps none of the batch when a role is found gone after the commit', async () => {
+    const mock = makeMysqlMock()
+    const adapter = new IamDrizzleAdapter<A, R, Ro, S, IamDrizzle.AnyDrizzleDb, 'mysql'>(mock.config)
+    for (const id of ['editor', 'viewer'] as Ro[]) await adapter.saveRole({ id, name: id, permissions: [] })
+    await adapter.assignRole('u3', 'editor' as Ro)
+    withLockingTransactions(mock.config, mock.tables, () =>
+      mock.tables.roles.splice(
+        mock.tables.roles.findIndex((r) => r.id === 'viewer'),
+        1,
+      ),
+    )
+
+    const err = await adapter.assignRoleMany(BATCH).catch((e: unknown) => e)
+    expect([hasIamErrorCode(err, 'IAM_ROLE_NOT_FOUND'), mock.tables.assignments.map((r) => r.subjectId)]).toEqual([
+      true,
+      ['u3'],
+    ])
+  })
+})
+
 describe('assertWritableId and assertWritableRow refuse what the writes would', () => {
   const adapterOn = (dialect: 'mysql' | 'pg' | 'sqlite') => {
     const tables = {

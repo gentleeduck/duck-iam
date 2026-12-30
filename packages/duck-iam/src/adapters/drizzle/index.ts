@@ -613,6 +613,7 @@ export class IamDrizzleAdapter<
     key: TKey,
     value: string,
     otherSpelling: 'skip' | 'refuse-alone' | 'refuse',
+    lock?: 'share' | 'update',
   ): Promise<T | undefined> {
     const query = this._db.select().from(table).where(this._eq(table[key], value))
     if (!this._exactIds && key === 'subjectId') {
@@ -620,7 +621,8 @@ export class IamDrizzleAdapter<
       return first[0]
     }
     // No `LIMIT 1`: a table of your own without the key can hold the other spelling too, and answer with it first.
-    const rows: T[] = await query
+    // A builder without `for`, as SQLite's, takes no row lock.
+    const rows: T[] = await (lock !== undefined && typeof query.for === 'function' ? query.for(lock) : query)
     let exact: T | undefined
     let other = false
     const isTheRow = otherSpelling === 'refuse' ? iamIsSameStoredId : iamIsExactId
@@ -1770,8 +1772,8 @@ export class IamDrizzleAdapter<
   }
 
   /** Whether a role is stored under exactly `id`. */
-  private async _roleIsStored(id: string): Promise<boolean> {
-    return (await this._selectExact(this._t.roles, 'id', id, 'skip')) !== undefined
+  private async _roleIsStored(id: string, lock?: 'share' | 'update'): Promise<boolean> {
+    return (await this._selectExact(this._t.roles, 'id', id, 'skip', lock)) !== undefined
   }
 
   /** Deletes every grant of `roleId`, in every scope and for every subject, or those `where` names. */
@@ -1864,8 +1866,11 @@ export class IamDrizzleAdapter<
    * `IAM_ASSIGN_GRANT_HELD` before any write. On Postgres and SQLite two rows are the same grant when the subject column
    * takes their subjects for one, as a `citext` or `collate nocase` column of your own does.
    * A batch refused after its inserts, as for a role deleted meanwhile, deletes the grants it stored. The batch runs in
-   * one transaction where one opens: see {@link IamDrizzleAdapter._atomically}. Its roles are read again once that
-   * transaction commits.
+   * one transaction where one opens: see {@link IamDrizzleAdapter._atomically}. There each role is read with a lock,
+   * `FOR SHARE` on Postgres and `FOR UPDATE` on MySQL, so a role deleted meanwhile waits for the commit and takes the
+   * batch's grants with it; on MySQL two batches over one role wait for each other. The roles are read again once that
+   * transaction commits, and a role then gone takes the batch's grants away in statements after the commit, not
+   * atomically.
    * WARN: on a transaction of yours, `withClient(tx)`, the roles are read before your commit, so a role another
    * connection deletes meanwhile leaves the grants without one, unless the table has a foreign key on the role, as the
    * shipped schemas' `fk_iam_assignments_role` is.
@@ -1887,8 +1892,10 @@ export class IamDrizzleAdapter<
       (adapter) => adapter._assignMany(rows),
       // SECURITY: read only inside the transaction, a role another connection deleted as the batch committed, whose
       // delete could not see the batch's rows, left grants with no role where no foreign key refuses them, and they
-      // went to their holders again with a role created later under that id. Read after the commit, as `assignRole`
-      // does, the grants of a role gone go, and so do the other rows this call stored.
+      // went to their holders again with a role created later under that id. The lock on each role read closes that;
+      // this read after the commit, as `assignRole` makes, is for a driver or proxy where the lock does not hold. The
+      // grants of a role gone go, and so do the other rows this call stored, in statements after the commit, so not
+      // atomically.
       (result) => this._refuseIfRoleGone(new Set<string>(rows.map((r) => r.roleId)), result.stored),
     )
     return done.written
@@ -1964,8 +1971,14 @@ export class IamDrizzleAdapter<
   ): Promise<{ readonly written: readonly number[] | null; readonly stored: readonly ReturnedTriple[] }> {
     const roleIds = new Set<string>(rows.map((r) => r.roleId))
     if (!this._charsetOk) await this._assertCharset()
+    // SECURITY: on a transaction this batch opened, each role is read with a lock, so a `deleteRole` on another
+    // connection waits at its delete of the role until the batch commits, and its second sweep of the grants then takes
+    // the batch's. Unlocked, the role was gone before the commit, that delete could not see the batch's rows, and on a
+    // table with no foreign key on the role they stayed with no role. `FOR SHARE` on Postgres; `FOR UPDATE` on MySQL,
+    // as MySQL 5.7 and MariaDB have no `FOR SHARE`, so there two batches over one role wait for each other.
+    const lock = !this._inOwnTransaction ? undefined : this._dialect === 'pg' ? 'share' : 'update'
     for (const roleId of roleIds) {
-      iamAssertRoleExists('drizzle', await this._roleIsStored(roleId))
+      iamAssertRoleExists('drizzle', await this._roleIsStored(roleId, lock))
     }
     const subjectIds = [...new Set(rows.map((r) => r.subjectId))]
     for (const subjectId of subjectIds) await this._refuseOtherSpellingOfSubject(subjectId)
@@ -2015,12 +2028,26 @@ export class IamDrizzleAdapter<
     const perInsert = this._grantsPerInsert()
     // INFO: MySQL has no `RETURNING`; `null` tells the engine to leave `changed` unset.
     if (this._dialect === 'mysql') {
-      for (const part of chunksOf(values, perInsert)) {
-        await this._refusingUnknownRole(() => Promise.resolve(this._insertOrSkip(this._t.assignments, part)))
+      // With no `RETURNING`, what this call stores is each grant not held before it, or held and ended, so cleared
+      // above: a refusal takes them as it does on the other dialects. Where another writer stored the same grant at the
+      // same moment, so that the insert skipped it, the refusal takes that one too, which only takes access away.
+      const stored: ReturnedTriple[] = rows
+        .filter((_r, index) => {
+          const before = existing[index]
+          return before === undefined || this._hasEnded(before, now)
+        })
+        .map((r) => ({ roleId: r.roleId, scope: r.scope ?? null, subjectId: r.subjectId }))
+      try {
+        for (const part of chunksOf(values, perInsert)) {
+          await this._refusingUnknownRole(() => Promise.resolve(this._insertOrSkip(this._t.assignments, part)))
+        }
+        await this._refuseIfRoleGone(roleIds, stored)
+        await this._refuseRacedGrants(rows, existing, null, now)
+      } catch (err) {
+        await this._deleteWritten(stored).catch(() => undefined)
+        throw err
       }
-      await this._refuseIfRoleGone(roleIds)
-      await this._refuseRacedGrants(rows, existing, null, now)
-      return { stored: [], written: null }
+      return { stored, written: null }
     }
     // Only the ids: a time column the driver hands over as text this schema cannot read would fail the call after
     // the write landed.
