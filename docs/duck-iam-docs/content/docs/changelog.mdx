@@ -128,7 +128,8 @@ so a 2.x entry naming `FileAdapter` refers to what is called `IamFileAdapter` to
   true` for a `locked` of `1`. A `Date` read as no field at all, so an allow on `deletedAt not_exists` let a deleted row
   through. Now a field that is there and of a type its operator cannot compare makes the condition throw
   `IAM_CONDITION_OPERAND_TYPE`, so its policy denies if it holds a deny rule, and `onPolicyError` names the field. That
-  goes for `eq` and `neq` too, for a number that is `NaN`, and for a list that holds none of the type it is compared with.
+  goes for `eq` and `neq` too, and for a list that holds none of the type it is compared with. A number that is `NaN` was
+  refused only by `gt`, `gte`, `lt`, `lte`, `before` and `after`; 6.0.1 refuses it in every operator that compares it.
   A value that a `$`-reference reads from the request is held to the same rule, so `deny if environment.now after
   $resource.attributes.expiresAt` no longer passes over an `expiresAt` of `''`. A missing field answers as before, and a
   `Date` is there for `exists` and `not_exists`. **Convert what your database returns before the check**: numbers to
