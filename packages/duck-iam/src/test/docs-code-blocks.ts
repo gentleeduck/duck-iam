@@ -420,8 +420,11 @@ function wrapChains(code: string): string | undefined {
   return out.join('\n')
 }
 
-/** Marked blocks are no ground for another: an excerpt's declarations are sketches, not code. */
-const PROVIDES = new Set<TReason | undefined>([undefined, 'needs-service', 'needs-module', 'throws'])
+/**
+ * The blocks another may take names from. An excerpt's declarations are sketches, not code, and a block that shows an
+ * error is wrong on purpose; a fragment is a piece of a real program, so what it declares is real.
+ */
+const PROVIDES = new Set<TReason | undefined>([undefined, 'fragment', 'needs-service', 'needs-module', 'throws'])
 
 /**
  * For each name a unit is missing, the import that brings it from the nearest earlier unit that has it, else, for a
@@ -758,6 +761,8 @@ function moduleIssue(u: IUnit, seq: IUnit[], absent: Set<string>): string | unde
     }
     return undefined
   }
+  // An excerpt or a fragment is not held to compile, so a module typed for another block changes nothing for it.
+  if (m?.reason === 'excerpt' || m?.reason === 'fragment') return undefined
   for (const spec of imports)
     if (absent.has(spec)) return `imports ${spec}, which the repo does not have; mark it check=needs-module:${spec}`
   return undefined
