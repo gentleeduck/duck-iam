@@ -193,6 +193,10 @@ export namespace IamEngineTypes {
      * write with `IAM_ENGINE_IMPORT_ORDER_NEEDS_TRANSACTION`: one listing a new allow before a new deny, or, in
      * `'replace'` mode, one that would move a stored policy, which a first-applicable engine refuses there too. In
      * `withTransaction` the policies go in the snapshot's order, a stored one out of place deleted and saved again.
+     * WARN: an engine on another `policyCombine` that imports, without `keepOrder: true`, into a store a
+     * first-applicable engine reads saves a stored policy where it is listed and a new id last, so a new or renamed deny
+     * can land behind a stored allow, and the first-applicable reader allows. Import such a store with that engine, or
+     * with `keepOrder: true`, in `withTransaction`.
      */
     readonly keepOrder?: boolean
   }
