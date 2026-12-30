@@ -218,7 +218,13 @@ const engine = new IamEngine({
   invalidator: createIamRedisInvalidator({ client: redisPubSub, channel: 'iam:invalidate' }),
 })
 
-process.on('SIGTERM', () => engine.dispose())
+// Stop taking requests first: after dispose() the engine hears no revoke from its peers.
+process.once('SIGTERM', () => {
+  server.close(() => {
+    engine.dispose()
+    process.exit(0)
+  })
+})
 ```
 
 The Redis helper filters an instance's own events back out by instance ID, so a node never re-applies what it just published. See [the Redis invalidator](/duck-iam/integrations/invalidators/redis) for the channel, envelope format and signing.
