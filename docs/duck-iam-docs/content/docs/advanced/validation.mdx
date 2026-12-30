@@ -592,7 +592,7 @@ a policy that covers a request and decides nothing votes `defaultEffect`, `deny`
 
 | Situation | Severity | Message |
 |---|---|---|
-| A targeted (action, resource) pair no allow rule covers | error | `Target admits "<action>" on "<resource>" but no allow rule covers it, so this policy can never allow it. Add a rule that allows it, or narrow the target.` |
+| A targeted (action, resource) pair no allow rule covers | error | `Target admits "<action>" on "<resource>" but no allow rule covers it, so this policy can never allow it. Add an allow for it only if a role grants it: where no role grants a pair, the allow of this policy is the only vote, and it admits everyone its conditions hold for, a subject with no roles included. Otherwise narrow the target to drop it.` |
 | The target's pair count exceeds `cartesianPerRule` (1000) | warning | `Target has <n> (action, resource) pairs, over the 1000 checked for unreachable coverage - skipping the check. Narrow the target to validate it.` |
 
 The same code carries a second, unrelated meaning on the config-bound forms, which have your
