@@ -429,16 +429,17 @@ describe('a write the store applies after the adapter gave up on it', () => {
       name: 'it gives up first, and the store applies the write more than adapterTimeoutMs after that',
       settledAt: 30,
     },
-    // The engine times out first, at 40 ms, and clears again at 120. The adapter goes on until its own timeout, at 150,
-    // and the store applies the revoke at 200. The check at 170 reads the grant, which the store still holds, and caches
-    // it. A failure that settles late gets a clear of its own twice adapterTimeoutMs later, at 230 ms, which drops it.
+    // The engine times out first, at 40 ms, and its signal aborts the request then, though the adapter's own timeout is
+    // 150. The store, which had the request, applies the revoke at 100, within three times adapterTimeoutMs of when it
+    // went out. The check at 90 reads the grant and caches it, and the clear twice adapterTimeoutMs after the failure,
+    // at 120 ms, drops it.
     {
-      applyMs: 200,
+      applyMs: 100,
       answer: 'when-applied',
-      checkAt: [41, 170],
+      checkAt: [41, 90],
       http: { retries: 0, timeoutMs: 150 },
-      name: 'its own timeout is longer than adapterTimeoutMs, and it gives up before the store applies',
-      settledAt: 150,
+      name: "its own timeout is longer than adapterTimeoutMs, so the engine's signal ends it",
+      settledAt: 40,
     },
   ] as const
 
@@ -704,5 +705,63 @@ describe('an admin write with adapterTimeoutMs 0 over an adapter that answers sy
     await expect(engine.admin.assignRole('u1', ROLES[0]?.id ?? '')).resolves.toBeUndefined()
     await expect(engine.admin.revokeRole('u1', ROLES[0]?.id ?? '')).resolves.toBeUndefined()
     expect(held.get('u1')).toEqual([])
+  })
+})
+
+// SECURITY: the engine handed an admin write no signal, so the HTTP adapter sent a grant the engine had reported as
+// timed out once its headers() answered, after the caller had already revoked it, and the grant was back in the store.
+describe('an admin write the engine gave up on', () => {
+  it('reaches the HTTP adapter with a signal that aborts at adapterTimeoutMs, so it is never sent', async () => {
+    const fetch = vi.fn(async () => new Response(null, { status: 204 }))
+    let answer: (headers: Record<string, string>) => void = () => {}
+    const adapter = new IamHttpAdapter({
+      baseUrl: 'https://iam.test',
+      fetch,
+      headers: () => new Promise<Record<string, string>>((resolve) => (answer = resolve)),
+      timeoutMs: 0,
+    })
+    const engine = new IamEngine({ adapter, adapterTimeoutMs: TIMEOUT, mode: 'production' })
+    await expect(engine.admin.assignRole('u1', 'writer')).rejects.toThrow(`timed out after ${TIMEOUT}ms`)
+    answer({})
+    await sleep(LATE)
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it("reaches the adapter with the caller's signal, and is not started once that signal aborted", async () => {
+    const seen: (AbortSignal | undefined)[] = []
+    const inner = new IamMemoryAdapter({ roles: ROLES })
+    // A store that holds the grant back until the write's signal aborts, as the HTTP adapter's request does.
+    const adapter = new Proxy(inner, {
+      get(target, prop, receiver) {
+        const value = Reflect.get(target, prop, receiver)
+        if (prop !== 'assignRole' || typeof value !== 'function') return value
+        return (...args: unknown[]) => {
+          const signal = (args[3] as IamAdapter.IAssignOptions | undefined)?.signal
+          seen.push(signal)
+          return new Promise((_, reject) => signal?.addEventListener('abort', () => reject(signal.reason)))
+        }
+      },
+    })
+    const engine = new IamEngine({ adapter, mode: 'production' })
+    const ctrl = new AbortController()
+    const write = engine.admin.assignRole('u1', 'writer', undefined, { signal: ctrl.signal })
+    await sleep(5)
+    ctrl.abort(new Error('gave up'))
+    await expect(write).rejects.toThrow('gave up')
+    expect(seen.map((signal) => signal?.aborted)).toEqual([true])
+    await expect(engine.admin.assignRole('u1', 'reader', undefined, { signal: ctrl.signal })).rejects.toThrow('gave up')
+    await expect(engine.admin.revokeRole('u1', 'writer', undefined, { signal: ctrl.signal })).rejects.toThrow('gave up')
+    expect(seen).toHaveLength(1)
+  })
+
+  it('refuses a signal that is no AbortSignal, before anything is written', async () => {
+    const engine = new IamEngine({ adapter: new IamMemoryAdapter({ roles: ROLES }), mode: 'production' })
+    const signal = 'abort' as unknown as AbortSignal
+    await expect(engine.admin.assignRole('u1', 'writer', undefined, { signal })).rejects.toMatchObject({
+      code: 'IAM_VALIDATION_FAILED',
+    })
+    await expect(engine.admin.setAttributes('u1', { plan: 'pro' }, { signal })).rejects.toMatchObject({
+      code: 'IAM_VALIDATION_FAILED',
+    })
   })
 })

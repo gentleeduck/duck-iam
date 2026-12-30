@@ -925,10 +925,13 @@ needs to know the call was not confirmed. Not that it did not land: see below.
 Three consequences follow from the adapter contract.
 
 A **read** takes `IReadOptions.signal`, so the abort reaches an adapter that
-honours it and the query is cancelled. A **write** takes `IActorOptions`, which
-has no signal, so the timeout frees the caller while the write runs on: a
-rejection means "not confirmed", not "not applied". Every admin write is
-idempotent by id, so a retry converges.
+honours it and the query is cancelled. A **write** takes `opts.signal` too
+(`IamAdapter.IWriteOptions`, since 6.0.1): a single admin write, and each row of
+a batch written one at a time, gets the engine's signal combined with the
+caller's own (`runWrite` in `engine.libs.ts`). Only the HTTP adapter honours it,
+sending nothing once it aborted; elsewhere the timeout frees the caller while
+the write runs on. Either way a rejection means "not confirmed", not "not
+applied". Every admin write is idempotent by id, so a retry converges.
 
 So a write's **cache invalidation runs whether the call resolves or throws.**
 A write that timed out may be in the store already, and a cache kept over an

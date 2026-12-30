@@ -483,9 +483,9 @@ export namespace IamHttp {
      * SECURITY: a write is sent again only when it cannot have reached the server: a refused connection, or a name that
      * does not resolve. Once any status has come back, a 5xx included, or after a cut connection or a timeout, it is
      * not, since a second copy could land after a later write. A write has one `timeoutMs` for all its tries, from
-     * the call's start, and nothing goes out past it, as admin writes carry no signal and the engine has most likely
-     * reported it failed by then; with `timeoutMs: 0` a write is tried once. A read stops trying, its backoff
-     * included, once the caller's signal aborts.
+     * the call's start, and nothing goes out past it, as the engine has most likely reported it failed by then; with
+     * `timeoutMs: 0` a write is tried once. A call stops trying, its backoff included, once the caller's signal aborts,
+     * a write's `opts.signal` among them, and a call whose signal has aborted is not sent at all.
      */
     retries?: number
     /** Base backoff in ms: retry N waits `backoffMs * 2^(N-1)` (capped at 60 s) plus jitter. Defaults to `100`. */
@@ -949,8 +949,9 @@ export class IamHttpAdapter<
   /**
    * The probe `_fetchWithRetry` may send while half-open, or a throw: `half-open-busy` while another is in flight,
    * or `open` once that one has gone a cooldown with no answer, which counts as its failure.
-   * SECURITY: with `timeoutMs: 0` nothing but the caller's signal bounds a request, and admin writes carry none. A
-   * write that never answered held the slot, and every check was refused as `half-open-busy` until it did.
+   * SECURITY: with `timeoutMs: 0` nothing but the caller's signal bounds a request, and a write called with none, as by
+   * an app on the adapter, has nothing. A write that never answered held the slot, and every check was refused as
+   * `half-open-busy` until it did.
    */
   private _takeProbe(): IProbe {
     const held = this._cbProbe
@@ -1050,6 +1051,9 @@ export class IamHttpAdapter<
     readOpts: IamAdapter.IReadOptions | undefined,
     read: IReader<T>,
   ): Promise<T> {
+    // SECURITY: a call whose caller gave up before it began is never sent, and takes no probe or retry budget.
+    const given = readOpts?.signal
+    if (given?.aborted) throw given.reason
     const state = this._circuitState()
     if (state === 'open') {
       throwIamError('IAM_HTTP_CIRCUIT_OPEN', { state: 'open' })
@@ -1063,8 +1067,9 @@ export class IamHttpAdapter<
     // The caller's own signal ended the call, such as the engine's `adapterTimeoutMs`: trying again cannot help, since
     // the signal stays aborted.
     const callerGaveUp = (): boolean => readOpts?.signal?.aborted === true
-    // SECURITY: admin writes carry no signal, so a write has one deadline, `timeoutMs` from the call's start, across all
-    // its tries: by then the engine, whose `adapterTimeoutMs` is 5 s too by default, has most likely reported it failed.
+    // SECURITY: a write has one deadline, `timeoutMs` from the call's start, across all its tries: by then the engine,
+    // whose `adapterTimeoutMs` is 5 s too by default, has most likely reported it failed. A write the engine hands its
+    // signal to stops at that signal too; one called with no signal, as by an app on the adapter, has the deadline only.
     // A write whose `headers()` hung past `timeoutMs` was tried again after the backoff with a whole `timeoutMs` of its
     // own, went out after that report, and could land after the caller's revoke. With `timeoutMs: 0` nothing bounds a
     // write, so it is tried once.
@@ -1258,13 +1263,13 @@ export class IamHttpAdapter<
     return row === null ? null : this._narrowPolicy(row, id)
   }
   /** Stores or overwrites a policy via `PUT /policies`. */
-  async savePolicy(p: AccessControl.IPolicy<TAction, TResource, TRole>): Promise<void> {
+  async savePolicy(
+    p: AccessControl.IPolicy<TAction, TResource, TRole>,
+    opts?: IamAdapter.IActorOptions,
+  ): Promise<void> {
     const row = iamSavablePolicyCopy('http', p)
     assertReadableId(row.id, 'policy id')
-    await this._request('/policies', {
-      method: 'PUT',
-      body: JSON.stringify(row),
-    })
+    await this._request('/policies', { method: 'PUT', body: JSON.stringify(row) }, writeOpts(opts))
   }
   /**
    * Throws `IAM_HTTP_ID_INVALID` for an id this adapter cannot put in a URL, as its writes would. `import` asks it of
@@ -1274,8 +1279,8 @@ export class IamHttpAdapter<
     assertReadableId(id, kind === 'policy' ? 'policy id' : 'role id')
   }
   /** Removes a policy by ID via DELETE. */
-  async deletePolicy(id: string): Promise<void> {
-    await this._request(`/policies/${segment(id, 'policy id')}`, { method: 'DELETE' })
+  async deletePolicy(id: string, opts?: IamAdapter.IWriteOptions): Promise<void> {
+    await this._request(`/policies/${segment(id, 'policy id')}`, { method: 'DELETE' }, writeOpts(opts))
   }
 
   /** Lists every role via `GET /roles`. */
@@ -1293,17 +1298,20 @@ export class IamHttpAdapter<
     return row === null ? null : this._narrowRole(row, id)
   }
   /** Stores or overwrites a role via `PUT /roles`. */
-  async saveRole(r: AccessControl.IRole<TAction, TResource, TRole, TScope>): Promise<void> {
+  async saveRole(
+    r: AccessControl.IRole<TAction, TResource, TRole, TScope>,
+    opts?: IamAdapter.IActorOptions,
+  ): Promise<void> {
     const row = iamSavableRoleCopy('http', r)
     assertReadableId(row.id, 'role id')
-    await this._request('/roles', { method: 'PUT', body: JSON.stringify(row) })
+    await this._request('/roles', { method: 'PUT', body: JSON.stringify(row) }, writeOpts(opts))
   }
   /**
    * Removes a role by ID via DELETE; `http-compliance.test.ts` has a reference server.
    * WARN: the server must also drop the role's grants, as `ON DELETE CASCADE` does; this adapter cannot sweep them.
    */
-  async deleteRole(id: string): Promise<void> {
-    await this._request(`/roles/${segment(id, 'role id')}`, { method: 'DELETE' })
+  async deleteRole(id: string, opts?: IamAdapter.IWriteOptions): Promise<void> {
+    await this._request(`/roles/${segment(id, 'role id')}`, { method: 'DELETE' }, writeOpts(opts))
   }
 
   /**
@@ -1334,10 +1342,11 @@ export class IamHttpAdapter<
    */
   async assignRole(subjectId: string, roleId: TRole, scope?: TScope, opts?: IamAdapter.IAssignOptions): Promise<void> {
     this.assertWritableGrant(subjectId, roleId, scope, opts)
-    await this._request(`/subjects/${segment(subjectId, 'subject id')}/roles`, {
-      method: 'POST',
-      body: JSON.stringify({ roleId, scope }),
-    })
+    await this._request(
+      `/subjects/${segment(subjectId, 'subject id')}/roles`,
+      { method: 'POST', body: JSON.stringify({ roleId, scope }) },
+      writeOpts(opts),
+    )
   }
   /**
    * Throws, as `assignRole` would, for a grant this adapter cannot write. The engine asks it of both ends of a scope
@@ -1407,12 +1416,14 @@ export class IamHttpAdapter<
     }
   }
   /** Removes a role assignment from a subject; `scope`, when given, is sent as a query param. */
-  async revokeRole(subjectId: string, roleId: TRole, scope?: TScope): Promise<void> {
+  async revokeRole(subjectId: string, roleId: TRole, scope?: TScope, opts?: IamAdapter.IRevokeOptions): Promise<void> {
     iamAssertAssignableScope('http', scope, 'lookup')
     const params = scope !== undefined ? `?scope=${inUrl(scope, 'scope')}` : ''
-    await this._request(`/subjects/${segment(subjectId, 'subject id')}/roles/${segment(roleId, 'role id')}${params}`, {
-      method: 'DELETE',
-    })
+    await this._request(
+      `/subjects/${segment(subjectId, 'subject id')}/roles/${segment(roleId, 'role id')}${params}`,
+      { method: 'DELETE' },
+      writeOpts(opts),
+    )
   }
   /** Fetches a subject's attribute bag; a response that is not a flat object of scalars throws. */
   async getSubjectAttributes(subjectId: string, opts?: IamAdapter.IReadOptions): Promise<IamPrimitives.Attributes> {
@@ -1425,13 +1436,27 @@ export class IamHttpAdapter<
     return parseHttpSubjectAttributes(raw, subjectId)
   }
   /** Shallow-merges an attribute patch into the subject's bag via PATCH. */
-  async setSubjectAttributes(subjectId: string, attrs: IamPrimitives.Attributes): Promise<void> {
+  async setSubjectAttributes(
+    subjectId: string,
+    attrs: IamPrimitives.Attributes,
+    opts?: IamAdapter.IActorOptions,
+  ): Promise<void> {
     iamAssertAttributesParam('http', subjectId, attrs)
-    await this._request(`/subjects/${segment(subjectId, 'subject id')}/attributes`, {
-      method: 'PATCH',
-      body: JSON.stringify(attrs),
-    })
+    await this._request(
+      `/subjects/${segment(subjectId, 'subject id')}/attributes`,
+      { method: 'PATCH', body: JSON.stringify(attrs) },
+      writeOpts(opts),
+    )
   }
+}
+
+/**
+ * The options a write hands `_request`: its `signal` only, as a read's are. Every other field stays out of the request.
+ * SECURITY: a write that took no signal was still sent once the engine had given up on it: see
+ * {@link IamAdapter.IWriteOptions}.
+ */
+function writeOpts(opts: IamAdapter.IWriteOptions | undefined): IamAdapter.IReadOptions | undefined {
+  return opts?.signal === undefined ? undefined : { signal: opts.signal }
 }
 
 /**

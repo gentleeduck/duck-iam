@@ -1114,6 +1114,7 @@ const GRANT_OPTION_FIELDS: IamKnownOptions<IamAdapter.IAssignOptions> = {
   actor: true,
   attributes: true,
   expiresAt: true,
+  signal: true,
   startsAt: true,
 }
 const GRANT_ROW_FIELDS: IamKnownOptions<IamEngineTypes.IAssignRow> = {
@@ -1122,7 +1123,7 @@ const GRANT_ROW_FIELDS: IamKnownOptions<IamEngineTypes.IAssignRow> = {
   scope: true,
   subjectId: true,
 }
-const REVOKE_OPTION_FIELDS: IamKnownOptions<IamAdapter.IRevokeOptions> = { actor: true }
+const REVOKE_OPTION_FIELDS: IamKnownOptions<IamAdapter.IRevokeOptions> = { actor: true, signal: true }
 const REVOKE_ROW_FIELDS: IamKnownOptions<IamEngineTypes.IRevokeRow> = {
   opts: true,
   roleId: true,
@@ -1139,11 +1140,11 @@ const MOVE_ROW_FIELDS: IamKnownOptions<IamEngineTypes.IMoveRow> = {
 
 /** What each kind of object {@link assertKnownFields} checks holds, for its refusal. */
 const FIELDS_HELD = {
-  grantOptions: 'a grant takes startsAt, expiresAt, attributes and actor',
+  grantOptions: 'a grant takes startsAt, expiresAt, attributes, actor and signal',
   grantRow: 'a grant row holds subjectId, roleId, scope and opts; a window, attributes and an actor go under opts',
   importOptions: 'an import takes mode and keepOrder',
   moveRow: 'a move row holds subjectId, roleId, fromScope, toScope and actor',
-  revokeOptions: 'a revoke takes actor',
+  revokeOptions: 'a revoke takes actor and signal',
   revokeRow: 'a revoke row holds subjectId, roleId, scope and opts; an actor goes under opts',
 } as const
 
@@ -1174,7 +1175,68 @@ function assertKnownFields(place: string, value: unknown, known: object, held: k
 
 /** Refuses grant options at `place` with a field no grant takes; see {@link assertKnownFields}. */
 function assertGrantOptions(place: string, opts: unknown): void {
-  if (opts !== undefined) assertKnownFields(place, opts, GRANT_OPTION_FIELDS, 'grantOptions')
+  if (opts === undefined) return
+  assertKnownFields(place, opts, GRANT_OPTION_FIELDS, 'grantOptions')
+  assertSignalOption(place, opts)
+}
+
+/**
+ * Refuses a write's `opts.signal` at `place` that is no `AbortSignal`, with `IAM_VALIDATION_FAILED` and `INVALID_TYPE`.
+ * SECURITY: a signal the adapter cannot read never aborts, so the write it should hold back is sent all the same.
+ */
+function assertSignalOption(place: string, opts: unknown): void {
+  const signal: unknown = typeof opts === 'object' && opts !== null ? Reflect.get(opts, 'signal') : undefined
+  if (signal === undefined || isAbortSignal(signal)) return
+  throwIamValidationFailed('request', [
+    { code: 'INVALID_TYPE', message: 'signal is an AbortSignal', path: `${place}.signal`, type: 'error' },
+  ])
+}
+
+/** Whether `value` reads as an `AbortSignal`: one from another realm or a polyfill too. */
+function isAbortSignal(value: unknown): value is AbortSignal {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof Reflect.get(value, 'aborted') === 'boolean' &&
+    typeof Reflect.get(value, 'addEventListener') === 'function' &&
+    typeof Reflect.get(value, 'removeEventListener') === 'function'
+  )
+}
+
+/**
+ * A signal that aborts when `a` or `b` does, with the reason of the one that did; the one given when only one is.
+ * `release` takes back the listeners it added, so a caller's long-lived signal does not hold one per write.
+ */
+function eitherSignal(
+  a: AbortSignal | undefined,
+  b: AbortSignal | undefined,
+): { readonly signal: AbortSignal | undefined; release(): void } {
+  if (a === undefined || b === undefined) return { release: () => undefined, signal: a ?? b }
+  const ctrl = new AbortController()
+  const onA = () => ctrl.abort(a.reason)
+  const onB = () => ctrl.abort(b.reason)
+  if (a.aborted) onA()
+  else if (b.aborted) onB()
+  else {
+    a.addEventListener('abort', onA, { once: true })
+    b.addEventListener('abort', onB, { once: true })
+  }
+  return {
+    release: () => {
+      a.removeEventListener('abort', onA)
+      b.removeEventListener('abort', onB)
+    },
+    signal: ctrl.signal,
+  }
+}
+
+/** `opts` with `signal` in it; `opts` as given when there is no signal, so a write's options stay as the caller made them. */
+function withSignal<TOpts extends IamAdapter.IWriteOptions>(
+  opts: TOpts | undefined,
+  signal: AbortSignal | undefined,
+): TOpts | undefined {
+  if (signal === undefined || opts?.signal === signal) return opts
+  return { ...opts, signal } as TOpts
 }
 
 const IMPORT_OPTION_FIELDS: IamKnownOptions<IamEngineTypes.IImportOptions> = { keepOrder: true, mode: true }
@@ -1211,7 +1273,9 @@ function listAnswered<TRow>(name: 'listPolicies' | 'listRoles', rows: unknown): 
 
 /** Refuses revoke options at `place` with a field no revoke takes; see {@link assertKnownFields}. */
 function assertRevokeOptions(place: string, opts: unknown): void {
-  if (opts !== undefined) assertKnownFields(place, opts, REVOKE_OPTION_FIELDS, 'revokeOptions')
+  if (opts === undefined) return
+  assertKnownFields(place, opts, REVOKE_OPTION_FIELDS, 'revokeOptions')
+  assertSignalOption(place, opts)
 }
 
 /**
@@ -2288,6 +2352,8 @@ export function createAdmin<
      * caller to roll back, and the transaction's own lifetime already bounds it.
      */
     withTimeout?<T>(fn: (opts: { signal: AbortSignal }) => Promise<T>, label: string): Promise<T>
+    /** The engine's `adapterTimeoutMs`: above 0, the signal `withTimeout` hands a call aborts when it times out. */
+    adapterTimeoutMs?: number
     /**
      * Where mutation events go; structural, so the bound admin can pass a buffering sink.
      * PERF: `listening` is asked before each event is built, so an unobserved install allocates no events.
@@ -2315,6 +2381,31 @@ export function createAdmin<
   /** Runs one adapter call under `adapterTimeoutMs`; unbounded when the caller wired no `withTimeout`. */
   const run = <T>(fn: (opts: { signal: AbortSignal }) => Promise<T>, label: string): Promise<T> =>
     engine.withTimeout ? engine.withTimeout(fn, label) : callAdapter(fn, neverAbortedSignal())
+  /**
+   * Runs one admin write as `run` does, handing `write` the signal the adapter is to honour: aborted when the engine
+   * gives up on the call at `adapterTimeoutMs`, or when `given`, the caller's `opts.signal`, aborts. `undefined` when
+   * neither can abort. A write whose `given` signal has already aborted is not started, and rejects with its reason.
+   * SECURITY: the adapter had no signal, so a write the engine reported as timed out was still sent, by the HTTP adapter
+   * once a `headers()` it waited on answered, and could land after the caller's later revoke of the same grant.
+   */
+  const runWrite = <T>(
+    write: (signal: AbortSignal | undefined) => Promise<T>,
+    label: string,
+    given: AbortSignal | undefined,
+  ): Promise<T> => {
+    if (given !== undefined) assertSignalOption('opts', { signal: given })
+    if (given?.aborted) return Promise.reject(given.reason)
+    const bounded = engine.withTimeout !== undefined && (engine.adapterTimeoutMs ?? 0) > 0
+    if (!bounded && given === undefined) return run(() => write(undefined), label)
+    return run(async ({ signal }) => {
+      const either = eitherSignal(bounded ? signal : undefined, given)
+      try {
+        return await write(either.signal)
+      } finally {
+        either.release()
+      }
+    }, label)
+  }
   /** One of the adapter's checks, which may answer at once, under `adapterTimeoutMs` as `run` is. */
   const ask: AskAdapter = (check, label) => run(async () => check(), label)
   const listStored = () =>
@@ -2930,7 +3021,7 @@ export function createAdmin<
       const [policies, roles] = await storedRowsToCount()
       await assertStoreFits('policy', rowsAfterWrite(policies, [row]), roles)
       await writeThenInvalidate(
-        () => run(() => adapter.savePolicy(row, opts), 'admin.savePolicy'),
+        () => runWrite((signal) => adapter.savePolicy(row, withSignal(opts, signal)), 'admin.savePolicy', opts?.signal),
         () => engine.cache.invalidatePolicies(),
       )
       await emitter()?.({ type: 'policy.saved', at: Date.now(), policyId: row.id, ...actorOf(opts) })
@@ -2939,7 +3030,12 @@ export function createAdmin<
       assertNonEmptyStringParam('id', id)
       assertOptionalNonEmptyStringParam('actor', opts?.actor)
       await writeThenInvalidate(
-        () => run(() => adapter.deletePolicy(id), 'admin.deletePolicy'),
+        () =>
+          runWrite(
+            (signal) => (signal === undefined ? adapter.deletePolicy(id) : adapter.deletePolicy(id, { signal })),
+            'admin.deletePolicy',
+            opts?.signal,
+          ),
         () => engine.cache.invalidatePolicies(),
       )
       await emitter()?.({ type: 'policy.deleted', at: Date.now(), policyId: id, ...actorOf(opts) })
@@ -2961,7 +3057,7 @@ export function createAdmin<
       // SECURITY: every subject, not only those holding `row.id`: a store whose id column ignores case rewrote the role
       // stored as `staff` for `STAFF`.
       await writeThenInvalidate(
-        () => run(() => adapter.saveRole(row, opts), 'admin.saveRole'),
+        () => runWrite((signal) => adapter.saveRole(row, withSignal(opts, signal)), 'admin.saveRole', opts?.signal),
         () => engine.cache.invalidateRoles(),
       )
       await emitter()?.({ type: 'role.saved', at: Date.now(), roleId: row.id, ...actorOf(opts) })
@@ -2972,7 +3068,12 @@ export function createAdmin<
       // `TRole` is erased at runtime, so there is nothing to narrow; `iamAsRoleLiteral` keeps it greppable.
       const roleId = iamAsRoleLiteral<TRole>(id)
       await writeThenInvalidate(
-        () => run(() => adapter.deleteRole(id), 'admin.deleteRole'),
+        () =>
+          runWrite(
+            (signal) => (signal === undefined ? adapter.deleteRole(id) : adapter.deleteRole(id, { signal })),
+            'admin.deleteRole',
+            opts?.signal,
+          ),
         () => engine.cache.invalidateRoles(),
       )
       await emitter()?.({ type: 'role.deleted', at: Date.now(), roleId, ...actorOf(opts) })
@@ -2983,7 +3084,12 @@ export function createAdmin<
       assertOptionalNonEmptyStringParam('actor', opts?.actor)
       assertGrantAttributes(opts)
       await writeThenInvalidate(
-        () => run(() => adapter.assignRole(subjectId, roleId, scope, opts), 'admin.assignRole'),
+        () =>
+          runWrite(
+            (signal) => adapter.assignRole(subjectId, roleId, scope, withSignal(opts, signal)),
+            'admin.assignRole',
+            opts?.signal,
+          ),
         dropEverySubject,
       )
       await emitter()?.({
@@ -3007,11 +3113,15 @@ export function createAdmin<
       const row = { roleId, subjectId, ...(scope !== undefined && { scope }), ...(opts !== undefined && { opts }) }
       const removed = await writeThenInvalidate(
         () =>
-          run(async (): Promise<readonly number[] | null | undefined> => {
-            if (many) return await many.call(adapter, [row])
-            await adapter.revokeRole(subjectId, roleId, scope, opts)
-            return undefined
-          }, 'admin.revokeRole'),
+          runWrite(
+            async (signal): Promise<readonly number[] | null | undefined> => {
+              if (many) return await many.call(adapter, [row])
+              await adapter.revokeRole(subjectId, roleId, scope, withSignal(opts, signal))
+              return undefined
+            },
+            'admin.revokeRole',
+            opts?.signal,
+          ),
         dropEverySubject,
       )
       await emitter()?.({
@@ -3050,7 +3160,12 @@ export function createAdmin<
         'grant',
         assignRoleMany && (() => assignRoleMany(rows)),
         'admin.assignRoleMany',
-        (r) => run(() => adapter.assignRole(r.subjectId, r.roleId, r.scope, r.opts), 'admin.assignRole'),
+        (r) =>
+          runWrite(
+            (signal) => adapter.assignRole(r.subjectId, r.roleId, r.scope, withSignal(r.opts, signal)),
+            'admin.assignRole',
+            r.opts?.signal,
+          ),
         'admin.assignRole',
         'role.assigned',
       )
@@ -3062,7 +3177,12 @@ export function createAdmin<
         'lookup',
         revokeRoleMany && (() => revokeRoleMany(rows)),
         'admin.revokeRoleMany',
-        (r) => run(() => adapter.revokeRole(r.subjectId, r.roleId, r.scope, r.opts), 'admin.revokeRole'),
+        (r) =>
+          runWrite(
+            (signal) => adapter.revokeRole(r.subjectId, r.roleId, r.scope, withSignal(r.opts, signal)),
+            'admin.revokeRole',
+            r.opts?.signal,
+          ),
         'admin.revokeRole',
         'role.revoked',
       )
@@ -3137,7 +3257,12 @@ export function createAdmin<
         throwIamError('IAM_ENGINE_ATTRIBUTES_PARAM_INVALID', { reason: 'too-many-keys', count })
       }
       await writeThenInvalidate(
-        () => run(() => adapter.setSubjectAttributes(subjectId, attrs, opts), 'admin.setSubjectAttributes'),
+        () =>
+          runWrite(
+            (signal) => adapter.setSubjectAttributes(subjectId, attrs, withSignal(opts, signal)),
+            'admin.setSubjectAttributes',
+            opts?.signal,
+          ),
         dropEverySubject,
       )
       // SECURITY: key names only, so the event cannot carry personal data into a durable log.

@@ -61,3 +61,15 @@ subject. A revoke of a grant held under no spelling still resolves, and a column
 as MySQL's default collation does, still removes the grant. Drizzle reads the subjects' grant keys before each revoke,
 one more query per call or per run of a batch. An app that revoked with a misspelt id must use the id as it was
 granted. A custom adapter may refuse such a revoke the same way; the engine does not check it.
+
+**An admin write takes a signal, and the HTTP adapter sends nothing once it aborted.** This is a security weakness
+that 6.0.0 has. The engine handed an admin write no signal, so a grant it had reported as timed out was still sent by
+the HTTP adapter, after a `headers()` it waited on answered, and could land after the caller's revoke of the same grant.
+Write options now take an optional `signal` (the new `IamAdapter.IWriteOptions`, which `IAssignOptions` and
+`IActorOptions` extend, and an optional `opts` on `deletePolicy` and `deleteRole`). The engine hands a single admin
+write, and each row of a batch it writes one at a time, a signal that aborts at `adapterTimeoutMs` or when the caller's
+own `opts.signal` does; a write whose signal has already aborted is not started, and a signal that is no `AbortSignal`
+is refused with `IAM_VALIDATION_FAILED`. `IamHttpAdapter` sends no request whose signal aborted, a pending `headers()`
+included, and aborts the one in flight. The other shipped adapters ignore it. Moves, `import` and an adapter's own batch
+methods take none. Nothing to change in an app; it may pass `signal` to stop a write it no longer wants. A custom
+adapter may read `opts.signal` and send nothing once it aborted, or ignore it.

@@ -27,9 +27,10 @@ export namespace IamEngineTypes {
 
   /**
    * Actor for admin writes with no other per-call options: policy and role writes, attribute merges and `import`.
-   * It reaches only {@link IHooks.onMutation}; these writes have no provenance column.
+   * It reaches only {@link IHooks.onMutation}; these writes have no provenance column. `signal`, on a single write, is
+   * handed to the adapter with the engine's own: see {@link IamAdapter.IWriteOptions}. `import` reads no signal.
    */
-  export interface IActorOptions {
+  export interface IActorOptions extends IamAdapter.IWriteOptions {
     readonly actor?: string
   }
 
@@ -484,8 +485,11 @@ export namespace IamEngineTypes {
     /**
      * Per-adapter-call timeout in ms, enforced by aborting `IReadOptions.signal`. Defaults to `5_000`; `0` disables.
      * An adapter that ignores the signal still frees the caller, but its call runs on in the background.
-     * Covers `engine.admin` as well as the decision path. A write takes no signal, so there the timeout only frees
-     * the caller; retries must stay idempotent. Inside a transaction the admin is unbounded on purpose.
+     * Covers `engine.admin` as well as the decision path. A single admin write, and each row of a batch the engine
+     * writes one at a time, hands the adapter `opts.signal`, aborted at the timeout or when the caller's own `signal`
+     * aborts; an adapter that ignores it, as every shipped one but HTTP does, runs on, so retries must stay idempotent.
+     * Moves, `import` and an adapter's own batch methods take no signal. Inside a transaction the admin is unbounded on
+     * purpose, and only the caller's signal reaches the adapter.
      */
     readonly adapterTimeoutMs?: number
     /**

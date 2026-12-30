@@ -25,8 +25,16 @@ export namespace IamAdapter {
     readonly signal?: AbortSignal
   }
 
+  /**
+   * A write's signal: aborted when the engine gives up at `adapterTimeoutMs` or the caller's own signal aborts. Honour
+   * it if you can still hold the write back, as by sending no request once it aborted; you may ignore it.
+   */
+  export interface IWriteOptions {
+    readonly signal?: AbortSignal
+  }
+
   /** Who made the write. May be dropped without throwing - it changes no future decision. */
-  export interface IActorOptions {
+  export interface IActorOptions extends IWriteOptions {
     readonly actor?: string
   }
 
@@ -44,7 +52,7 @@ export namespace IamAdapter {
     listPolicies(opts?: IReadOptions): Promise<AccessControl.IPolicy<TAction, TResource, TRole>[]>
     getPolicy(id: string, opts?: IReadOptions): Promise<AccessControl.IPolicy<TAction, TResource, TRole> | null>
     savePolicy(policy: AccessControl.IPolicy<TAction, TResource, TRole>, opts?: IActorOptions): Promise<void>
-    deletePolicy(id: string): Promise<void>
+    deletePolicy(id: string, opts?: IWriteOptions): Promise<void>
   }
 
   export interface IRoleStore<TAction, TResource, TRole, TScope> {
@@ -52,7 +60,7 @@ export namespace IamAdapter {
     getRole(id: string, opts?: IReadOptions): Promise<AccessControl.IRole<TAction, TResource, TRole, TScope> | null>
     saveRole(role: AccessControl.IRole<TAction, TResource, TRole, TScope>, opts?: IActorOptions): Promise<void>
     /** Deletes the role, every grant naming it, and its id in every other role's `inherits`. All three are contract. */
-    deleteRole(id: string): Promise<void>
+    deleteRole(id: string, opts?: IWriteOptions): Promise<void>
   }
 
   export interface ISubjectStore<TRole, TScope> {

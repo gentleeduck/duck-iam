@@ -40,16 +40,20 @@ compatibility and name the parameter `_opts` to say so.
 
 ### 1.1 Every method
 
+Every write's options carry an optional `signal` (`IWriteOptions`, since 6.0.1), aborted when the engine gives up
+at `adapterTimeoutMs` or the caller's own signal aborts. `IamHttpAdapter` sends nothing once it aborted and aborts
+the request in flight; the other shipped adapters ignore it, and a custom adapter may too.
+
 | Method | Signature | Required | Contract |
 | --- | --- | --- | --- |
 | `listPolicies` | `(opts?) => Promise<IPolicy[]>` | yes | Every stored policy, each id once. `[]` on an empty store, never `null`. Read past any page or row cap of the driver: a policy left out is a deny dropped, with no error. The engine refuses an answer that is not a list, or that holds one id twice, and caches no list it refuses. Under `first-applicable` the order decides; memory, file and Redis list in the order saved. |
 | `getPolicy` | `(id, opts?) => Promise<IPolicy \| null>` | yes | `null` on a miss — a miss is not an error. |
 | `savePolicy` | `(policy, opts?: IActorOptions) => Promise<void>` | yes | Upsert by `id`: a second save replaces the whole row, its rules too. Validates before writing; refuses an unknown field. |
-| `deletePolicy` | `(id) => Promise<void>` | yes | No-op when absent. |
+| `deletePolicy` | `(id, opts?: IWriteOptions) => Promise<void>` | yes | No-op when absent. |
 | `listRoles` | `(opts?) => Promise<IRole[]>` | yes | Every stored role, read past any page or row cap, and a deleted role no more. |
 | `getRole` | `(id, opts?) => Promise<IRole \| null>` | yes | `null` on a miss. |
 | `saveRole` | `(role, opts?: IActorOptions) => Promise<void>` | yes | Upsert by `id`: a second save replaces the whole row, its permissions and `inherits` too. Validates before writing. |
-| `deleteRole` | `(id) => Promise<void>` | yes | Deletes the role, **every grant that named it**, at every scope, and **every `inherits` edge that named it**. The grants are deleted, not left out of the reads by a join: a role saved again under the id would go back to every holder. |
+| `deleteRole` | `(id, opts?: IWriteOptions) => Promise<void>` | yes | Deletes the role, **every grant that named it**, at every scope, and **every `inherits` edge that named it**. The grants are deleted, not left out of the reads by a join: a role saved again under the id would go back to every holder. |
 | `getSubjectRoles` | `(subjectId, opts?) => Promise<TRole[]>` | yes | **Global (unscoped) grants only.** Deduplicated. Only the grants live at a clock read before the query: from `startsAt`, inclusive, to `expiresAt`, exclusive. A *corrupt* row throws rather than answering the grants it could read — see below. |
 | `getSubjectScopedRoles` | `(subjectId, opts?) => Promise<IScopedRole[]>` | optional | **Scoped grants only** — the complement of the above, never overlapping it — and only those live at a clock read before the query, since the engine reads no window off an entry. A *corrupt* row throws here too. The engine refuses an answer that is not a list, or holds an entry without a text `role` and a text `scope`. |
 | `assignRole` | `(subjectId, roleId, scope?, opts?: IAssignOptions) => Promise<void>` | yes | Idempotent per `(subject, role, scope)`. Refuses an unstored role. Refuses `opts` it cannot store, except `actor`, which it ignores. Then reads the role again, and when it is gone removes the grant it wrote and refuses, as a grant written while `deleteRole` sweeps would outlive the role (§7). |

@@ -116,7 +116,8 @@ The root entry re-exports everything in `@gentleduck/iam/core`, so `AccessContro
 | `IamAdapter.ITripleRow` | interface | The `(subjectId, roleId, scope)` triple shared by the batch assignment shapes |
 | `IamAdapter.IAssignRow` / `IRevokeRow` | interface | One row of a batch `assignRoles` / `revokeRoles` call |
 | `IamAdapter.IRevokeOptions` | interface | Revoke-side counterpart of `IAssignOptions` |
-| `IamAdapter.IActorOptions` | interface | Who performed the write, carried through to the `onMutation` audit event |
+| `IamAdapter.IActorOptions` | interface | Who performed the write, carried through to the `onMutation` audit event; extends `IWriteOptions` |
+| `IamAdapter.IWriteOptions` | interface | A write's `signal`, aborted when the engine or the caller gives up on it; `IamHttpAdapter` honours it |
 
 ### `DotPath`
 

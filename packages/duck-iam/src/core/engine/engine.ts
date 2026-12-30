@@ -2490,6 +2490,7 @@ export class IamEngine<
       rowCaps: { maxPolicies: this._maxPolicies, maxRoles: this._maxRoles },
       orderedPolicies: this._policyCombine === 'first-applicable',
       withTimeout: (fn, label) => this._adminCall(fn, label),
+      adapterTimeoutMs: this._adapterTimeoutMs,
       // SECURITY: the hook is read when an event is sent, as a method of the hooks object. Left out when no hook was
       // set at the first read of `admin`, a hook added later never heard a direct write.
       // PERF: `listening` is asked first, so without `onMutation` no event is built.

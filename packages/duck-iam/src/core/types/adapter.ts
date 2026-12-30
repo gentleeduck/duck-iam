@@ -44,10 +44,23 @@ export namespace IamAdapter {
   }
 
   /**
+   * The signal of a write: aborted when its caller gave up on it, the engine at `adapterTimeoutMs` or the caller's own
+   * `opts.signal`. An adapter that can still hold the write back should honour it, sending nothing once it aborted.
+   * `IamHttpAdapter` does: it sends no request whose signal aborted, a `headers()` still pending included, and aborts
+   * the fetch in flight. The other shipped adapters ignore it, and so may yours: a write already in the store's hands
+   * cannot be called back.
+   * SECURITY: a write the engine reported as timed out could still be sent, and land after a later revoke of the same
+   * grant. Since 6.0.1.
+   */
+  export interface IWriteOptions {
+    readonly signal?: AbortSignal
+  }
+
+  /**
    * Optional extras for {@link ISubjectStore.assignRole}: temporal bounds,
    * per-grant attributes, and who is making the grant.
    */
-  export interface IAssignOptions {
+  export interface IAssignOptions extends IWriteOptions {
     readonly startsAt?: Date
     readonly expiresAt?: Date
     readonly attributes?: IamPrimitives.Attributes
@@ -71,7 +84,7 @@ export namespace IamAdapter {
    * Names who is performing a write; fills `created_by` / `updated_by` where the schema has them.
    * Adapters without those columns ignore it, since the mutation event carries the actor anyway.
    */
-  export interface IActorOptions {
+  export interface IActorOptions extends IWriteOptions {
     readonly actor?: string
   }
 
@@ -105,8 +118,8 @@ export namespace IamAdapter {
      * `opts.actor` fills `created_by` on first write and `updated_by` after, where the schema has them.
      */
     savePolicy(policy: AccessControl.IPolicy<TAction, TResource, TRole>, opts?: IActorOptions): Promise<void>
-    /** Engine invalidates its policy cache after this call. */
-    deletePolicy(id: string): Promise<void>
+    /** Engine invalidates its policy cache after this call. `opts.signal`: see {@link IWriteOptions}. */
+    deletePolicy(id: string, opts?: IWriteOptions): Promise<void>
   }
 
   /**
@@ -140,8 +153,9 @@ export namespace IamAdapter {
      * invalidates its role cache after this call.
      * SECURITY: the cascade is contract, and the grants are deleted, not only left out of the reads, as a join on the
      * roles table would. A leftover grant comes back to life if a role is saved again under the same id.
+     * `opts.signal`: see {@link IWriteOptions}.
      */
-    deleteRole(id: string): Promise<void>
+    deleteRole(id: string, opts?: IWriteOptions): Promise<void>
   }
 
   /**

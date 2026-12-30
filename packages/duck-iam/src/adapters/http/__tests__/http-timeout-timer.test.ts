@@ -236,3 +236,54 @@ describe('IamHttpAdapter write retries and the time a caller waits', () => {
     expect(fetch).toHaveBeenCalledTimes(1)
   })
 })
+
+// SECURITY: a write took no signal, so one the engine had already reported as timed out was still sent, after its
+// headers() answered, and could land after the caller's later revoke of the same grant.
+describe('IamHttpAdapter writes and the signal their options carry', () => {
+  const ok = () => new Response(null, { status: 204 })
+
+  it('sends no write whose signal has already aborted', async () => {
+    const fetch = vi.fn(async () => ok())
+    const headers = vi.fn(() => ({}))
+    const adapter = new IamHttpAdapter({ baseUrl: 'https://api.example.com', fetch, headers, retries: 2 })
+    const signal = AbortSignal.abort(new Error('gave up'))
+    const calls = [
+      () => adapter.assignRole('u', 'admin', undefined, { signal }),
+      () => adapter.revokeRole('u', 'admin', undefined, { signal }),
+      () => adapter.savePolicy({ algorithm: 'deny-overrides', id: 'p', name: 'p', rules: [] }, { signal }),
+      () => adapter.deletePolicy('p', { signal }),
+      () => adapter.saveRole({ id: 'r', name: 'r', permissions: [] }, { signal }),
+      () => adapter.deleteRole('r', { signal }),
+      () => adapter.setSubjectAttributes('u', { plan: 'pro' }, { signal }),
+    ]
+    for (const call of calls) await expect(call()).rejects.toThrow('gave up')
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('sends no write whose signal aborts while its headers() is pending', async () => {
+    const fetch = vi.fn(async () => ok())
+    let answer: (headers: Record<string, string>) => void = () => {}
+    const adapter = new IamHttpAdapter({
+      baseUrl: 'https://api.example.com',
+      fetch,
+      headers: () => new Promise<Record<string, string>>((resolve) => (answer = resolve)),
+      retries: 2,
+      timeoutMs: 0,
+    })
+    const ctrl = new AbortController()
+    const write = adapter.assignRole('u', 'admin', undefined, { signal: ctrl.signal })
+    await new Promise((r) => setTimeout(r, 5))
+    ctrl.abort(new Error('gave up'))
+    answer({})
+    await expect(write).rejects.toThrow('gave up')
+    await new Promise((r) => setTimeout(r, 20))
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('CONTROL: sends a write whose signal has not aborted', async () => {
+    const fetch = vi.fn(async () => ok())
+    const adapter = new IamHttpAdapter({ baseUrl: 'https://api.example.com', fetch })
+    await adapter.assignRole('u', 'admin', undefined, { signal: new AbortController().signal })
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+})
