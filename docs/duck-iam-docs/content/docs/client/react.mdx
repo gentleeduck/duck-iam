@@ -10,6 +10,17 @@ section: Client
 This module contains no evaluator. `can()` reads a snapshot of decisions a server already made, serialised over the wire, sitting in a browser the user controls - every value in it can be edited from a devtools console. It decides what to render, nothing more. The request the button fires must be authorized again on the server, by the engine, against the live policy set.
 </Callout>
 
+## When to use it
+
+| Need | Use |
+| --- | --- |
+| Whole tree, map from a Server Component | `AccessProvider` plus `useAccess` |
+| Whole tree, map fetched in the browser | `usePermissions`, then `AccessProvider` |
+| One-off gate inside JSX | `Can` or `Cannot` |
+| Check in browser code: a client loader, a form validator, an event handler | `createIamPermissionChecker` |
+| Check on the server, in a Server Component, an action or a route handler | `checkIamAccessWith` with the record, from `@gentleduck/iam/server/next` |
+| Build a key by hand for a test | `iamBuildPermissionKey` |
+
 ## Install
 
 <PackageManagerTabs bun="bun add @gentleduck/iam" npm="npm i @gentleduck/iam" pnpm="pnpm add @gentleduck/iam" yarn="yarn add @gentleduck/iam" />
@@ -28,7 +39,7 @@ import {
 
 Those five are the runtime exports of the module; the last three are re-exports of the shared helpers, so a React-only app needs no second import for them. `AccessProvider`, `useAccess`, `usePermissions`, `Can`, `Cannot`, and `AccessContext` are produced by calling the factory - they are not importable directly.
 
-## Setup
+## Set up
 
 Call the factory once, at app init, and export the result. Every consumer must share one context object, so a second call creates a second, unrelated context whose provider will not satisfy the first one's hook.
 
@@ -49,7 +60,7 @@ export const { AccessContext, AccessProvider, useAccess, usePermissions, Can, Ca
 
 The generics are, in order, `TAction`, `TResource`, `TScope`, all constrained to `string` and all defaulting to `string`. Fixing them makes `can('mange', 'post')` a type error instead of a silently hidden button.
 
-## Request path
+## How a check resolves
 
 <MermaidDiagram chart={`sequenceDiagram
     autonumber
@@ -75,7 +86,11 @@ The generics are, in order, `TAction`, `TResource`, `TScope`, all constrained to
 
 Steps 3 and 4 are the only asynchronous work. Step 6 is the whole cost of the provider: one `useMemo` over the map identity. Step 11 is a property read. The note is described under [outside the provider](#behaviour-outside-the-provider).
 
-## createIamAccessControl
+## Check a permission
+
+Every member reads the one map the provider holds, or that `usePermissions` fetched, and answers synchronously.
+
+### createIamAccessControl
 
 ```ts
 function createIamAccessControl<
@@ -123,7 +138,7 @@ The `React` parameter is structurally typed as `ReactLike`, so anything providin
 
 Returns six members; there are no others.
 
-## AccessProvider
+### AccessProvider
 
 | Prop | Type | Required | Meaning |
 | --- | --- | --- | --- |
@@ -175,7 +190,7 @@ The memo key is object identity, not content. Writing `permissions={{ ...map }}`
 
 The provider copies the map and freezes the copy, so changing the object you passed does nothing. Pass a new object when the grants change.
 
-## useAccess
+### useAccess
 
 ```ts
 function useAccess(): IamReactClient.IContextValue<TAction, TResource, TScope>
@@ -206,7 +221,7 @@ function PostActions() {
 
 `allowedActions` returns `string[]`, not `TAction[]`. The keys it parses come from unvalidated server JSON, so re-asserting the action union there would hide a malformed map instead of surfacing it. Narrow with your own predicate if you need the union back.
 
-### Behaviour outside the provider
+#### Behaviour outside the provider
 
 The context default is not a permissive stub, and it is not a uniform deny either. Every member gates on the environment:
 
@@ -221,7 +236,7 @@ Only the literal string `'development'` throws. `isDevelopment` walks `process` 
 
 Every member gates, not just `can`. That is what stops `<Can>` and `allowedActions()` quietly rendering an empty UI in a build where `can()` would have thrown.
 
-## Can and Cannot
+### Can and Cannot
 
 ```tsx
 // A client component: <Can> decides in the browser.
@@ -253,7 +268,7 @@ export function Dashboard() {
 
 `<Can>` decides in the browser, so render it from a client component, as above. A Server Component that renders `<Can>` renders its children first and sends them in its payload to every user, the ones the gate denies included. There, decide on the server with `checkIamAccess` or `createIamSubjectCan` and leave denied content out. Put only controls inside a gate either way: what it hides has reached the browser.
 
-### `Can` props
+#### `Can` props
 
 | Prop | Type | Required | Default | Meaning |
 | --- | --- | --- | --- | --- |
@@ -264,7 +279,7 @@ export function Dashboard() {
 | `children` | `ReactNode` | yes | - | Rendered when allowed |
 | `fallback` | `ReactNode` | no | `null` | Rendered when denied |
 
-### `Cannot` props
+#### `Cannot` props
 
 | Prop | Type | Required | Default | Meaning |
 | --- | --- | --- | --- | --- |
@@ -278,7 +293,7 @@ export function Dashboard() {
 
 Both components call `useAccess` internally and return their children directly - they render no wrapper element, so they are safe inside a flex row, a table body, or a fragment list.
 
-## usePermissions
+### usePermissions
 
 ```ts
 function usePermissions(
@@ -341,7 +356,7 @@ Notes on its exact behaviour:
 - **It does not abort** the in-flight request; it only ignores the late result. For real cancellation, thread an `AbortController` through your own `fetchFn` and key it on `deps`.
 - **`error` is normalised** to `err instanceof Error ? err : new Error(String(err))`, or to an `Error` that reads `a value that cannot be turned into text` when that throws, as `String()` does for an object with no prototype. A rejected fetch chain can carry a string or a `Response`, and the state is declared `Error | null`.
 
-### What renders while permissions are unknown
+#### What renders while permissions are unknown
 
 `permissions` starts empty, so `can()` answers `false` and a gate written as `can(...) && <Button/>` renders nothing during load and after a failed load. Two UI hazards follow, neither of them a bug in the hook:
 
@@ -356,7 +371,7 @@ Notes on its exact behaviour:
 
    Without the `loading` guard the provider is briefly populated with `{}` and every `<Can>` renders its fallback.
 
-## createIamPermissionChecker
+### createIamPermissionChecker
 
 ```ts
 function createIamPermissionChecker<
@@ -387,7 +402,7 @@ The returned shape matches `IamReactClient.IChecker`. `permissions` is the ident
 
 A map that never arrived, such as a JSON `null` body or an `undefined` prop, reads as an empty map, as it does on every other client. Every check then denies and `permissions` is `{}`.
 
-## iamBuildPermissionKey, iamAllowedActions, iamHasAnyOn
+### iamBuildPermissionKey, iamAllowedActions, iamHasAnyOn
 
 Re-exported from this entry point so a React-only app needs no second import. Same functions, same escaping - see the [PermissionMap reference](/duck-iam/integrations/client/permission-map#iambuildpermissionkey).
 
@@ -399,6 +414,32 @@ const key = iamBuildPermissionKey('update', 'post', 'post-42', 'org-1')
 ```
 
 The leading `@` marks the scope segment. Without it `('read', 'doc', '42')` and `('doc', '42', undefined, 'read')` would both produce `read:doc:42`, so two different checks in one batch would share a map entry.
+
+## Types
+
+Types live in the `IamReactClient` namespace, exported from `@gentleduck/iam/client/react`. It is type-only, so it compiles to nothing.
+
+| Member | Resolves to | Use |
+| --- | --- | --- |
+| `IamReactClient.PermissionMap` | `IamClient.PartialPermissionMap` | Naming a map without importing from core |
+| `IamReactClient.PermissionKey` | `IamClient.PermissionKey` | Naming a single key |
+| `IamReactClient.PermissionCheck` | `IamClient.IPermissionCheck` | One entry of the batch for `engine.permissions()` |
+| `IamReactClient.IChecker` | `{ can, cannot, allowedActions, hasAnyOn, permissions }` | Holding a `createIamPermissionChecker` result |
+| `IamReactClient.IContextValue` | `{ permissions, can, cannot, allowedActions, hasAnyOn }` | The value `useAccess` returns |
+
+```ts
+import type { IamReactClient } from '@gentleduck/iam/client/react'
+
+function useAuditedAccess(): IamReactClient.IContextValue<Action, Resource, Scope> {
+  const ctx = useAccess()
+  // wrap ctx.can with logging, return the same shape
+  return ctx
+}
+```
+
+<Callout tone="info" title="PermissionMap here means the partial map">
+`IamReactClient.PermissionMap` is an alias of `IamClient.PartialPermissionMap`, not of the total `IamClient.PermissionMap`. The React entry exposes the type callers actually hold. If you need the total record type, import `IamClient` from `@gentleduck/iam/core`.
+</Callout>
 
 ## SSR and hydration
 
@@ -438,42 +479,50 @@ In the App Router, `router.refresh()` re-runs the layout and produces a new map.
 For a check inside a Server Component, Server Action, or route handler, call the engine - `checkIamAccessWith` or `createIamSubjectCan` - rather than reading a client map, and pass the record: `checkIamAccessWith(engine, userId, 'delete', 'post', { resourceId: post.id, attributes: { status: post.status } })`. A check with the id alone skips a deny on the record's attributes, so an admin deletes a locked post. If a server path must read a map, batch that row's `resourceId` and `attributes` in it. See the [Next.js integration](/duck-iam/integrations/server/next).
 </Callout>
 
-## Types
+## Errors and fail-closed
 
-Types live in the `IamReactClient` namespace, exported from `@gentleduck/iam/client/react`. It is type-only, so it compiles to nothing.
+A check never throws on a bad map: a key that is absent, `false` or not a boolean denies, as on every client; see [fail-closed lookups](/duck-iam/client#errors-and-fail-closed).
 
-| Member | Resolves to | Use |
-| --- | --- | --- |
-| `IamReactClient.PermissionMap` | `IamClient.PartialPermissionMap` | Naming a map without importing from core |
-| `IamReactClient.PermissionKey` | `IamClient.PermissionKey` | Naming a single key |
-| `IamReactClient.PermissionCheck` | `IamClient.IPermissionCheck` | One entry of the batch for `engine.permissions()` |
-| `IamReactClient.IChecker` | `{ can, cannot, allowedActions, hasAnyOn, permissions }` | Holding a `createIamPermissionChecker` result |
-| `IamReactClient.IContextValue` | `{ permissions, can, cannot, allowedActions, hasAnyOn }` | The value `useAccess` returns |
+| Situation | What happens |
+| --- | --- |
+| A check outside `AccessProvider` | Throws `IAM_CLIENT_PROVIDER_MISSING` when `NODE_ENV` is `'development'`, and denies everywhere else; see [behaviour outside the provider](#behaviour-outside-the-provider) |
+| `usePermissions`'s `fetchFn` rejects | `error` holds the error, `loading` turns `false`, and every check denies until a load succeeds |
+| A reload starts | `permissions` is back to `{}` and every check denies until it lands |
+| A map that never arrived, such as `null` | Read as an empty map, so every check denies |
 
-```ts
-import type { IamReactClient } from '@gentleduck/iam/client/react'
+## Limits
 
-function useAuditedAccess(): IamReactClient.IContextValue<Action, Resource, Scope> {
-  const ctx = useAccess()
-  // wrap ctx.can with logging, return the same shape
-  return ctx
-}
+- **The map decides what renders, never what a request may do.** Authorize every request on the server.
+- **A check sees only the keys the server batched,** with the same `resourceId` and `scope`.
+- **A map is a snapshot.** A revoke reaches the browser only when you load the map again.
+- **`usePermissions` does not abort** a superseded fetch; it ignores the late answer.
+
+## Testing
+
+Render through the factory your app exports, with a map written in the test. `renderToStaticMarkup` needs no DOM:
+
+```tsx
+import { renderToStaticMarkup } from 'react-dom/server'
+import { createIamPermissionChecker } from '@gentleduck/iam/client/react'
+import { AccessProvider, Can } from '@/lib/access'
+
+it('renders what the map grants and hides the rest', () => {
+  const html = renderToStaticMarkup(
+    <AccessProvider permissions={{ 'delete:post': true }}>
+      <Can action="delete" resource="post">Delete</Can>
+      <Can action="manage" resource="team">Manage</Can>
+    </AccessProvider>,
+  )
+  expect(html).toContain('Delete')
+  expect(html).not.toContain('Manage')
+})
+
+it('checks outside a render', () => {
+  expect(createIamPermissionChecker({ 'delete:post': true }).can('delete', 'post')).toBe(true)
+})
 ```
 
-<Callout tone="info" title="PermissionMap here means the partial map">
-`IamReactClient.PermissionMap` is an alias of `IamClient.PartialPermissionMap`, not of the total `IamClient.PermissionMap`. The React entry exposes the type callers actually hold. If you need the total record type, import `IamClient` from `@gentleduck/iam/core`.
-</Callout>
-
-## When to use what
-
-| Need | Use |
-| --- | --- |
-| Whole tree, map from a Server Component | `AccessProvider` plus `useAccess` |
-| Whole tree, map fetched in the browser | `usePermissions`, then `AccessProvider` |
-| One-off gate inside JSX | `Can` or `Cannot` |
-| Check in browser code: a client loader, a form validator, an event handler | `createIamPermissionChecker` |
-| Check on the server, in a Server Component, an action or a route handler | `checkIamAccessWith` with the record, from `@gentleduck/iam/server/next` |
-| Build a key by hand for a test | `iamBuildPermissionKey` |
+Build test maps with [`iamBuildPermissionKey`](#iambuildpermissionkey-iamallowedactions-iamhasanyon) when a key holds a scope or an id. To test the map itself, call `engine.permissions()` on the server, as [the overview](/duck-iam/client#producing-the-map-on-the-server) shows.
 
 ## Gotchas
 

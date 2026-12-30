@@ -10,7 +10,54 @@ duck-iam ships three browser clients that all consume the same artefact: a flat 
 None of these clients contains an evaluator. They read a snapshot of decisions a server already made, serialised over the wire, held in a browser the user controls - every value in it can be edited from a devtools console. `can()` decides what to render. The request the button fires must be authorized again on the server, by the engine, against the live policy set. See [server integrations](/duck-iam/integrations/server).
 </Callout>
 
-## How it works
+## When to use it
+
+- Hiding, disabling, or reordering UI a user cannot act on.
+- Rendering navigation, toolbars, and menus from a coarse capability summary.
+- Any check that has to be synchronous inside a render pass.
+
+### When not to use it
+
+- Authorising a mutation. That belongs to a [server integration](/duck-iam/integrations/server).
+- Decisions that depend on live resource attributes the server did not see when it built the map. A flattened boolean cannot answer "can I edit *this* draft" unless you batched a check with that `resourceId` and the draft's `attributes`.
+- Decisions over an unbounded key space. Do not pre-generate every `(action, resource, id)` triple; batch only what the current view renders.
+
+## Install
+
+The clients ship inside the main package, each under its own subpath, and none of them imports the engine.
+
+<PackageManagerTabs bun="bun add @gentleduck/iam" npm="npm i @gentleduck/iam" pnpm="pnpm add @gentleduck/iam" yarn="yarn add @gentleduck/iam" />
+
+The React and Vue clients take your framework's own module as an argument, so the package never bundles a second copy. React is an optional peer dependency, and Vue is not listed at all. The vanilla client needs nothing beyond `fetch`.
+
+## Pick a client
+
+| Framework | Page | Subpath | Entry export |
+| --- | --- | --- | --- |
+| React | [React client](/duck-iam/integrations/client/react) | `@gentleduck/iam/client/react` | `createIamAccessControl(React)` |
+| Vue 3 | [Vue client](/duck-iam/integrations/client/vue) | `@gentleduck/iam/client/vue` | `createIamVueAccess(vue)` |
+| Anything else | [Vanilla JS client](/duck-iam/integrations/client/vanilla) | `@gentleduck/iam/client/vanilla` | `IamAccessClient` |
+
+All three are factories or classes over the same map, not three implementations of a check.
+
+<MermaidDiagram chart={`flowchart LR
+    MAP["PartialPermissionMap (JSON)"] --> V["IamAccessClient (vanilla)"]
+    MAP --> R["createIamAccessControl(React)"]
+    MAP --> U["createIamVueAccess(vue)"]
+    V --> VK["can / cannot / allowedActions / hasAnyOn"]
+    R --> RK["useAccess / usePermissions / Can / Cannot"]
+    U --> UK["useAccess / createAccessPlugin / Can / Cannot"]
+    VK --> L["iamBuildPermissionKey, then map lookup defaulting to false"]
+    RK --> L
+    UK --> L`} />
+
+The `L` node is shared code: every surface calls `iamBuildPermissionKey` from `@gentleduck/iam` and reads the map through `iamPermissionGranted`. All three also expose `allowedActions` and `hasAnyOn`, which walk the map through `iamParsePermissionKey` rather than splitting keys on `:`.
+
+<Callout tone="info" title="Framework packages are not bundled">
+`createIamAccessControl` takes your `React` module and `createIamVueAccess` takes your Vue reactivity helpers. duck-iam never imports React or Vue itself, so there is no second copy of either in your bundle and no peer-version conflict. The vanilla client needs nothing beyond `fetch` for its `fromServer` helper.
+</Callout>
+
+## How a check resolves
 
 The engine never runs in the browser in the recommended setup. The server resolves the subject, evaluates policies, and flattens the result into a `IamClient.PartialPermissionMap` - a plain `Record` of `string` keys to `boolean` values. That object is serialised as JSON, handed to the client, and every client-side check becomes a single object lookup.
 
@@ -43,39 +90,6 @@ Every client exposes the same two primitives:
 
 - `can(action, resource, resourceId?, scope?)` returns `true` only when the map holds that exact key with the value `true`.
 - `cannot(action, resource, resourceId?, scope?)` is the strict negation of `can`.
-
-## Fail-closed lookups
-
-All three clients resolve a key through `iamPermissionGranted`, which requires the map's own `key` to be the literal boolean `true`. Nothing validates the map - it is `JSON.parse` output typed as `PartialPermissionMap`, and the type is erased at runtime - so a truthiness test would read `{"read:post": "false"}` as a grant. A key that is absent, a map that is empty, a map that never arrived, a key present but `false`, a key present but non-boolean, and a check whose action, resource, record id or scope is not a string (an integer id from JSON, say) all deny. There is no throw, no `undefined`, and no "unknown" state on the check itself.
-
-`can()`, `allowedActions()` and `hasAnyOn()` agree on that rule. A truncated map, or one missing a key, therefore hides UI rather than exposing it. A stale map does not: it keeps the values it was built with, so after a revoke `can()` still returns `true` and the control stays visible until the map is refreshed. See [staleness and refresh](#staleness-and-refresh). Either way the client only draws the UI; the server decides every request. A typo in an action name silently hides a button, so keep the action, resource, and scope unions typed. See [type-safe checks](#type-safe-checks).
-
-## Pick a client
-
-| Framework | Page | Subpath | Entry export |
-| --- | --- | --- | --- |
-| React | [React client](/duck-iam/integrations/client/react) | `@gentleduck/iam/client/react` | `createIamAccessControl(React)` |
-| Vue 3 | [Vue client](/duck-iam/integrations/client/vue) | `@gentleduck/iam/client/vue` | `createIamVueAccess(vue)` |
-| Anything else | [Vanilla JS client](/duck-iam/integrations/client/vanilla) | `@gentleduck/iam/client/vanilla` | `IamAccessClient` |
-
-All three are factories or classes over the same map, not three implementations of a check.
-
-<MermaidDiagram chart={`flowchart LR
-    MAP["PartialPermissionMap (JSON)"] --> V["IamAccessClient (vanilla)"]
-    MAP --> R["createIamAccessControl(React)"]
-    MAP --> U["createIamVueAccess(vue)"]
-    V --> VK["can / cannot / allowedActions / hasAnyOn"]
-    R --> RK["useAccess / usePermissions / Can / Cannot"]
-    U --> UK["useAccess / createAccessPlugin / Can / Cannot"]
-    VK --> L["iamBuildPermissionKey, then map lookup defaulting to false"]
-    RK --> L
-    UK --> L`} />
-
-The `L` node is shared code: every surface calls `iamBuildPermissionKey` from `@gentleduck/iam` and reads the map through `iamPermissionGranted`. All three also expose `allowedActions` and `hasAnyOn`, which walk the map through `iamParsePermissionKey` rather than splitting keys on `:`.
-
-<Callout tone="info" title="Framework packages are not bundled">
-`createIamAccessControl` takes your `React` module and `createIamVueAccess` takes your Vue reactivity helpers. duck-iam never imports React or Vue itself, so there is no second copy of either in your bundle and no peer-version conflict. The vanilla client needs nothing beyond `fetch` for its `fromServer` helper.
-</Callout>
 
 ## Producing the map on the server
 
@@ -194,33 +208,31 @@ The rules are the same for all three clients; the mechanics differ per framework
 
 Framework specifics: [React SSR and hydration](/duck-iam/integrations/client/react#ssr-and-hydration), [Vue SSR](/duck-iam/integrations/client/vue#ssr-and-hydration), [vanilla in non-browser runtimes](/duck-iam/integrations/client/vanilla#ssr-and-non-browser-runtimes).
 
-## When to use
+## Errors and fail-closed
 
-- Hiding, disabling, or reordering UI a user cannot act on.
-- Rendering navigation, toolbars, and menus from a coarse capability summary.
-- Any check that has to be synchronous inside a render pass.
+All three clients resolve a key through `iamPermissionGranted`, which requires the map's own `key` to be the literal boolean `true`. Nothing validates the map - it is `JSON.parse` output typed as `PartialPermissionMap`, and the type is erased at runtime - so a truthiness test would read `{"read:post": "false"}` as a grant. A key that is absent, a map that is empty, a map that never arrived, a key present but `false`, a key present but non-boolean, and a check whose action, resource, record id or scope is not a string (an integer id from JSON, say) all deny. There is no throw, no `undefined`, and no "unknown" state on the check itself.
 
-## When not to use
+`can()`, `allowedActions()` and `hasAnyOn()` agree on that rule. A truncated map, or one missing a key, therefore hides UI rather than exposing it. A stale map does not: it keeps the values it was built with, so after a revoke `can()` still returns `true` and the control stays visible until the map is refreshed. See [staleness and refresh](#staleness-and-refresh). Either way the client only draws the UI; the server decides every request. A typo in an action name silently hides a button, so keep the action, resource, and scope unions typed. See [type-safe checks](#type-safe-checks).
 
-- Authorising a mutation. That belongs to a [server integration](/duck-iam/integrations/server).
-- Decisions that depend on live resource attributes the server did not see when it built the map. A flattened boolean cannot answer "can I edit *this* draft" unless you batched a check with that `resourceId` and the draft's `attributes`.
-- Decisions over an unbounded key space. Do not pre-generate every `(action, resource, id)` triple; batch only what the current view renders.
+## Limits
 
-## Gotchas
+These hold on every client. Each client page lists its own under "Limits".
 
-- **The check shape must match the key shape.** `can('manage', 'billing')` does not find `@org-1:manage:billing`. Pass the same `resourceId` and `scope` the server batched.
-- **An empty-string scope is a real segment.** `iamBuildPermissionKey` tests `!= null`, so `null` and `undefined` both mean no segment, not truthiness, so `scope: ''` produces `@:manage:billing`, which is a different key from `manage:billing`.
-- **`cannot` is not "explicitly denied".** It is `!can`, so it is also `true` for a key that was never in the batch.
-- **Mixed-scope maps hide ambiguity.** If a global and a scoped answer differ, keep them in separate maps or always pass the scope on the check.
+- **A client check is advisory.** It decides what renders; the server authorizes every request.
+- **A map answers only the checks the server batched,** with the same `resourceId` and `scope`. Batch what the current view renders, never every key.
+- **A map is a snapshot.** A revoke reaches the browser only when the map is loaded again; see [staleness and refresh](#staleness-and-refresh).
+- **A map cannot see live attributes** the server did not have when it built it.
 
-## See also
+## Testing
 
-- [PermissionMap reference](/duck-iam/integrations/client/permission-map) - key formats, escaping, partial maps
-- [React client](/duck-iam/integrations/client/react)
-- [Vue client](/duck-iam/integrations/client/vue)
-- [Vanilla JS client](/duck-iam/integrations/client/vanilla)
-- [Server integrations](/duck-iam/integrations/server) - where the map is produced
-- [Engine methods](/duck-iam/advanced/engine/methods) - `engine.permissions()` in full
+Test the two halves apart. On the server, call `engine.permissions()` on an engine with a [memory adapter](/duck-iam/adapters/memory) and `cacheTTL: 0`, and expect the map you mean to send:
+
+```ts
+// alice holds a role that may delete posts.
+expect(await engine.permissions('alice', [{ action: 'delete', resource: 'post' }])).toEqual({ 'delete:post': true })
+```
+
+In the browser code, build the client with a map written in the test and check what renders. Each client page has a sample under "Testing": [React](/duck-iam/client/react#testing), [Vue](/duck-iam/client/vue#testing) and [vanilla](/duck-iam/client/vanilla#testing).
 
 ## FAQ
 
@@ -260,3 +272,19 @@ Framework specifics: [React SSR and hydration](/duck-iam/integrations/client/rea
     </AccordionContent>
   </AccordionItem>
 </Accordion>
+
+## Gotchas
+
+- **The check shape must match the key shape.** `can('manage', 'billing')` does not find `@org-1:manage:billing`. Pass the same `resourceId` and `scope` the server batched.
+- **An empty-string scope is a real segment.** `iamBuildPermissionKey` tests `!= null`, so `null` and `undefined` both mean no segment, not truthiness, so `scope: ''` produces `@:manage:billing`, which is a different key from `manage:billing`.
+- **`cannot` is not "explicitly denied".** It is `!can`, so it is also `true` for a key that was never in the batch.
+- **Mixed-scope maps hide ambiguity.** If a global and a scoped answer differ, keep them in separate maps or always pass the scope on the check.
+
+## See also
+
+- [PermissionMap reference](/duck-iam/integrations/client/permission-map) - key formats, escaping, partial maps
+- [React client](/duck-iam/integrations/client/react)
+- [Vue client](/duck-iam/integrations/client/vue)
+- [Vanilla JS client](/duck-iam/integrations/client/vanilla)
+- [Server integrations](/duck-iam/integrations/server) - where the map is produced
+- [Engine methods](/duck-iam/advanced/engine/methods) - `engine.permissions()` in full

@@ -10,6 +10,14 @@ section: Client
 This module contains no evaluator. `can()` reads a snapshot of decisions a server already made, serialised over the wire, sitting in a browser the user controls - every value in it can be edited from a devtools console. It decides what to render, nothing more. The request the button fires must be authorized again on the server, by the engine, against the live policy set.
 </Callout>
 
+## When to use it
+
+- Svelte, Solid, Lit, Angular, or any framework without a dedicated duck-iam client
+- Web Components and micro-frontends
+- Browser extensions, Electron renderers, Tauri
+- Service workers, web workers, background scripts
+- Tests that want a quick subscribable permission store
+
 ## Install
 
 <PackageManagerTabs bun="bun add @gentleduck/iam" npm="npm i @gentleduck/iam" pnpm="pnpm add @gentleduck/iam" yarn="yarn add @gentleduck/iam" />
@@ -22,23 +30,7 @@ The module also re-exports `iamAllowedActions`, `iamBuildPermissionKey` and `iam
 
 No dependencies. The class itself needs nothing beyond the language; only the static `fromServer` helper touches `fetch`, so it runs in browsers, Node, Bun, Deno, and edge runtimes alike.
 
-## Lifecycle
-
-<MermaidDiagram chart={`stateDiagram-v2
-    [*] --> Empty: new IamAccessClient with no argument
-    [*] --> Loaded: new IamAccessClient with a map
-    Empty --> Loaded: update replaces the map
-    Empty --> Reading: every check denies
-    Loaded --> Loaded: update replaces
-    Loaded --> Loaded: merge shallow-merges
-    Loaded --> Reading: can, cannot, allowedActions, hasAnyOn
-    Reading --> Loaded: synchronous, no mutation
-    Loaded --> Notifying: update and merge notify listeners
-    Notifying --> Loaded: a throwing listener is logged, the rest still run`} />
-
-The `Empty` state is not an error state: a client built with no argument holds `{}` and every check denies, which is the correct pre-hydration behaviour. `Notifying` is reached from `update` and from `merge` - `merge` is implemented as an `update` of the merged object, so subscribers always receive the *whole* map, never just the patch.
-
-## Basic usage
+## Set up
 
 ```ts
 import { IamAccessClient } from '@gentleduck/iam/client/vanilla'
@@ -63,7 +55,27 @@ const access = new IamAccessClient<Action, Resource, Scope>(permissionsFromServe
 
 The constructor takes an `IamClient.PartialPermissionMap`, so a map holding only the keys you batched needs no cast. It **copies** the argument - see [map ownership](#map-ownership).
 
-## Fetching from the server
+## How a check resolves
+
+<MermaidDiagram chart={`stateDiagram-v2
+    [*] --> Empty: new IamAccessClient with no argument
+    [*] --> Loaded: new IamAccessClient with a map
+    Empty --> Loaded: update replaces the map
+    Empty --> Reading: every check denies
+    Loaded --> Loaded: update replaces
+    Loaded --> Loaded: merge shallow-merges
+    Loaded --> Reading: can, cannot, allowedActions, hasAnyOn
+    Reading --> Loaded: synchronous, no mutation
+    Loaded --> Notifying: update and merge notify listeners
+    Notifying --> Loaded: a throwing listener is logged, the rest still run`} />
+
+The `Empty` state is not an error state: a client built with no argument holds `{}` and every check denies, which is the correct pre-hydration behaviour. `Notifying` is reached from `update` and from `merge` - `merge` is implemented as an `update` of the merged object, so subscribers always receive the *whole* map, never just the patch.
+
+## Check a permission
+
+`can`, `cannot`, `allowedActions` and `hasAnyOn` read the map the client holds, synchronously. The sections below cover how the map gets there and stays current.
+
+### Fetching from the server
 
 ```ts
 const access = await IamAccessClient.fromServer('/api/me/permissions', {
@@ -85,7 +97,7 @@ The route answers with the map itself as the body, not wrapped as `{ permissions
 `fromServer` rejects rather than returning an empty client. An unhandled rejection during boot leaves your app with no client at all, which is worse than a locked-down one. Catch it and fall back to `new IamAccessClient()` if a denied-everything UI is the behaviour you want.
 </Callout>
 
-## Reactive updates
+### Reactive updates
 
 ```ts
 const unsubscribe = access.subscribe((permissions) => {
@@ -104,7 +116,7 @@ Listeners are held in a `Set` and invoked in insertion order. A listener that th
 
 `subscribe` returns an unsubscribe function; call it on teardown or you leak the listener and everything it closes over.
 
-## Map ownership
+### Map ownership
 
 The client keeps its own copy of the map. The constructor and `update` both do `{ ...permissions }`, and the `permissions` getter returns `{ ...this._permissions }` - a fresh object on every read.
 
@@ -121,7 +133,7 @@ Listeners are a separate matter. `update` notifies with the argument it was give
 
 React's `AccessProvider` and `usePermissions` and Vue's state copy the map too, and freeze the copy. Only React's `createIamPermissionChecker` keeps reading the object you passed.
 
-## Map-walking helpers
+### Map-walking helpers
 
 ```ts
 access.allowedActions('post') // ['read', 'create']
@@ -290,6 +302,44 @@ gateStyle.replaceSync('access-gate:not(:defined), access-gate[hidden] { display:
 shadowRoot.adoptedStyleSheets = [...shadowRoot.adoptedStyleSheets, gateStyle]
 ```
 
+## Errors and fail-closed
+
+A check never throws on a bad map: a key that is absent, `false` or not a boolean denies, as on every client; see [fail-closed lookups](/duck-iam/client#errors-and-fail-closed).
+
+| Situation | What happens |
+| --- | --- |
+| `fromServer` gets a status that is not 2xx, a redirect, or a body that is not a permission map | Throws `IAM_CLIENT_PERMISSIONS_FETCH_FAILED` with `meta.status`; see [fetching from the server](#fetching-from-the-server) |
+| A listener throws | The error is logged and the other listeners still run |
+| A client built with no map | Holds `{}`, and every check denies |
+
+## Limits
+
+- **The map decides what renders, never what a request may do.** Authorize every request on the server.
+- **A check sees only the keys the server batched,** with the same `resourceId` and `scope`.
+- **The client is a store.** It has no `loading`, no `error` and no `refetch`: reload the map yourself and call `update`.
+- **`update` notifies every listener,** even with an equal map.
+
+## Testing
+
+The client is a plain class, so a test builds it with a map written in the test:
+
+```ts
+import { IamAccessClient } from '@gentleduck/iam/client/vanilla'
+
+it('reads the map it holds and tells subscribers of a new one', () => {
+  const access = new IamAccessClient({ 'delete:post': true })
+  const seen: boolean[] = []
+  access.subscribe(() => seen.push(access.can('manage', 'team')))
+
+  expect(access.can('delete', 'post')).toBe(true)
+  access.update({ 'manage:team': true })
+  expect(seen).toEqual([true])
+  expect(access.can('delete', 'post')).toBe(false)
+})
+```
+
+To test `fromServer`, stub `fetch`: a map should give a client, and a 401 or a redirect should throw `IAM_CLIENT_PERMISSIONS_FETCH_FAILED`. Build test maps with `iamBuildPermissionKey` when a key holds a scope or an id.
+
 ## API reference
 
 ### `IamAccessClient`
@@ -360,14 +410,6 @@ access.can('read', 'post') // true
 - **`iamAccessClient` erases your generics.** Use the constructor when you want typed unions.
 - **`allowedActions` reports the batch, not the world.** An action the server never checked cannot appear, however permitted the subject is. It returns `string[]`, not your action union - the keys come from unvalidated server JSON, and re-asserting the union there would hide a malformed map.
 - **There is no `loading`, no `error`, and no `refetch`.** This is a store; the fetching is yours. `fromServer` is a one-shot static.
-
-## When to use
-
-- Svelte, Solid, Lit, Angular, or any framework without a dedicated duck-iam client
-- Web Components and micro-frontends
-- Browser extensions, Electron renderers, Tauri
-- Service workers, web workers, background scripts
-- Tests that want a quick subscribable permission store
 
 ## See also
 
