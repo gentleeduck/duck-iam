@@ -248,7 +248,7 @@ describe('http adapter refuses a grant it could not revoke', () => {
     expect(fetchSpy).not.toHaveBeenCalled()
   })
 
-  it('still revokes a grant of any length, so one stored before 6.0.1 can be taken back', async () => {
+  it('still revokes a grant of any length, so one stored before 6.1.0 can be taken back', async () => {
     const { adapter, fetchSpy } = adapterWithSpy()
     await adapter.revokeRole(cjk(1024), 'org-admin', cjk(1024))
     expect(fetchSpy).toHaveBeenCalledTimes(1)

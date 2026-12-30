@@ -4,7 +4,7 @@ import { IamEngine } from '../../../core/engine'
 import { hasIamErrorCode } from '../../../core/errors'
 import { type IamFile, IamFileAdapter } from '../index'
 
-// A file store read by more than one adapter. Up to 6.0.1 each adapter read the file once and then answered from its
+// A file store read by more than one adapter. Up to 6.0.0 each adapter read the file once and then answered from its
 // own copy until the process ended: a revoke made by another process, or by another adapter over the same file in this
 // one (a Next app holds one per bundle), was honored with no time limit, through cacheTTL, an invalidator and
 // engine.cache.invalidate(). A write from such a copy then put the revoked grant back on disk. And a write changed
@@ -187,7 +187,7 @@ describe('a file store another process writes', () => {
     expect(disk.read().roles).toEqual({})
   })
 
-  it('a driver that reports no inode, size or mtime reads once per adapter, as up to 6.0.1', async () => {
+  it('a driver that reports no inode, size or mtime reads once per adapter, as up to 6.0.0', async () => {
     const disk = makeDisk(seeded)
     const fs = disk.driver({ stamps: false })
     const adapter = new IamFileAdapter({ fs, path: PATH, rootDir: ROOT })

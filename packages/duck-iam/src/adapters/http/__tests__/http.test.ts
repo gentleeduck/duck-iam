@@ -1144,7 +1144,7 @@ describe('updateAssignmentScope over HTTP', () => {
     expect(held).toContainEqual({ role: 'banned', scope: 'org-1' })
   })
 
-  // Review: a grant stored before 6.0.1 whose revoke URL is too long for the new limit. The move must not revoke it and
+  // Review: a grant stored before 6.1.0 whose revoke URL is too long for the new limit. The move must not revoke it and
   // then fail to grant the new one, and must not leave a grant it could not revoke either.
   it('refuses a move to a grant it could not revoke, and sends nothing', async () => {
     const { adapter, writes } = server()

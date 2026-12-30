@@ -394,7 +394,7 @@ describe('admin.assignRoles over an adapter that refuses some grants', () => {
 })
 
 describe.each(moves)('%s over a shipped adapter with no in-place update', (_name, move) => {
-  // Since 6.0.1 the HTTP adapter moves a grant itself, in one PATCH the server applies whole, windows or not.
+  // Since 6.1.0 the HTTP adapter moves a grant itself, in one PATCH the server applies whole, windows or not.
   it.each([undefined, false])('moves over HTTP in one PATCH, storesGrantWindows %s', async (storesGrantWindows) => {
     const { adapter, writes } = overHttp(storesGrantWindows === undefined ? {} : { storesGrantWindows })
 

@@ -341,7 +341,7 @@ describe('read options are accepted by every adapter', () => {
   // http is the one adapter that uses it: an aborted signal must reach `fetch`, not be replaced by its own timeout.
   // The adapter also honours it itself, since Node's `fetch` can lose a signal, so the call ends even when this fetch
   // answers anyway, and it is not tried again. A signal aborted before the call ends it before anything is sent, since
-  // 6.0.1, when the signal came to cover the wait for `headers()` too.
+  // 6.1.0, when the signal came to cover the wait for `headers()` too.
   it('forwards an aborted signal to fetch from the http adapter', async () => {
     let given: AbortSignal | undefined
     const ctrl = new AbortController()

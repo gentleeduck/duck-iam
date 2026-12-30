@@ -872,7 +872,7 @@ describe('impersonation samples name the target and refuse an acting session at 
 // SKILL.md mounted the admin router with no authorize (it throws at mount), named cache calls the engine does not
 // have, said check() returns a Decision on its production engines, and stacked a path-typed global middleware on
 // guards for singular types, so the documented roles got 403. server.md's Hono sample stacked them the same way.
-describe('the skill matches the 6.0.1 engine and server API', () => {
+describe('the skill matches the 6.1.0 engine and server API', () => {
   const skill = read('skills/duck-iam/SKILL.md')
 
   it('mounts the admin router with an authorize that names the caller and refuses an acting session', () => {

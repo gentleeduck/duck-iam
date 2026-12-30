@@ -1382,7 +1382,7 @@ describe('admin.import asks the adapter about every row before its first write',
     expect(await stored(adapter)).toBe(before)
   })
 
-  it('names the row of a snapshot that 6.0.1 refuses, by its place, not its text', async () => {
+  it('names the row of a snapshot that 6.1.0 refuses, by its place, not its text', async () => {
     const { engine } = engineWith([])
     const policies = Array.from({ length: 50 }, (_, i) => goodPolicy(`p${i}`))
     policies[37] = { ...goodPolicy('p37'), name: 'bad\u0000name' }

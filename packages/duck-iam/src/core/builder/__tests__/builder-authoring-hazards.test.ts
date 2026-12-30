@@ -363,7 +363,7 @@ describe('a condition callback that returns a builder from another copy of the p
   })
 
   it('refuses a returned value it cannot read, rather than taking it for no conditions', () => {
-    // A `When` from a copy older than 6.0.1 carries no brand; a built group, a rule builder and null are no builders.
+    // A `When` from a copy older than 6.1.0 carries no brand; a built group, a rule builder and null are no builders.
     class OldWhen {
       buildAll() {
         return { all: [{ field: 'subject.roles', operator: 'contains', value: 'admin' }] }

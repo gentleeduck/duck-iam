@@ -441,7 +441,7 @@ describe('concurrent flushes are serialised', () => {
     ])
     expect(doomed.status).toBe('rejected')
     expect(doomed.status === 'rejected' && String(doomed.reason)).toContain('transient')
-    // Up to 6.0.1 both shared one changed state, so the queued write was refused with IAM_FILE_STATE_DISCARDED.
+    // Up to 6.0.0 both shared one changed state, so the queued write was refused with IAM_FILE_STATE_DISCARDED.
     expect(queued.status).toBe('fulfilled')
     expect(Object.keys(JSON.parse(files.get(PATH) ?? '{}').policies)).toEqual(['queued'])
     expect(await adapter.getPolicy('doomed')).toBeNull()
