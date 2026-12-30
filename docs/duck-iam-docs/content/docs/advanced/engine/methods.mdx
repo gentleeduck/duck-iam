@@ -364,10 +364,17 @@ A transaction nested in another, `perms.engine.withTransaction(savepoint)`, also
 dispose(): void
 ```
 
-Calls the teardown function returned by `invalidator.subscribe(...)` and lets go of the invalidator, so a later write is not published either. A no-op when no `invalidator` was configured, and safe to call repeatedly. A teardown that throws is logged with `console.warn` and goes no further - the process is already shutting down.
+Calls the teardown function returned by `invalidator.subscribe(...)` and lets go of the invalidator, so a later write is not published either. A no-op when no `invalidator` was configured, and safe to call repeatedly. A teardown that throws is logged with `console.warn` and goes no further.
+
+Checks still run after `dispose()`, but the engine hears no revoke from its peers, so call it after the server has stopped taking requests. Once an engine that had an invalidator is disposed, `healthCheck()` reports `invalidator: { subscribed: false }`.
 
 ```ts
-process.on('SIGTERM', () => engine.dispose())
+process.once('SIGTERM', () => {
+  server.close(() => {
+    engine.dispose()
+    process.exit(0)
+  })
+})
 ```
 
 `dispose` does not clear caches or close the adapter. Close the adapter's own connection yourself.
@@ -384,6 +391,8 @@ engine.cache.invalidateRoles(roleId?: TRole, opts?: { broadcast?: boolean }): vo
 ```
 
 All four are synchronous and idempotent. Pass `{ broadcast: false }` when applying an event received from a peer, or two instances will ping-pong events forever. Full semantics, including exactly which caches each one clears, are on [caching and invalidation](/duck-iam/advanced/engine/caching).
+
+A bare `process.on('SIGTERM', () => engine.dispose())` takes away Node's default exit on SIGTERM, so the process keeps serving, deaf to revokes, until it is killed.
 
 ### engine.stats
 
