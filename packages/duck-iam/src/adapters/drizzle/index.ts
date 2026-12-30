@@ -28,6 +28,7 @@ import {
   iamAssertAttributeNumbersKept,
   iamAssertJsonNumbersKept,
   iamAssertMysqlJsonDepth,
+  iamAssertPgGrantKeyFits,
   iamAssertPgKeyFits,
 } from '../../shared/store-limits'
 import { iamAsRoleLiteral, iamAsScopeLiteral } from '../../shared/tenant-literals'
@@ -1014,7 +1015,8 @@ export class IamDrizzleAdapter<
     this._assertFits(t.subjectId, 'subjectId', subjectId)
     this._assertFits(t.roleId, 'roleId', roleId)
     this._assertFits(t.scope, 'scope', scope)
-    if (this._dialect === 'pg') assertPgGrantKeyFits(subjectId, roleId, scope)
+    // SECURITY: `uq_iam_assignments_subject_role_scope` holds the three in one entry; see `iamAssertPgGrantKeyFits`.
+    if (this._dialect === 'pg') iamAssertPgGrantKeyFits(subjectId, roleId, scope)
     this._assertActorFits(t, opts?.actor)
     this._assertTermsKept(scope, opts)
     if (opts?.attributes != null) {
@@ -2241,7 +2243,7 @@ export class IamDrizzleAdapter<
     iamAssertAssignableScope('drizzle', toScope)
     assertWellFormedId('toScope', toScope)
     this._assertFits(this._t.assignments.scope, 'toScope', toScope)
-    if (this._dialect === 'pg') assertPgGrantKeyFits(subjectId, roleId, toScope)
+    if (this._dialect === 'pg') iamAssertPgGrantKeyFits(subjectId, roleId, toScope)
     this._assertFits(this._t.assignments.updatedBy, 'actor', actor)
     // SECURITY: `false` reads as "no such grant", and the engine reported every move applied while the grant stayed.
     if (!this._isNull) {
@@ -2607,22 +2609,6 @@ function refuseConfig(problem: IamOptionsProblem): never {
   })
 }
 
-/**
- * Refuses a grant whose key Postgres's `uq_iam_assignments_subject_role_scope` entry cannot hold, before any write.
- * SECURITY: each part passed its column's check, and Postgres refused the three together, or a subject id alone, with a
- * raw 54000 a caller cannot tell from an outage. An entry holds 2,704 bytes: a 16-byte header with the null bitmap,
- * and for each column up to 4 bytes of length and 3 of alignment before its UTF-8 bytes. Postgres compresses a long
- * entry first, so some longer keys of repeated text would fit; they are refused too.
- */
-function assertPgGrantKeyFits(subjectId: string, roleId: string, scope: string | undefined): void {
-  const budget = PG_INDEX_ENTRY_BYTES - 16 - 7 * 3
-  // A UTF-16 code unit is at most 3 bytes of UTF-8, so a shorter key cannot be over.
-  if ((subjectId.length + roleId.length + (scope?.length ?? 0)) * 3 <= budget) return
-  const length = utf8Length(subjectId) + utf8Length(roleId) + (scope === undefined ? 0 : utf8Length(scope))
-  if (length > budget)
-    throwIamError('IAM_ENGINE_PARAM_INVALID', { length, name: 'subjectId, roleId, scope', reason: 'too-long' })
-}
-
 /** Postgres SQLSTATE `program_limit_exceeded`, which an index entry over its size raises. */
 const PG_INDEX_ROW_TOO_LARGE = '54000'
 
@@ -2634,27 +2620,6 @@ function hasSqlState(err: unknown, code: string): boolean {
     cursor = Reflect.get(cursor, 'cause')
   }
   return false
-}
-
-/** The most bytes a Postgres btree index entry holds, as version 4 of its btree says. */
-const PG_INDEX_ENTRY_BYTES = 2704
-
-/** The UTF-8 bytes of `text`, half of a surrogate pair as the 3 bytes of U+FFFD that a driver sends for it. */
-function utf8Length(text: string): number {
-  let bytes = 0
-  for (let i = 0; i < text.length; i++) {
-    const unit = text.charCodeAt(i)
-    if (unit < 0x80) bytes += 1
-    else if (unit < 0x800) bytes += 2
-    else if (unit >= 0xd800 && unit <= 0xdbff && i + 1 < text.length) {
-      const next = text.charCodeAt(i + 1)
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        bytes += 4
-        i++
-      } else bytes += 3
-    } else bytes += 3
-  }
-  return bytes
 }
 
 /** Whether two `updatedAt` values a read handed back are one time: a `Date` by its time, else by value. */

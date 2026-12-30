@@ -609,7 +609,10 @@ MySQL and SQLite have no infinity value. On those dialects, "never expires" is
   the limit from the column's SQL type, so `text` columns, which pg and sqlite
   ship, have none. On pg a policy or role id over 2,692 bytes of UTF-8, the
   largest btree key, is refused too, and so is a role scope, which `idx_iam_roles_scope` indexes
-  (`shared/store-limits.ts`). `assertWritableId`
+  (`shared/store-limits.ts`). A grant whose subject id, role id and scope pass
+  2,667 bytes together is refused with `name: 'subjectId, roleId, scope'`
+  (`iamAssertPgGrantKeyFits`), since one entry of the grant's unique index holds
+  all three; Prisma on Postgres and CockroachDB runs the same check. `assertWritableId`
   and `assertWritableRow` run the same checks for `import`, before its first
   write.
   Before 6.0.1 the grant insert was `INSERT IGNORE`, which kept the first 191

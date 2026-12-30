@@ -16,3 +16,11 @@ a `startsAt` or `expiresAt` with milliseconds there, and the refusal said nothin
 now carries `meta.unitMs`, the step the column keeps (`1000` for drizzle's `integer({ mode: 'timestamp' })`, a
 Postgres `timestamp(0)` or a MySQL `datetime` with no fraction, `100` for `datetime(1)`). The field is optional and
 given only for that refusal. An app that sees it should round the bound to `unitMs`, or give the column milliseconds.
+
+**Prisma on Postgres refuses a grant whose three ids together pass the grant index.** This is a weakness that 6.0.0
+has. Each of the subject id, role id and scope passed the check of its own column, but `@@unique([subjectId, roleId,
+scope])` holds all three in one index entry, and Postgres refused a longer one with a raw 54000 that a caller cannot
+tell from an outage. `assignRole`, `assignRoleMany` and `updateAssignmentScope` on Postgres and CockroachDB now refuse
+such a grant before any write with `IAM_ENGINE_PARAM_INVALID` (`reason: 'too-long'`, `name: 'subjectId, roleId,
+scope'`), through the same shared check Drizzle uses, which counts 2,667 bytes of UTF-8. Nothing to change, unless an
+app gives one subject very long non-ASCII ids, which it must shorten.

@@ -19,6 +19,7 @@ import {
   iamAssertAttributeNumbersKept,
   iamAssertJsonNumbersKept,
   iamAssertMysqlJsonDepth,
+  iamAssertPgGrantKeyFits,
   iamAssertPgKeyFits,
 } from '../../shared/store-limits'
 import { iamAsRoleLiteral, iamAsScopeLiteral } from '../../shared/tenant-literals'
@@ -332,6 +333,12 @@ export class IamPrismaAdapter<
     }
   }
 
+  /** Whether the client's provider keeps an index entry to a Postgres btree's size: Postgres and CockroachDB. */
+  private _keepsPgKeys(): boolean {
+    const provider = this._provider()
+    return provider === 'postgresql' || provider === 'cockroachdb'
+  }
+
   /** Whether the client's provider may be MySQL, or one with tighter limits: any provider but these three. */
   private _hasMysqlLimits(): boolean {
     const provider = this._provider()
@@ -344,7 +351,7 @@ export class IamPrismaAdapter<
    */
   private _assertFits(name: string, value: string, indexed: boolean): void {
     if (!this._hasMysqlLimits()) {
-      if (indexed && this._provider() !== 'sqlite') iamAssertPgKeyFits(name, value)
+      if (indexed && this._keepsPgKeys()) iamAssertPgKeyFits(name, value)
       return
     }
     // MySQL's utf8mb4 varchar counts characters, a JavaScript length UTF-16 code units, so a pair counts once.
@@ -356,13 +363,16 @@ export class IamPrismaAdapter<
   /**
    * Refuses a grant's key and actor where the column cannot keep them, as {@link IamPrismaAdapter.assertWritableRow}
    * does a row's. SECURITY: on MySQL a longer value was cut to 191 characters, which could fold two grants into one or
-   * move a ban to a shorter scope.
+   * move a ban to a shorter scope. On Postgres and CockroachDB `@@unique([subjectId, roleId, scope])` holds the three
+   * ids in one index entry: each passed its own column's check, and the database refused the three together with a
+   * raw 54000 a caller cannot tell from an outage. See {@link iamAssertPgGrantKeyFits}.
    */
   private _assertGrantFits(subjectId: string, roleId: string, scope: string | undefined, actor: string | undefined) {
     this._assertFits('subjectId', subjectId, true)
     this._assertFits('roleId', roleId, true)
     if (scope !== undefined) this._assertFits('scope', scope, true)
     if (actor !== undefined) this._assertFits('actor', actor, false)
+    if (this._keepsPgKeys()) iamAssertPgGrantKeyFits(subjectId, roleId, scope)
   }
 
   /**
@@ -926,6 +936,8 @@ export class IamPrismaAdapter<
     iamAssertAssignableScope('prisma', toScope)
     if (toScope !== undefined) this._assertFits('scope', toScope, true)
     if (actor !== undefined) this._assertFits('actor', actor, false)
+    // The moved grant is a new key in the grant's unique index: see `_assertGrantFits`.
+    if (this._keepsPgKeys()) iamAssertPgGrantKeyFits(subjectId, roleId, toScope)
     const from = fromScope ?? null
     const to = toScope ?? null
     // Confirm the source row exists first, or a stale `fromScope` would delete the grant being moved onto.

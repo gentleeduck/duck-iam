@@ -1806,6 +1806,34 @@ describe('assertWritableId and assertWritableRow, on the provider the client nam
     ])
   })
 
+  // `@@unique([subjectId, roleId, scope])` holds the three ids in one index entry. Each passed the check of its own
+  // column, and Postgres refused the three together with a raw 54000 a caller cannot tell from an outage.
+  it.each(['postgresql', 'cockroachdb'])(
+    'refuses on %s a grant whose three ids pass the index entry together, before it writes',
+    async (provider) => {
+      const mock = Object.assign(makePrismaMock(), { _activeProvider: provider })
+      const a = new IamPrismaAdapter<A, R, Ro, string>(mock)
+      await a.saveRole({ id: 'editor', name: 'Editor', permissions: [] })
+      // 'alice' and 'editor' are 11 bytes; 885 CJK characters are 2,655 more, the most the entry's 2,667 bytes hold.
+      const fits = '\u4e00'.repeat(885)
+      const over = '\u4e00'.repeat(886)
+      const grant = (call: () => Promise<unknown>) =>
+        call().then(
+          () => 'ok',
+          (err: unknown) => (hasIamErrorCode(err, 'IAM_ENGINE_PARAM_INVALID') ? err.meta : String(err)),
+        )
+      const tooLong = { length: 2669, name: 'subjectId, roleId, scope', reason: 'too-long' }
+      expect([
+        await grant(() => a.assignRole('alice', 'editor', fits)),
+        await grant(() => a.assignRole('alice', 'editor', over)),
+        await grant(() => a.assignRoleMany([{ roleId: 'editor', scope: over, subjectId: 'alice' }])),
+        await grant(() => a.updateAssignmentScope('alice', 'editor', fits, over)),
+      ]).toEqual(['ok', tooLong, tooLong, tooLong])
+      expect(mock.accessAssignment.create).toHaveBeenCalledTimes(1)
+      expect(mock.accessAssignment.updateMany).not.toHaveBeenCalled()
+    },
+  )
+
   it('refuses on MySQL an actor over 191 characters, and JSON nested deeper than 100', () => {
     const a = on('mysql')
     let deep: unknown = 1
