@@ -411,6 +411,8 @@ function holdsParams(params: Readonly<Record<string, unknown>> | undefined, exce
 /**
  * Whether `params` holds every parameter a match of `template` sets: those outside an optional part, and for a RegExp
  * route its named groups. For a list of routes, those of one of them. `false` for a template that cannot be read.
+ * `express4` reads the names as Express 4 sets them, `a` for `:año` and none for `:年`, and is for a route Express 4
+ * built alone: on Express 5 a route an earlier one left set would pass on a parameter Express 5 never set.
  * SECURITY: Express leaves `req.route` set by a route that ran before and called `next`, and replaces `req.params`
  * with what the next layer matched. A route whose parameters are not all there is not the one now running, as for a
  * guard both on a route and mounted with `app.use`, which the stale route holds too.
@@ -418,9 +420,10 @@ function holdsParams(params: Readonly<Record<string, unknown>> | undefined, exce
 export function iamTemplateParamsHeld(
   template: unknown,
   params: Readonly<Record<string, unknown>> | undefined,
+  express4 = false,
 ): boolean {
   if (Array.isArray(template)) {
-    for (let i = 0; i < template.length; i++) if (iamTemplateParamsHeld(template[i], params)) return true
+    for (let i = 0; i < template.length; i++) if (iamTemplateParamsHeld(template[i], params, express4)) return true
     return false
   }
   if (template instanceof RegExp) return regExpParamsHeld(template.source, params)
@@ -428,11 +431,9 @@ export function iamTemplateParamsHeld(
   if (reading === false) return false
   for (let i = 0; i < reading.required.length; i++) {
     const name = reading.required[i] as string
-    if (params !== undefined && Object.hasOwn(params, name)) continue
-    // Express 4 reads `:año` as `a`, and `:年` as text, so it sets no `年`.
-    const express4 = reading.express4Names.get(name)
-    if (express4 === undefined) return false
-    if (express4 !== '' && (params === undefined || !Object.hasOwn(params, express4))) return false
+    // Express 4 reads `:año` as `a`, and `:年` as text, so it sets no parameter for it.
+    const set = express4 ? (reading.express4Names.get(name) ?? name) : name
+    if (set !== '' && (params === undefined || !Object.hasOwn(params, set))) return false
   }
   return true
 }

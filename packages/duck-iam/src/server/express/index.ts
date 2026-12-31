@@ -849,6 +849,20 @@ function runsOnRoute(route: unknown, guard: Middleware): boolean {
 }
 
 /**
+ * Whether `route` is one Express 4 built: its layers carry the `regexp` path-to-regexp 0.1 made, where Express 5's
+ * carry `matchers`. Express 4 names a parameter with `\w+`, so `:año` sets `params.a` there.
+ * SECURITY: `false` when it cannot tell, so a parameter is looked for under the name Express 5 sets, and a route
+ * Express 4 runs is refused rather than passed on a name the running version never set.
+ */
+function builtByExpress4(route: unknown): boolean {
+  const stack: unknown = typeof route === 'object' && route !== null ? Reflect.get(route, 'stack') : undefined
+  if (!Array.isArray(stack) || stack.length === 0) return false
+  const layer: unknown = stack[0]
+  if (typeof layer !== 'object' || layer === null) return false
+  return Reflect.get(layer, 'regexp') instanceof RegExp && Reflect.get(layer, 'matchers') === undefined
+}
+
+/**
  * The guard's default id: the `:id` or the wildcard of the route running it, as 6.0.0 read them. See
  * {@link routeParamIdOf} and {@link wildcardIdOf}.
  * SECURITY: only on a route proven to be the one running the guard: it holds the guard in its stack, every parameter
@@ -861,7 +875,8 @@ function runsOnRoute(route: unknown, guard: Middleware): boolean {
 function defaultGuardResourceId(req: Req, guard: Middleware): string | undefined {
   const params = req.params
   const template = routeTemplateOf(req)
-  if (!runsOnRoute(req.route, guard) || !iamTemplateParamsHeld(template, params) || !iamSpanHeld(template, params)) {
+  const held = iamTemplateParamsHeld(template, params, builtByExpress4(req.route))
+  if (!runsOnRoute(req.route, guard) || !held || !iamSpanHeld(template, params)) {
     throwIamError('IAM_VALIDATION_FAILED', {
       kind: 'request',
       issues: [

@@ -89,15 +89,33 @@ describe('a route parameter named beyond ASCII', () => {
   })
 
   // Express 4 names a parameter with `\w+`, so the same route sets `params.a` there, and `:年` is no parameter at all.
-  it('as Express 4 reads it, by its ASCII start, the route is the one running too', () => {
-    expect(iamTemplateParamsHeld('/informes/:año/:id', { a: '2024', id: '42' })).toBe(true)
-    expect(iamTemplateParamsHeld('/報告/:年/:id', { id: '42' })).toBe(true)
+  it('on a route Express 4 built, the names Express 4 sets are read', () => {
+    expect(iamTemplateParamsHeld('/informes/:año/:id', { a: '2024', id: '42' }, true)).toBe(true)
+    expect(iamTemplateParamsHeld('/報告/:年/:id', { id: '42' }, true)).toBe(true)
   })
 
-  // SECURITY: a route whose parameters are not all there, by either reading, is still not the one running.
-  it('control: a parameter that is not in params is still missing', () => {
+  // SECURITY: each version's own names only. Read as Express 4 on Express 5, a route left set by an earlier one would
+  // pass with a parameter Express 5 never set, `:年` above all, which Express 4 reads as text.
+  it('control: a parameter that is not in params, as the version running names it, is still missing', () => {
     expect(iamTemplateParamsHeld('/informes/:año/:id', { id: '42' })).toBe(false)
-    expect(iamTemplateParamsHeld('/informes/:año/:id', { b: '2024', id: '42' })).toBe(false)
-    expect(iamTemplateParamsHeld('/報告/:年/:id', { 年: '2024' })).toBe(false)
+    expect(iamTemplateParamsHeld('/informes/:año/:id', { a: '2024', id: '42' })).toBe(false)
+    expect(iamTemplateParamsHeld('/報告/:年/:id', { id: '42' })).toBe(false)
+    expect(iamTemplateParamsHeld('/informes/:año/:id', { b: '2024', id: '42' }, true)).toBe(false)
+    expect(iamTemplateParamsHeld('/informes/:año/:id', { año: '2024', id: '42' }, true)).toBe(false)
+  })
+
+  // SECURITY: Express leaves `req.route` set by a route that called `next`, so a guard also mounted with `app.use`
+  // sees `/files/:年` with the mount's params. That route is not the one running, so the mount refuses.
+  it('control: on Express 5, a guard mounted below a route that named `:年` refuses', async () => {
+    const app = express()
+    const guard = iamGuard(makeEngine(), 'read', 'report', { getUserId: () => 'u' })
+    let reached = false
+    app.get('/files/:年', guard, (_req, _res, next) => next())
+    app.use('/files', guard, (_req, res) => {
+      reached = true
+      res.json({ ok: true })
+    })
+    expect(await throughExpress(app, '/files/x')).not.toBe(200)
+    expect(reached).toBe(false)
   })
 })
