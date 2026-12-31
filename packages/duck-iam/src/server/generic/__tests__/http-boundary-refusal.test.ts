@@ -271,6 +271,7 @@ describe('the admin gate admits only an answer that says who acts', () => {
     ['an object with a blank id', { id: '   ' }],
     ['an object whose id is a claim as text', { id: 'false' }],
     ['an object whose id is zero', { id: 0 }],
+    ['an object whose id is a BigInt zero', { id: 0n }],
     ['an object whose id is not finite', { id: Number.NaN }],
     ['an object whose id is an object', { id: { value: 'admin-1' } }],
     ['an object that names its caller under another field', { name: 'Alice', email: 'a@b.c' }],
@@ -330,6 +331,9 @@ describe('the admin gate admits only an answer that says who acts', () => {
   it.each([
     ['an id', { id: 'u1' }],
     ['a numeric id', { id: 42 }],
+    // A bigint column reads as a BigInt in Prisma and in Drizzle's bigint mode, and names a row as a number does.
+    ['a BigInt id', { id: 42n }],
+    ['a BigInt userId', { userId: 9007199254740993n }],
     ['a sub', { sub: 'u1' }],
     ['a userId', { userId: 'u1' }],
     ['a null id beside a sub', { id: null, sub: 'u1' }],

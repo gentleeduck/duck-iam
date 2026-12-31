@@ -660,17 +660,18 @@ const ACTOR_ID_FIELDS: readonly string[] = ['id', 'sub', 'userId']
 
 /**
  * The text that names the caller in a plain object: its first own `id`, `sub` or `userId` that is not `null` or
- * `undefined`, when that is a string or a finite number that names someone. `undefined` when there is none.
+ * `undefined`, when that is a string, a finite number or a BigInt that names someone. `undefined` when there is none.
+ * A BigInt is what a bigint column gives in Prisma and in Drizzle's bigint mode.
  * SECURITY: own fields only, so a polluted `Object.prototype.id` does not turn `{}` into an actor. The first field
- * present decides, so `{ id: '', sub: 'admin' }` is refused rather than read further. A number is judged as its text,
- * so `0` is refused as `'0'` is.
+ * present decides, so `{ id: '', sub: 'admin' }` is refused rather than read further. A number or a BigInt is judged as
+ * its text, so `0` and `0n` are refused as `'0'` is.
  */
 function actorIdOf(value: object): string | undefined {
   for (const field of ACTOR_ID_FIELDS) {
     if (!Object.hasOwn(value, field)) continue
     const id: unknown = Reflect.get(value, field)
     if (id === undefined || id === null) continue
-    const text = typeof id === 'number' && Number.isFinite(id) ? String(id) : id
+    const text = (typeof id === 'number' && Number.isFinite(id)) || typeof id === 'bigint' ? String(id) : id
     return typeof text === 'string' && stringShape(text) === undefined ? text : undefined
   }
   return undefined
