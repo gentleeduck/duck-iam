@@ -65,13 +65,16 @@ Results published to the OpenSSF Scorecard API.
 
 | Secret | Purpose |
 |---|---|
-| `NPM_AUTH_TOKEN` | Publish releases (Changesets). Only the `Publish` step of `.github/workflows/publish.yml` reads it |
 | `TURBO_TOKEN` | Remote cache (optional) |
 | `TURBO_TEAM` | Remote cache team (optional) |
 
-`NPM_AUTH_TOKEN` is an org secret today, so workflows in the org's other repos can read it too. Move it into the
-`npm` environment that the publish job runs in, or limit the org secret to this repo. Give that environment a
-required reviewer and a deployment branch policy that allows `main` only. With trusted publishing, name the `npm`
-environment in the package's trusted publisher settings.
+Publishing needs no secret. The publish job of `.github/workflows/publish.yml` signs in to npm through trusted
+publishing: each package on npmjs.com names `gentleeduck/duck-iam`, `publish.yml` and the `npm` environment as its
+trusted publisher. A new package needs that once, as its owner:
 
-The repo secret `NPM_TOKEN` is no longer read by any workflow. Delete it.
+```sh
+npm trust github @gentleduck/<name> --repo gentleeduck/duck-iam --file publish.yml --env npm
+```
+
+Give the `npm` environment a required reviewer and a deployment branch policy that allows `main` only. No workflow here
+reads `NPM_AUTH_TOKEN` or `NPM_TOKEN` any more.
