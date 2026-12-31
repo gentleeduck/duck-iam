@@ -1,5 +1,3227 @@
 # @gentleduck/iam
 
+## 6.1.0
+
+### Minor Changes
+
+- 3e480ab: **A Prisma grant that races another connection inside your transaction throws `IAM_ASSIGN_GRANT_RACED`.** This is a
+  weakness that 6.0.0 has. When another connection committed the same grant while a transaction of yours ran, the create
+  failed on the unique key and the adapter read again to see whether the grant was there. On MySQL that read sees only
+  the transaction's snapshot, so the call threw a misleading `IAM_ENGINE_PARAM_INVALID` with `reason: 'collides'`, and
+  on Postgres it failed with a raw "current transaction is aborted". It now throws the new code `IAM_ASSIGN_GRANT_RACED`
+  (status 409, `meta: { adapter: 'prisma' }`) with Prisma's `P2002` as `cause`, and writes nothing. An app that runs
+  `assignRole` inside `engine.withTransaction` should catch the code and run the transaction again.
+  
+  **A Drizzle bound refused for a column that keeps whole seconds names the step the column keeps.** This is a weakness
+  that 6.0.0 has, closed in two parts. 6.0.0 let such a column move a ban's end up to 999 ms early; this release refuses
+  a `startsAt` or `expiresAt` with milliseconds there, and the refusal said nothing about why.
+  `IAM_ASSIGN_WINDOW_INVALID_DATE` now carries `meta.unitMs`, the step the column keeps (`1000` for drizzle's `integer({
+  mode: 'timestamp' })`, a Postgres `timestamp(0)` or a MySQL `datetime` with no fraction, `100` for `datetime(1)`). The
+  field is optional and given only for that refusal. An app that sees it should round the bound to `unitMs`, or give the
+  column milliseconds.
+  
+  **Prisma on Postgres refuses a grant whose three ids together pass the grant index.** This is a weakness that 6.0.0
+  has. Each of the subject id, role id and scope passed the check of its own column, but `@@unique([subjectId, roleId,
+  scope])` holds all three in one index entry, and Postgres refused a longer one with a raw 54000 that a caller cannot
+  tell from an outage. `assignRole`, `assignRoleMany` and `updateAssignmentScope` on Postgres and CockroachDB now refuse
+  such a grant before any write with `IAM_ENGINE_PARAM_INVALID` (`reason: 'too-long'`, `name: 'subjectId, roleId,
+  scope'`), through the same shared check Drizzle uses, which counts 2,667 bytes of UTF-8. Nothing to change, unless an
+  app gives one subject very long non-ASCII ids, which it must shorten.
+  
+  **Drizzle refuses stored JSON text that gives a key twice.** This is a security weakness that 6.0.0 has. A policy, a
+  role, a bag or a grant's bag stored as text, as on SQLite, that gave a key twice in one object was read with the later
+  copy, while SQLite's `json_extract` and `json_set` act on the first, so a hand edit, a text append or a `json_object`
+  with a repeated key made a deny's `effect` or a `suspended` read otherwise than the store, with no report, and the
+  next write erased the other copy. Such text is now refused as text that does not parse: a policy or role read throws
+  `IAM_UNREADABLE_POLICY` or `IAM_UNREADABLE_ROLE`, and a bag throws `IAM_ATTRIBUTES_CORRUPT` with `reason:
+  'parse-failed'`, each report naming the key. The library never writes such text. An app whose rows were edited by hand
+  must give each key once.
+  
+  **Drizzle refuses a subject whose grant bag does not read, instead of keeping the grant without it.** This is a
+  security weakness that 6.0.0 has. A grant whose `attributes` column did not parse, gave a key twice, or held no object
+  was reported and read without its bag, so the role still granted while a deny reading the grant's `suspended` or
+  `risk` missed. `getSubjectScopedRoles` now reports it and throws `IAM_ATTRIBUTES_CORRUPT` (`reason: 'parse-failed'` or
+  `'not-object'`), as a corrupt bag of the subject's own does, and the engine denies that subject until the row is
+  repaired. A grant that has ended is not read. The library never writes such a bag; an app whose rows were edited by
+  hand must repair them.
+  
+  **`when().in()` no longer offers `$`-paths in its list.** This is a weakness that 6.0.0 has. A list is compared element
+  by element as given, so `w.in('subject.attributes.tier', ['$resource.attributes.tier'])` compared the tier with that
+  text and never matched, yet the type offered every `$`-path there and tsc said nothing. Each element now takes the
+  field's own type, or a list field's element type, through the new `DotPath.ListValue<TContext, P>`. A field declared as
+  a union of literals now refuses a `$`-path, and a number field refuses text, at compile time; a field declared `string`
+  still takes any text, and `validatePolicy` warns about a `$`-path there. An app whose code no longer compiles should
+  compare with a request value through `eq(field, '$path')` or `check`, or fix the element's type.
+  
+  **A revoke under another spelling of a grant the subject holds throws, instead of removing nothing.** This is a
+  weakness that 6.0.0 has. `revokeRole('alice', 'editor', 'Org-1')` for a grant at `org-1`, a scope with a trailing
+  space, or `Editor` for `editor` removed nothing and resolved, so the caller took the grant for gone while it kept
+  granting. The memory, file, Redis, Drizzle and Prisma adapters now throw `IAM_ENGINE_PARAM_INVALID` with `reason:
+  'collides'` and `meta.name` naming `scope`, `roleId` or `subjectId`, and remove nothing, for a revoke that names no
+  grant held while the subject holds one under another spelling. Memory and file also check another spelling of the
+  subject. A revoke of a grant held under no spelling still resolves, and a column that takes the two spellings for one,
+  as MySQL's default collation does, still removes the grant. Drizzle reads the subjects' grant keys before each revoke,
+  one more query per call or per run of a batch. An app that revoked with a misspelt id must use the id as it was
+  granted. A custom adapter may refuse such a revoke the same way; the engine does not check it.
+  
+  **An admin write takes a signal, and the HTTP adapter sends nothing once it aborted.** This is a security weakness
+  that 6.0.0 has. The engine handed an admin write no signal, so a grant it had reported as timed out was still sent by
+  the HTTP adapter, after a `headers()` it waited on answered, and could land after the caller's revoke of the same grant.
+  Write options now take an optional `signal` (the new `IamAdapter.IWriteOptions`, which `IAssignOptions` and
+  `IActorOptions` extend, and an optional `opts` on `deletePolicy` and `deleteRole`). The engine hands a single admin
+  write, and each row of a batch it writes one at a time, a signal that aborts at `adapterTimeoutMs` or when the caller's
+  own `opts.signal` does, with every option read by name, so one a class getter or a prototype gives still reaches the
+  adapter. A write whose signal has already aborted is not started, and a signal that is no `AbortSignal` is refused with
+  `IAM_VALIDATION_FAILED`. `IamHttpAdapter` sends no request whose signal aborted, a pending `headers()` included. A
+  request already sent runs on under its `timeoutMs`, so the engine still hears when it lands and clears its caches then,
+  and a call the signal stopped before anything was sent does not count against the circuit breaker, so callers that give
+  up cannot open it. The other shipped adapters ignore the signal. Moves, `import` and an adapter's own batch methods take
+  none. Nothing to change in an app; it may pass `signal` to stop a write it no longer wants. A custom adapter may read
+  `opts.signal` and send nothing once it aborted, or ignore it.
+  
+  **The HTTP adapter reads a scoped grant's attributes and window, where it dropped them.** This is a security weakness
+  that 6.0.0 has. `getSubjectScopedRoles` kept only `role` and `scope` of each row `GET /subjects/{id}/scoped-roles`
+  answered, though the scope move's contract tells a server to keep a grant's window and attributes. So a deny that reads
+  a grant's own attributes, such as `subject.grants.0.attributes.suspended`, never fired over HTTP while the role still
+  granted, and a grant whose window had ended kept granting unless the server left it out. The adapter now hands each
+  grant's `attributes` to the engine, as the other adapters that store them do, and leaves out a grant whose
+  `startsAt` / `expiresAt` window does not hold now. A bag that does not read throws `IAM_ATTRIBUTES_CORRUPT`, with the
+  new optional `meta.index` naming the grant. A bound that is not RFC 3339 text with a zone, such as
+  `2027-01-05T00:00:00.000Z`, throws `IAM_HTTP_SUBJECT_SCOPED_ROLES_INVALID` with the new reason `'entry-window-invalid'`
+  and `meta.field`. Either way the engine denies the subject. Other fields of a row are still ignored. The adapter now
+  has `getSubjectGrantBoundary` too, so the engine ends a cached subject when a grant ends or starts, where it kept the
+  grant's state for up to `cacheTTL`. It reads `/scoped-roles` a second time, one more request per subject the engine
+  loads. With `storesGrantWindows: false` it sends nothing, and a scoped grant answered with a window throws with the new
+  reason `'entry-window-undeclared'`. A server should send each scoped grant's attributes and window with it, a bound as
+  RFC 3339 text or `null`, never as an epoch number, which is refused. A server that sends no window must still leave
+  out the grants that are not live, as before, and an app whose server keeps no windows may give the adapter
+  `storesGrantWindows: false` to save the second request. `GET /subjects/{id}/roles` must always leave them out, since an
+  id carries no window.
+  
+  **The Express gates and admin router mount with no cast, and Vue's `Can` and `Cannot` render with no cast.** The
+  gates took the package's own request type, which Express's `Request` does not meet, so TypeScript refused
+  `app.get('/x', iamGuard(...))` until it was cast `as unknown as RequestHandler`, and the admin router needed two casts.
+  `iamAccessMiddleware` and `iamGuard` now take `ExpressRequestLike`, which Express's own request meets on Express 4 and
+  5, and the route handler after a guard keeps the parameter and body types Express reads from its route. The admin
+  router's factory returns the router it is handed, so `createAdmin(express.Router)` mounts as it is. The extractors and
+  hooks still read the request as `Req`, so code that compiled still does; one whose parameter names Express's `Request`
+  now reads it as that, and its siblings read `Req` and `Request` both. The guard's options have a name of their own,
+  `IamExpress.IGuardOptions`. `createIamVueAccess` typed `Can` and `Cannot` as `unknown`, so `h(Can, ...)` needed `Can as
+  Component`; they are now Vue components whose props are the permission, so `h()` and a template take them as they are
+  and check `action`, `resource` and `scope`. Nothing to change in an app, though it may drop those casts.
+- fe9d490: **A condition reads the grants held at the request's scope through the new `subject.grants`.** This is a security
+  weakness that 6.0.0 has. The only way to read a grant's own attributes was by its place, as
+  `subject.scopedRoles.0.attributes.risk`, and `subject.scopedRoles` lists every grant the subject holds, in every
+  tenant, in the order its store answers them. So the same rule read another tenant's grant: a deny on a flagged grant
+  was skipped when an older grant elsewhere came first, and applied in a tenant where the grant was clean. Every path
+  gave the same wrong answer, `can()`, `check()`, `permissions()`, `explain()` and `authorize()` alike. Now the engine
+  sets `subject.grants` on every check, before the conditions run, to the grants whose roles it merges at the request's
+  scope, in their order in `subject.scopedRoles`: those at the scope under `scopeMode: 'flat'`, those at it or above it
+  under `'hierarchical'`, and those of the nearest level that holds one under `scopeCombine: 'override'`. A role a grant
+  passes on through `inherits` comes after them, with the grant's attributes, as in `subject.scopedRoles`. With no scope,
+  or no grant held there, it is an empty list. `subject.scopedRoles` is as it was. An app that reads a grant by its place
+  should read it as `subject.grants.0.attributes.risk`. With more than one grant held at a scope, the place still follows
+  the store's order, so a condition that must see every grant held there needs one condition per place it allows.
+  
+  **What a caller or a hook puts in `subject.grants` is replaced.** The engine sets it from the grants the check reads,
+  also on a subject handed to `authorize()` and on one `beforeEvaluate` returns, so it cannot be forged. When
+  `beforeEvaluate` returns `subject.scopedRoles`, each grant held keeps its place in `subject.grants` and takes the
+  attributes of the grant the hook returned of the same role and scope, so a hook that marks a grant suspended is read
+  the same way through both lists. The hook must return each grant held at the scope once, changed or not: one more or
+  one fewer of a role and scope held there, or attributes nobody can read, is refused with `IAM_VALIDATION_FAILED`, so
+  a hook 6.0.0 ran may now be refused: it should map the list it was handed, one grant for one. A grant it adds of a
+  role and scope not held there merges no role, so it is not in `subject.grants`. All of a role and scope it leaves out,
+  while it keeps the role, are still merged, so they are listed as given. An app that kept a field of its own named
+  `grants` on the subject should move it into `subject.attributes`. Hooks now see the extra field on the subject they
+  are handed.
+  
+  **What `afterEvaluate` writes to a grant it is handed reaches no later check.** 6.0.0 does not have this; it came with
+  the change in this release that keeps the grants `beforeEvaluate` leaves out. When the hook returned a subject without
+  `scopedRoles`, the engine kept the grants it had handed over, and the hooks after it were handed the engine's own
+  cached rows. A hook that cleared a flag on one cleared it for every later check of that person until the cache entry
+  ended. They now get a copy. Nothing changes for an app.
+  
+  **The role permissions a check holds share the pattern budget of the check.** This is a security weakness that 6.0.0
+  has. Each role is held to the step limit of one `matches` pattern when it is saved, but a check ran the patterns of
+  every role permission it held, so a subject holding two roles each just under the limit cost twice what one check may
+  spend, and the policies after them were charged as if the roles cost nothing. Now the compiled table and the
+  interpreter both count the patterns of the role permissions the request holds, for its action and resource, of the
+  roles the subject holds, at a scope where they hold, each once however many held roles pass it on, before the policies.
+  Past the budget, every held role permission whose conditions hold a pattern abstains, which can only lose access, and
+  `onPolicyError` is told once with `IAM_POLICY_COMPILE_FAILED` for `__rbac__`. A grant without a pattern still allows.
+  `explain()` leaves those permissions out too, each with the refusal as its `conditionError`, where it showed them
+  matching. A permission charged once also runs once a check: the interpreter ran an inherited permission's patterns
+  once for each held role that passes it on, and the table ran a conditions object two permissions share once for each.
+  Only roles whose patterns come near the limit together see a change; an app that sees the error should give such a
+  permission a narrower pattern.
+
+### Patch Changes
+
+- 27e7055: **A file store sees another process's writes, and a write never undoes one.** This is a security weakness that 6.0.0
+  has. The file adapter read its file once and then answered from its own copy until the process ended, so a revoke
+  made by another process was honored with no time limit, through `cacheTTL`, an invalidator and
+  `engine.cache.invalidate()` alike. A Next app holds one adapter per bundle, so the same happened inside one process,
+  and a write through one copy put the revoked grant back on disk. Now every adapter call stats the file and reads it
+  again when its inode, size or modification time changed. Adapters over one file in one process share one state
+  through a registry on `globalThis`, and every read of the file and every write go through one queue, so reads and
+  writes in one process wait for each other. A write starts from the file as it is, checks it again before its rename,
+  starts over when another write landed meanwhile, and throws the new `IAM_FILE_STORE_CHANGED` after five tries. A read
+  sees a write only once it is on disk. A driver whose `stat` reports no size or modification time reads the file once
+  per adapter, as before. `IAM_FILE_STATE_DISCARDED` is no longer thrown. An adapter built without `fs` now throws a
+  `TypeError` that says so, where 6.0.0 built it and failed every check. The stat costs a little on each adapter call: a
+  check with `cacheTTL: 0` takes about three times as long as before; a check the engine's cache answers costs the same.
+  A 6.0.0 process still writes its old copy back, which undoes a ban or a revoke a 6.1.0 process wrote, so stop every
+  6.0.0 process that uses the file before the first 6.1.0 process writes to it.
+  
+  **One engine per Next process.** Each Next bundle built an engine of its own, with its own caches. The Next setup now
+  keeps one engine on `globalThis` on the nodejs runtime, and says Edge middleware needs a short `cacheTTL` or an
+  invalidator. The caching page says every cache is per engine.
+  
+  **The file adapter's first write stays inside `rootDir`.** This is a security weakness that 6.0.0 has. When the
+  store's folder was missing, the containment check skipped itself, so a link inside `rootDir` that pointed out of it
+  took the new folder and the first write. A link with no target, as the store or on the way to it, passed the check the
+  same way. The check now resolves the folder above, runs again once the folder is made, and refuses such a link with
+  reason `dangling-symlink` when the driver has an `lstat`. A driver without one that writes in place creates a new store
+  with flag `wx`. A folder named `..data` inside the root is now accepted.
+  
+  **The file and Redis adapters list policies in the order they were saved.** This is a security weakness that 6.0.0
+  has. Under `policyCombine: 'first-applicable'` the first policy that applies decides, and both listed a whole-number id
+  such as `2024` first, so an allow saved after a deny listed before it and won. A policy saved again keeps its place.
+  The file keeps the order as a top-level `policyOrder` list when the keys alone would not. Redis keeps each policy's
+  place in a new `<keyPrefix>policy-order` hash; with `eval`, `savePolicy` and `deletePolicy` write the row and its place
+  in one script on the master. With more than one writer, first-applicable on Redis needs `eval`, and on a Cluster a hash
+  tag in `keyPrefix`, such as `{iam}:`. Data written by 6.0.0 lists as 6.0.0 listed it.
+  
+  **The HTTP adapter works on Cloudflare Workers and past Next's Data Cache.** This is a security weakness that 6.0.0
+  has. It sent `redirect: 'error'`, which workerd refuses, so every check was denied there, and no `cache` option, so
+  Next's Data Cache under `fetchCache` `'default-cache'` or `'force-cache'` kept the store's answers past restarts and a
+  revoke never reached the checks. Every request now goes out with `redirect: 'manual'` and `cache: 'no-store'`, and a
+  redirect is refused with the new `IAM_HTTP_REDIRECT_REFUSED`. Do not run the engine inside `unstable_cache` or
+  `"use cache"`, which keep a decision for their cache life.
+  
+  **An HTTP grant moves in one request.** This is a security weakness that 6.0.0 has. The engine moved a grant over HTTP
+  as a DELETE and then a POST, so a ban was lifted between the two, and for good when the POST failed. The HTTP adapter
+  now sends one `PATCH /subjects/{id}/roles/{roleId}` with `fromScope` and `toScope`; your server needs that route, and
+  one without it answers 404 with nothing written. Adapters get an optional `assertWritableGrant`, which the engine asks
+  of both ends of a move it makes as a revoke and a grant, and of every row of a batch it writes one at a time, before the
+  first write.
+  
+  **Other HTTP adapter fixes.** A `headers()` that never answers now ends at `timeoutMs`, where it held the breaker's
+  half-open probe for good. A user and password in `baseUrl` are kept out of every error, causes included, where Node's
+  fetch quoted them to `onError` and `healthCheck()`. A grant whose revoke URL would pass 8 KiB is refused before it is
+  given, with `IAM_HTTP_ID_INVALID` reason `'url-too-long'`, since a server would refuse to revoke it.
+  
+  **Redis invalidators on one connection keep hearing.** The invalidator page's ioredis wrapper unsubscribed the whole
+  connection when one engine was disposed, so the others on it went deaf and still reported themselves subscribed, and
+  after a retried subscribe each message was handled twice. The invalidator now passes `unsubscribe` the handler it
+  subscribed, and a client may add `isSubscribed(channel)`, which `status()` reports. Update the wrapper from the page.
+  
+  **A Worker can build the engine and an invalidator at its top level.** The engine made an `AbortController` when it was
+  imported, and the Redis invalidator drew a random id when it was built, both of which Cloudflare Workers refuses at a
+  Worker's top level, so the Worker did not start. Both now wait for first use. On Workers the invalidator does not
+  subscribe, since no subscription outlives a request; it warns, reports `subscribed: false`, and still publishes.
+  
+  **The Next samples build under Cache Components.** They read the session outside `<Suspense>`. They now read it, and
+  call the engine, inside it.
+- b7080fd: **A Postgres grant window reads as the instant it holds, whatever the DateStyle.** This is a security weakness that
+  6.0.0 has. The Drizzle pg schema handed the `timestamptz` text node-postgres and postgres.js return to `new Date`.
+  Under `DateStyle` German, or SQL with DMY, that swapped the day and the month, it read `CST` in a China or Taiwan zone
+  as US Central, and it read a year from 1 to 99 as another year. A grant that had ended read as live. The schema now
+  reads each field by hand. ISO text reads in every zone, and German and Postgres text when the zone is UTC, GMT or an
+  offset. SQL text, which prints two days the same way, and any other zone abbreviation throw
+  `IAM_DRIZZLE_TIMESTAMP_UNREADABLE`, so the read fails and the check is denied. If your database or role sets another
+  `DateStyle`, set it to ISO, or every check of a grant with a window is denied. On bun-sql, which hands over a `Date`
+  and the infinities as numbers, a grant that never ends no longer reads as ended.
+  
+  **An ending Drizzle grant is no longer cached past its end.** This is a security weakness that 6.0.0 has.
+  `getSubjectRoles`, `getSubjectScopedRoles` and `getSubjectGrantBoundary` read the clock after their query, so a grant
+  that ended while the rows came back was cached for a full `cacheTTL`. They now read the clock first. An adapter of
+  your own should do the same.
+  
+  **A Drizzle re-assign that asks for another window or other attributes is refused.** This is a security weakness
+  that 6.0.0 has. `assignRole` and `assignRoleMany` skipped the insert when the grant was held, dropped the new
+  `startsAt`, `expiresAt` and `attributes`, and reported success. A grant cut short kept granting. Now such a call
+  throws `IAM_ASSIGN_GRANT_HELD` with the fields in `meta.fields` and writes nothing. An exact repeat is still a no-op.
+  To change a window, revoke the grant and assign it again, in one transaction where the driver holds one. Each call
+  costs one more read, after the insert.
+  
+  **A grant under another spelling of a stored subject is refused.** On a MySQL table not yet migrated to exact ids, or
+  a Prisma column that folds case such as `citext`, a grant to `ALICE` while the rows of `alice` were stored landed
+  under `ALICE`, which no read for `alice` takes. A ban granted that way did nothing, and the call reported success.
+  `assignRole` on Prisma, and `assignRole` and `assignRoleMany` on Drizzle with MySQL, now throw
+  `IAM_ENGINE_PARAM_INVALID` with `reason: 'collides'` before they write. A Drizzle batch that grants to `alice` and
+  `ALICE` together is refused too: it reads the subject column's collation from `information_schema` once, and asks
+  the database to compare the batch's ids. On Prisma the engine wrote a batch row by row, so the rows before a refused one stayed. Prisma now has `assignRoleMany`, which `assignRoles` uses: it checks every row before its first write, writes the batch in one `$transaction`, and reads each subject again there, after the rows before it, so a batch to `alice` and `ALICE` is refused and writes nothing. `assignRoles` on Prisma now reports `changed` for each row. Prisma ends an interactive transaction after 5 seconds by default, so split a batch that takes longer. `mysql-exact-ids` says grants of another spelling are skipped on read; they
+  are now refused on write as well. Each grant costs two more reads, of the subject's grants and of its attributes. The upgrade queries on the
+  Drizzle and Prisma pages now also find a user whose only grant is a ban under another spelling.
+  
+  **A MySQL connection whose character set is not utf8mb4 is refused.** This is a security weakness that 6.0.0 has.
+  mysql2 sends text in the connection's character set and reads JSON as UTF-8. With `charset: 'latin1'` a grant landed
+  under another id, and a non-ASCII deny condition stopped applying. The Drizzle adapter now reads the three character
+  set variables before its first statement, once per adapter and once per transaction client, and refuses every call
+  with `IAM_DRIZZLE_CHARSET_UNSUPPORTED` unless all three are utf8mb4. Leave mysql2's `charset` unset, or set it to
+  utf8mb4.
+  
+  **An import checks every row against the store before its first write.** This is a security weakness that 6.0.0 has.
+  A role whose description was not text, a MySQL name or actor over 191 characters, a Postgres id or role scope over
+  the index key limit, or JSON nested deeper than MySQL keeps, failed at its own write, after the rows before it had
+  landed. In replace mode that could leave a stored deny deleted. Adapters gain an optional `assertWritableRow`, which
+  the import awaits for every row with its actor, and it now awaits an async `assertWritableId` too. Drizzle and Prisma
+  implement both. A Postgres `text` id is no longer quite free of a length limit: an id or scope over 2,692 bytes of
+  UTF-8 is refused. A refused row is named by its place, such as `policies[37].name`, so `IAM_ENGINE_PARAM_INVALID`
+  names `roles[3].id` where it named `id`. Every save refuses a role or policy `description` that is not text.
+  
+  **An import refuses ids the store keeps as one before it writes.** A save on Drizzle with MySQL, and on Prisma, refuses an
+  id while another spelling of it is stored. So an import that brought `p1` and `P1`, or `EDITOR` where `editor` was
+  stored, stopped at that save with the rows before it written, and in replace mode after its first deletes. Adapters
+  gain an optional `idsKeptAsOne`, which the import asks before its first write, and it refuses with
+  `IAM_ENGINE_PARAM_INVALID`, `reason: 'collides'`, `name` the row and `with` the other row's place or `'stored'`. Drizzle
+  on MySQL asks the database for both cases, under the column's collation, in two statements a kind. Prisma asks only
+  for a stored row, one `findUnique` an id, so two ids of one snapshot that fold together still stop the import at the
+  second save; run such an import in `withTransaction`. Drizzle on Postgres and SQLite, and the other adapters, compare
+  ids exactly and do not ask. In replace mode a stored row of another spelling is refused even when the import would
+  delete it first: delete it, then import.
+  
+  **A batch grant with an unknown role writes nothing.** This is a security weakness that 6.0.0 has. On every adapter
+  but Drizzle the engine writes `assignRoles` row by row, so a row whose role was not stored threw after the rows
+  before it had landed. The engine now asks `getRole` once per role of the batch and refuses with `IAM_ROLE_NOT_FOUND`
+  before it writes. Where the adapter stores no grant windows, a window is refused before any row too.
+  
+  **A replace import keeps the snapshot's policy order where order decides.** Under `policyCombine: 'first-applicable'`
+  a save over a stored policy kept its place, so a promotion into a store that held the same policies in another order
+  allowed what the snapshot denies. Such an import now deletes each policy that stands out of place and saves it again,
+  which puts it in its place. Between the two the policy is missing, and the policies after it and the roles decide
+  what it denied. So the move runs only in `withTransaction`; outside one the import throws
+  `IAM_ENGINE_IMPORT_ORDER_NEEDS_TRANSACTION` before any write, naming the first policy it would move. An import that
+  keeps the stored order runs as before. A new option, `keepOrder: true`, asks for the snapshot's order under any
+  combine, and refuses outside a transaction a snapshot the safe write order cannot keep, such as a new allow listed
+  before a new deny. The memory, file, Redis and HTTP adapters have no transaction, so there import into an empty store.
+  
+  **A JSON number the store would keep as another is refused.** This is a security weakness that 6.0.0 has. MySQL's
+  JSON columns and Prisma's query engine keep some numbers with 16 or 17 significant digits as a neighbour, so a stored
+  deny could compare against another number. A save, a grant's `attributes` and `setSubjectAttributes` on Drizzle with
+  MySQL, and the same on every Prisma provider, now refuse a number with more than 15 significant digits, or one that
+  needs a power of ten past 10^22 either way, unless it is a whole number below 2^63. `setSubjectAttributes` checks the
+  bag it writes back too, naming the stored key to correct. Store such a value as a whole number in a smaller unit, such
+  as a score in basis points, or round it toward the side every deny on it still covers: rounded to the nearest 15
+  digits, 0.9999999999999999 is 1, which gets past a deny on `score lt 1`. A value such as 1.5e-30 stays refused however
+  it is rounded. Stored rows still read.
+  
+  **A row bun:sqlite wrote with half a surrogate pair can be revoked and deleted.** This is a security weakness that
+  6.0.0 has. bun:sqlite wrote such a half as three bytes that are not UTF-8, which every SQLite driver reads back as
+  three U+FFFD, so a revoke or a delete by the id the store lists matched nothing and reported success. On SQLite,
+  `revokeRole`, `revokeRoles`, `deleteRole`, `deletePolicy` and a scope move by that id, or by the half itself, now reach the row, and
+  `deleteRole` takes the `inherits` edges that name it. Where one id reaches two stored rows, the call is refused with
+  `IAM_ENGINE_PARAM_INVALID` and `reason: 'collides'` before it writes. Such an id costs one more read. `revokeRoles`
+  now reports `changed: true` for a grant it removed that the store kept as U+FFFD, so an audit log no longer misses it.
+  The Drizzle page's SQLite query now finds those rows. On Prisma 6 a revoke, a delete or a move by half a pair throws
+  before the database sees it; use the U+FFFD form there.
+  
+  **Docs.** The `withTransaction` examples now say that better-sqlite3 and `bun:sqlite` cannot hold an async
+  transaction: `bun:sqlite` commits each write at once, and better-sqlite3 throws and runs the writes outside it. The
+  MySQL upgrade notes say a revoke of a role a deny targets gives access, and rewrite ids of another spelling with a SQL
+  `UPDATE`, not through `engine.admin`, which could remove the only ban. They also say to stop every 6.0.0 process that
+  writes to the store before the checks run, since it can write such a row again. The Prisma method table says a
+  `P2002` counts as success only when the exact grant is stored.
+  
+  **Check after you upgrade.** On Postgres, check that `DateStyle` is ISO. On MySQL, check that mysql2's `charset` is
+  unset or utf8mb4. Look for numbers with more than 15 significant digits in your policies and attributes on MySQL and
+  Prisma, and for a call that sets `assignRole` options on a grant already held. If you import under first-applicable
+  into a store that may hold the policies in another order, run the import in `withTransaction`.
+- 1a733c2: **React's `usePermissions` no longer shows one account's map to the next.** This is a security weakness that 6.0.0
+  has. When `deps` changed, the first render for the new account still returned the old account's map with `loading`
+  false, and a `refetch()` from a render that was never committed, such as a pending transition, loaded the other
+  account's map onto the screen in use. Now a render whose `deps` differ from the ones the map was loaded for gets the
+  empty map, `loading` true and no error, so every check denies until the new map arrives. `refetch()` runs the
+  `fetchFn` of the latest committed render, stored before any layout effect or child effect runs. `ReactLike` takes
+  `useInsertionEffect` and `useLayoutEffect` when present; a hand-built shim without them keeps working. If you call
+  `refetch()` from a render you expect to be thrown away, it now loads for the committed render instead.
+  
+  **A client check on a map that never arrived, or on a segment that is not text, denies instead of throwing.**
+  `createIamPermissionChecker(null)` threw, and a numeric record id or scope threw out of the render in React, Vue
+  and the vanilla client. They now deny on every client: `can()` is false, `allowedActions()` is empty and
+  `hasAnyOn()` is false. A UI that passes integer ids should pass them as strings. `iamBuildPermissionKey` still
+  throws a `TypeError` for a segment that is not a string, as before.
+  
+  **Vue's `provideAccess` follows a ref, a getter or a reactive map.** This is a security weakness that 6.0.0 has.
+  `provideAccess(props.permissions)`, the form the docs showed, copied the map once, so a component Vue reused for
+  another subject kept answering from the first subject's map until it remounted. `provideAccess` now takes
+  `() => props.permissions`, a ref or a reactive object and follows it, and the docs pass a getter. A plain map is
+  still read once. Following a source needs `computed` in the object passed to `createIamVueAccess`; without it
+  `provideAccess` throws the new `IAM_CLIENT_VUE_COMPUTED_MISSING`. On a followed source `update()` answers in full
+  only until the source runs again. After that a key is granted only when both the update and the source grant it,
+  until the next `update()`, so a grant made for one subject never reaches the next and a revoke holds through a
+  server render. To grant on a followed source, change the source. The new type `IamVuePermissionSource` is what
+  `provideAccess` takes.
+  
+  **The client docs say what a stale map does.** They said a stale map hides UI. It does not: a stale map keeps the
+  values it was built with, so a revoked grant still shows its control until the map is refreshed. Only a missing key
+  denies. The docs now say so and that the server decides every request. The Web Components gate sample showed its
+  button until the element was defined, and for good if the module failed to load, and it read its attributes once.
+  It now hides the element until it is defined and checks again when `action` or `resource` changes. Check any gate
+  you copied from it.
+  
+  **`check()` no longer offers a `resourceAttributes.*` path.** This is a security weakness that 6.0.0 has. With a
+  `resourceAttributes` map in a closed context, `check()`, `eq()` and the other context-wide helpers offered
+  `resourceAttributes.post.status`, which no request carries, so a deny written on it never fired, and they refused
+  `resource.attributes.status`. They now offer the map's keys under `resource.attributes`, merged with any declared
+  `resource`. Code that wrote a `resourceAttributes.*` path or a `$resourceAttributes.*` reference no longer compiles.
+  Write `resourceAttr('status', ...)` or `check('resource.attributes.status', ...)` instead.
+  
+  **The built types no longer pass an engine of either mode as a production engine.** This is a security weakness
+  that 6.0.0 has. The published declaration files dropped the type of the engine's private config, so an engine whose
+  mode follows `NODE_ENV` passed where an `IamEngine<A, R, Ro, S>` was expected, and a helper typed that way read
+  `check()` as a boolean and got a decision object, which is always truthy, in development. `IamEngine` now declares
+  its mode type parameter covariant, so that call fails to compile. Type such a helper with `AccessControl.Mode` as
+  the fifth argument, as the server adapters do, or call `can()`, which is a boolean in both modes. `explain()` takes
+  any engine not typed production, so a `NODE_ENV` engine may still call it, and it still throws in production mode.
+  The built types now also accept an engine typed with fewer actions, resources or scopes where one with more is
+  expected in the same mode, as the sources did. That changes only what compiles, not what the engine answers.
+  
+  **`attr()`, `resourceAttr()` and `env()` work with an interface attribute bag.** A subject, resource or environment
+  bag declared as an `interface` typed every key of these helpers as `never`, so no call compiled. Interfaces now give
+  the same keys and value types as type literals.
+  
+  **The `IamEngineTypes.IConfig` JSDoc example compiles.** It set `mode: 'development'` on a config typed with the
+  default production mode. It now names `'development'`.
+- 3400d3c: **A `$` reference that brings a list holding `null` is refused.** This is a security weakness that 6.0.0 has. A
+  condition such as `resource.attributes.team in $subject.attributes.teams` compared the field with the list the
+  reference brought. When that list held a `null`, as Postgres `array_agg` gives `{NULL}` over a join with no rows, `in`
+  matched every request that lacks the field, so an allow let in people with no team at all. This affected you if a `$`
+  reference in your policies can bring a list from your own data. Now such a condition throws
+  `IAM_CONDITION_OPERAND_TYPE`, as a reference that brings nothing already did, and its policy denies if it holds a deny
+  rule, and otherwise votes its default effect. A literal list in the policy keeps its `null`, which still matches a
+  request that lacks the field.
+  
+  **A `$` prefix or suffix that brings empty text is refused.** This is a security weakness that 6.0.0 has. Every text
+  starts and ends with `''`, so `starts_with $subject.attributes.homePrefix` matched every path for a user whose
+  `homePrefix` column defaults to `''`. Now `starts_with` and `ends_with` throw `IAM_CONDITION_OPERAND_TYPE` for a
+  reference that brings `''`. A literal `''` is still yours to write, and `eq` and `in` still compare a `''` a reference
+  brings as the value it is. The `$` variables page now shows how to guard both sides against `''` with `neq ''`, since
+  `exists` lets it through.
+  
+  **`before` and `after` read a date the same way on every server.** This is a security weakness that 6.0.0 has. They read
+  text through `Date.parse`, which reads a date and time with no offset in the time zone of the server. So a deny on
+  `embargoUntil after now` fired up to fourteen hours early or late by where it ran. `Date.parse` also reads text that is
+  no date as one, `'1'` as 2001 and `'2027-02-30'` as 2 March, and a literal it could not read answered `false`, so a deny
+  written with one never fired. `validatePolicy` took any text there.
+  
+  Now they read a finite number as epoch milliseconds, `YYYY-MM-DD` as midnight UTC, and a date and time with `Z` or an
+  offset, such as `2026-07-04T10:00:00Z`, `2026-07-04T10:00:00+02:00` or `2026-07-04 10:00:00+02`, as Postgres writes a
+  `timestamptz`. The day must be in the calendar and the time a time of day. Anything else throws
+  `IAM_CONDITION_OPERAND_TYPE` on the field, in a `$` reference and as a literal, and `validatePolicy` and `savePolicy`
+  refuse such a literal with `OPERAND_TYPE_MISMATCH`.
+  
+  6.0.0 reads a date and time with a `T` and an offset of hours alone, as `2026-07-04T10:00:00+02`, as no date, so in a
+  rolling upgrade the same deny fires on a 6.1.0 node and not on a 6.0.0 one. Until every node runs 6.1.0, write such
+  operands and stored values with `+hh:mm` or `Z`.
+  
+  **A `matches` pattern with an `(?i:` group that holds a `|` is refused.** This is a security weakness that 6.0.0 has. V8
+  before 15.0, as on Node 24 and 25 and Cloudflare Workers, reads some branches of such a group with the case told apart.
+  So a deny on `^(?i:admin|[a-z]+-ops)$` was skipped for `DEV-OPS` there and not on Bun, and `^(?i:x|[^A-Z])$` matched `q`,
+  so an allow on it let more in. The guard and `validatePolicy` took both. Now they refuse it with
+  `ERR_REGEX_CATASTROPHIC`, as they refuse every modifier group that names `i`, a group of one branch included; see the
+  entry on such groups. The reason says to write both cases out, as `^[Aa][Dd][Mm][Ii][Nn]$`. At evaluation the condition
+  is Indeterminate.
+  
+  **A condition with a key nothing reads is refused.** A condition was read by its `field`, `operator` and `value` alone,
+  so a misspelled group beside them, such as `nnone`, was passed over with the restriction written in it. The validators
+  already refused such a condition, so this concerns rows that skip them: a memory adapter seed, a custom adapter, or
+  `loadPolicies`. Now it throws `IAM_CONDITION_GROUP_INVALID` with `reason: 'unknown-keys'`, in both modes.
+  
+  **A path that reads below text is refused.** `resource.attributes.meta.locked` read as missing when `meta` arrived as
+  JSON text, a number or a boolean. The request chooses how it sends a record, so a deny on a field inside one never
+  fired for a request that sent the record as text. Now such a path throws `IAM_VALIDATION_FAILED` with
+  `kind: 'request'`, as a path that reads an inherited value already did, and the exported `resolve` throws the same way.
+  A missing or `null` parent is still missing. Parse such a record before the check.
+  
+  **A policy with many `matches` patterns compiles each once.** The cache of compiled patterns holds 256. A check meets a
+  policy's patterns in the same order every time, so with more distinct patterns than that, each one was pushed out just
+  before a check met it again, and every check compiled and judged every one. At 1,000 rules a check took 63 ms, or 1.4 s
+  with patterns built to be slow for the guard, and such a policy passes `validatePolicy`. Now each condition keeps its
+  compiled pattern, or its refusal, for as long as its policy is loaded, and asks the cache again only when its pattern
+  changes or `iamClearRegexCache()` runs. Nothing a request sends adds to it.
+  
+  **`iamGetCachedRegex` hands out a copy.** It returned the compiled `RegExp` that every check through the process-wide
+  cache runs, so a caller could rewrite it with `compile()` and change what a deny on that pattern tests. It now returns a
+  new `RegExp` with the same source and flags on each call.
+  
+  **The report on a path that never resolves tells the whole story.** The engine's report, and the `UNRESOLVABLE_FIELD`
+  warning, said such a condition is never true with `eq` or `in`. With a `null` in the operand it is true for every
+  request, so an allow written that way lets everyone in. Both now say so, and the warning names the operator.
+  
+  **A wrong operand is refused with what is wrong with it.** The message said "expects a number operand, got number" for
+  `NaN`, and "a array" for a list. It now says "expects a finite number; the operand is NaN", and for a list the item and
+  its index, as in "holds Infinity at index 1" or "has a hole at index 0". The `OPERAND_TYPE_MISMATCH` message of
+  `validatePolicy` says the same, after `Operator "<op>" expects`.
+  
+  **A store written by 6.0.0 still loads.** Every adapter but memory reads a row through `parsePolicyRow` and
+  `parseRoleRow`, and throws for a row they refuse, which denies every check for everyone. These two now read a row whose
+  only errors are the two new refusals above: a `before` or `after` literal that is text, and a modifier group that names
+  `i`. The evaluator refuses that condition on its own, so the policy denies where it would have used it. `savePolicy`,
+  `saveRole` and `import` still refuse such a row, and so does `engine.preload({ validator: true })`.
+  
+  **Check before you upgrade.** Look for `before` and `after` operands, fields and `$` references that hold a date and time
+  with no offset, and add `Z` or the offset they mean. Look for `(?i`, `(?is` and `(?-i` in a `matches` pattern and write
+  both cases out. Look for a nested path whose parent may arrive as JSON text, and parse it before the check. To find the
+  rows, run 6.1.0's `validatePolicy` and `validateRole`, as from a scratch install of 6.1.0, over what `listPolicies()`
+  and `listRoles()` return; 6.0.0's pass every one of them. The validators read only what a policy writes out, so they
+  miss a date with no offset in subject or resource attributes, in the environment, or brought by a field or a `$`
+  reference. Search those yourself: the attribute rows, as the `data` column of `iam_subject_attrs` and the attributes of
+  each grant, and the fields of your own records that rules read. A condition that now throws makes its policy deny if it
+  holds a deny rule, so a rule that used to let a request through may now refuse it.
+  
+  **What the checks cost.** A check takes about 6 nanoseconds more for each condition it meets. A refused check of three
+  conditions in `bun run bench role-count` took 678 against 660 nanoseconds, and an allowed one costs what it did. A
+  check with no conditions costs what it did. A date in `before` or `after` reads faster than through `Date.parse`. A
+  policy of 1,000 rules with distinct `matches` patterns took 33 ms a check here, and takes 0.18 ms now.
+  
+  **The docs no longer say these.** An unreadable date in `before` or `after` answers `false`: it throws. A `Date`, a
+  `Map` or a class instance resolves to `null`: a condition sees it as there, and every comparison on it throws. An empty
+  `{}` or `[]` group throws: it means no conditions. The conditions page also says now that `in` and `nin` read a list
+  that arrives as text as one value, so split it first or write the deny with `contains`.
+- e97fad4: **The course's chapter 6 server checks the path in any case, and checks archive on every route that sets a status.**
+  The Express middleware compared the path's `documents` segment as written. Express routes `/DOCUMENTS` to the same
+  handler, so a member of one team read another team's document by changing the case, and a path it did not know was
+  checked as the team. It now compares the segment in lower case and refuses an unknown one. The create and update
+  handlers set the status from the body without the `archive` check, so a member who may only update archived a
+  document by sending `{ "status": "archived" }`. A status that was not text, such as `7`, was stored and then denied
+  every read of the document, and a body that was not JSON answered 500. The samples now check `archive` whenever
+  the status changes, refuse a status that is not one of the known values with 400 before any check, and answer 400 to a
+  body that is not JSON. If you built on chapter 6, take the new middleware and handlers.
+  
+  **The layering samples no longer grant pairs no role grants.** A policy with a catch-all allow votes allow on every
+  pair it covers, and the role policy abstains where no role grants one. The cross-policy page's samples let a subject
+  read billing and delete a team with no role that grants either. The business-hours samples on the targets, layered
+  example and cross-policy pages allowed a write in a check with no hour. The samples now cover only the pairs they
+  mean, allow inside the hours, and so deny a check with no hour. The nesting page's in-hours rule now ends at 17:00,
+  where it allowed every hour from 9. The combining algorithms and building pages narrow their star rules the same way,
+  so they abstain where they mean nothing. They used to deny an editor's create, and the break-glass rule let a
+  commander delete a post.
+  
+  **Other samples now do what their text says.**
+  
+  - The course's chapter 3 suspension rule sat in a policy that never sees a create or an archive, so a suspended user
+    could still do both. It now sits in the lifecycle policy.
+  - The clearance sample on the dollar variables page denied only a clearance below the level, so a subject with no
+    clearance read classified documents. It now denies unless the clearance reaches the level.
+  - The adapter migration recipe replayed grants from reads that return only the grants active now, with no window.
+    From Drizzle, a grant lost the attributes a deny read, one that should end became permanent, and one not yet started
+    was lost. The recipe now reads Drizzle grants from `iam_assignments` and replays each with its window and
+    attributes, and says the other adapters refuse both.
+  - The skill's weekend policy denied every write on every day. It now allows writes on weekdays only, so it denies the
+    weekend and a check with no day.
+  - The conditions page said to convert database numbers with `Number()`, which makes a `NULL` into `0` and rounds a
+    `bigint` past 2^53. It now shows a conversion that keeps `NULL` as missing and refuses such a number. The course and
+    the changelog say the same.
+  - The validation mixing sample saved a policy other than the one it validated. It now saves that one and refuses a
+    field no request can fill.
+  - The Express nested route under `iamGuard` now type-checks.
+  
+  **Reference fixes.** The scoped roles page calls a scope from the path a claim. The core schema reference says
+  `'__rbac__'` is refused as a policy id and that a stored row with it denies every check. The 6.0.0 changelog now says an
+  `undefined` in a role list denies in both modes. The explain page says `validatePolicy` checks the root of a field, not
+  the names below it. The typed config pages say a typo in a deny's action or resource allows the request, and how to
+  catch it. The reference index counts 25 validation codes, and the course index lists all that chapter 8 teaches.
+  
+  **Check after you upgrade.** No code changes. If you copied the chapter 6 server, the layering or star-rule samples,
+  the clearance sample or the skill's weekend policy, compare your copy with the new one. If you moved grants between
+  adapters with the old recipe, compare the grants' windows and attributes with the old store.
+- 9a34142: **The Fastify hook on the generic server page checks the route Fastify matched.** The hook built the resource from
+  the raw URL. It cut that URL only at `?`, so an absolute-form target, a `#` or a `;` let the client pick the type and
+  id. It cut the path below the prefix of the plugin that held the route, so a plugin per resource lost its type and
+  id. An empty prefix parameter, as in `/orgs//admin/1`, cut one segment too many, and with `caseSensitive: false` the
+  type was checked in the case the client sent. The sample now reads the type and id from the route Fastify matched.
+  No code changes. If you copied that hook, replace it with the new one.
+  
+  **The impersonation and admin samples no longer let support staff act as an admin.** The auth bridge page asked
+  whether an operator may impersonate a user with no attributes, so no policy could tell an admin target from any
+  other. The admin router samples on the Express, Nest and Next pages checked only the session's role, which under
+  impersonation is the target's. Support acting as an admin could call the admin routes and grant themselves admin.
+  The impersonation sample now passes the roles the target holds, and a policy refuses targets that hold an admin
+  role. It loads the target before the start check and checks the stored id, not the spelling sent, and it asks again on
+  every request while the session acts, since a grant that starts later, or a target promoted to admin, comes after the
+  start check. Every admin `authorize` sample refuses an acting session. If you copied these samples, check both places.
+  
+  **A row looked up inside a claimed scope must have that org exactly.** The server pages, `SECURITY.md` and the
+  production guide said to look a row up inside the org the request names and answer 404 when it is not there. A
+  column that ignores case, such as `COLLATE NOCASE`, `citext` or a MySQL `_ci` collation, or a Postgres `uuid` column,
+  finds the row of `acme` for `ACME`. The engine compares the scope as written, so a ban held in `acme` did not apply.
+  The samples now compare the row's own org with the scope exactly and answer 404 when they differ. The auth bridge
+  handler runs its check in the post's own org. The scope sourcing note in this release needs the same addition: load
+  the record inside the org the check ran in, then check that its own org equals that scope exactly.
+  
+  **A negated condition is true when a guard passes no attributes.** The server pages and the comments of the guards
+  said a rule on `resource.attributes` cannot fire when the guard is not given the record. A negated operator (`neq`,
+  `nin`, `not_contains`, `not_exists`) is true on a missing field, so it does fire. The four-eyes sample on the dollar
+  variables page let an owner approve their own post behind an Express guard. It now checks the field with `exists`
+  first, and the docs say a negated condition needs that. The same goes for `scope` and `resource.id`. If you have an
+  allow with a negated condition behind a guard, pair it with `exists`.
+  
+  **A gate in front of another server must read the path as that server does.** Behind the Hono proxy sample, an
+  Express upstream served `/api/Admin/1` past a deny on `admin`, and a Fastify upstream served `/api/admin;x`. A Next
+  rewrite to an outside server has the same gap. The pages now say to check again in the server behind, and show a
+  `getResource` that refuses an upper-case letter or a `;`.
+  
+  **Several samples now do what their text says.**
+  
+  - The Hono admin token sample let everyone in when `ADMIN_TOKEN` was unset, and anyone with an empty header when it
+    was empty. It now refuses to start without a token of at least 32 characters.
+  - An overriding Nest handler that repeats its route decorator runs unchecked unless it has its own `@IamAuthorize`.
+    The page and the server reference said the inherited one decides it.
+  - The Nest guard options sample read only `postId` behind one global guard, so every `/posts/:id` route was checked
+    with no id. It now falls back to `id`. The Nest admin exception filter now keeps the status of an `HttpException`.
+  - The server reference's Next billing rule fixed the action to `read` for every method and the scope to one value
+    for every org. It now leaves the action to the method and reads the org from the path.
+  - The client SSR pages wrote the permission map into a script tag with `JSON.stringify`. A key holding `</script>`
+    ran script in another user's page. The pages now escape `<`, `>`, `&`, U+2028 and U+2029 first.
+  - The cookbook's suspension recipe denied only create, update and delete, so a suspended admin could still export,
+    approve and manage. It now denies every action. Its shadow route answers 401 before it reads the session.
+  - The business-hours samples read the hour where the server runs, or in UTC. They now read it in the business's
+    zone, and the docs say the engine knows no time zone.
+  - The production guide's hook set wrote the whole request to the audit log and Sentry, including the subject's
+    stored attributes and the IP address. It now sends ids only.
+  - The metrics page's Prometheus sample added a label set per requested path behind a gate that takes the type from
+    the path. It now labels only the declared actions and resources.
+  - In the reference pages, worked example A's ways out removed the tenant guard, the `setInvalidator` sample read
+    `IAM_INVALIDATOR_SECRET` instead of `IAM_INVALIDATE_SECRET`, and the compliance sample lacked
+    `assertWritableGrant`. The duck-iam skill's samples are up to date with 6.1.0.
+  
+  None of these change the package's code. The JSDoc of the guards, `IPermissionCheck` and `IHooks` changed, and their
+  API pages were regenerated. If you copied one of these samples, compare it with the page.
+- 998c833: **A deny on an inherited role applies wherever a permission it passes on answers.** This is a security weakness that
+  6.0.0 has. A role held through `inherits` was held at its own declared scope, else at the grant's. But `rolesToPolicy`
+  gives each role the permissions of the roles below it, so those permissions also answer at every scope a role above it
+  is held at. There a deny that targets the inherited role missed, and every path agreed on the allow: through a middle
+  role that declares a scope, through a permission scoped `'*'`, and through one granted at a scope of its own. The
+  diamond on the scoped roles page had the same hole. Now the inherited role, and each role between, is held wherever a
+  permission it passes on answers. In hierarchical mode a permission scoped below a scope where a role above is held holds
+  it at the permission's scope, or at the scope above under `scopeCombine: 'override'`. A grant stored at `'*'` is the
+  scope `'*'` alone, and in a cycle of `inherits` the roles between are held where the roles above pass the permissions
+  on. No grant is lost. A policy or condition that selects on an inherited role now sees it in more places. A role that
+  declares its own scope is held there alone, but a deny aimed at the role granted, or at a role between it and that
+  role, counts there too; see the entry on such a deny below.
+  
+  **`can()` and `authorize()` lay a subject's roles out alike.** `can()` put each role's inherited roles right after it,
+  and `authorize()` keeps the roles given in their places and adds what they inherit after them. A condition that reads a
+  role or a grant by its place, as `subject.roles.1`, answered one way in each. Both now use the `authorize()` layout.
+  
+  **The roles a check evaluates are closed over `inherits` after `beforeEvaluate`, against the rows it reads.** This is a
+  security weakness that 6.0.0 has. The roles were closed before the hook ran, against the rows read then. So an
+  `inherits` edge removed while the hook ran, or while the rows loaded, still granted. A role the hook pushed got the
+  permissions of the roles it inherits, but not the denies aimed at them. And a hook that set the scope, as from the
+  host, was evaluated with the scoped roles of the scope the call named. Now the roles are closed once more after the
+  last read, from what the subject held before the engine closed it. A role the hook adds gets what it inherits, and the
+  scoped roles are merged at the scope the hook returns. The scope is read once for the merge and the evaluation, so a
+  getter that answers another each time cannot split them.
+  
+  What the hook writes is read as written, and what it leaves out takes nothing away. A `scope`, an `environment`, or
+  the `attributes` or `scopedRoles` of a subject with the id it was handed, that it leaves out is the one it was handed;
+  see the entry on what `beforeEvaluate` leaves out below. A role it takes out of `subject.roles` stays out, unless a role
+  still held inherits it, and a check where only a scoped grant it left in place holds that role is refused. A
+  `subject.scopedRoles` it leaves out keeps the grants given, so a scoped ban still applies to a subject the hook builds
+  again. A list it returns drops the grants it leaves out, unless their role is still in `subject.roles` at the scope
+  where it was merged. A `subject.scopedRoles` that is no
+  list is refused. A subject it returns with another id keeps none of the roles the engine added for the one it was
+  handed, unless the hook made it a new list of roles, and the scoped roles it holds are merged.
+  
+  **`beforeEvaluate` gets a copy of the request.** This is a security weakness that 6.0.0 has. In `authorize()` the hook
+  got the caller's own subject, so a role a break-glass hook pushed stayed on it for every later check. What a hook wrote
+  to the environment or to the resource stayed too, also from one check of a `permissions()` batch to the next. Now the
+  hook gets a copy of the subject, the environment and the resource, and of the lists and objects they hold, made at the
+  call. Every hook that is handed the request gets such a copy, and with none wired a check still copies what decides it
+  one level deep; see the entries on the copy below. Objects of a class are kept as they are. A value nested more than
+  1,024 levels deep cannot be copied, and with such a hook wired its check is denied with `IAM_VALIDATION_FAILED`. A
+  check of `permissions()` that fails is reported with an empty environment when it cannot be copied, so its report
+  cannot throw.
+  
+  **`explain()` shows the roles the decision used.** Its trace listed the roles from before `beforeEvaluate`, so a role
+  the hook added was evaluated but not shown. `subject.roles` and `scopedRolesApplied` now come from after the hook,
+  closed over `inherits`.
+  
+  **A `permissions()` key that two checks share is `true` only when both are allowed.** This is a security weakness that
+  6.0.0 has. The key leaves out a check's attributes, so two checks that differ only in them shared one key, and the last
+  one won. A denied check followed by an allowed one answered `true`. Now the key holds `true` only when every check
+  behind it is allowed.
+  
+  **A role nothing defines is reported on a subject handed to `authorize()` too.** Such a role confers nothing it
+  inherits, so a deny aimed at one of those is lost. `onPolicyError`, or the console with no such hook, heard of it for a
+  subject the engine loads, not for one handed to `authorize()`. Now it does, for its roles and its scoped roles. The ids
+  come from the caller, so the engine remembers at most 1,024 ids it reported, and past that reports each again when seen.
+  
+  **The admin refuses a scoped grant on an adapter that cannot read one back.** This is a security weakness that 6.0.0
+  has. An adapter with no `getSubjectScopedRoles` never shows a check a scoped grant. The skeleton in
+  `adapters-runtime.md` stored a scope and had no such method, so a scoped suspension written through it never applied.
+  Now `assignRole`, `assignRoles`, `updateAssignmentScope` and `moveRoleScopes` refuse a grant in a scope there with
+  `IAM_ASSIGN_OPTIONS_UNSUPPORTED`, before any row is written. The skeleton reads its scoped grants back.
+  
+  **An adapter answer of the wrong shape is refused.** This is a security weakness that 6.0.0 has. Subject attributes
+  that were `null`, text, a list, a number or a `Map` read as no attributes. A scoped-role answer of `null`, or rows with
+  no scope, read as no scoped roles. Either way a deny that reads what went missing stopped applying, and the subject was
+  cached so. Now the engine refuses such an answer with `IAM_VALIDATION_FAILED` before it caches the subject, and its
+  checks deny. `listPolicies()` or `listRoles()` answering something that is not a list is refused too, where it read as
+  an empty store. A list holding rows the load refuses is no longer cached, so a store that answers right again is read
+  at once, and no check is closed over a list that was refused. A row that only the evaluation refuses, for an algorithm,
+  effect, operator, group key or pattern it does not know, is still cached with its list, and its checks deny until
+  `cacheTTL` ends or `engine.cache.invalidate()` runs, also once the store answers right. A scoped grant made of a class
+  is held as it was checked. `core-schema.md` now says that a scoped-role entry handed to `authorize()` with no scope is
+  held nowhere.
+  
+  **Development mode freezes a copy of a role's conditions.** It deep-froze the condition objects a custom adapter
+  returned, so an adapter that keeps its rows could no longer edit them. Now each rule holds a copy.
+  
+  **A scope declared as `''` covers `''` alone in hierarchical mode.** A permission or role declared at `''` covered every
+  request scope that starts with a dot, such as `.x`. Only a memory seed or a custom adapter that skips `parseRoleRow`
+  can hold such a row.
+  
+  **The roles pages say where another role narrows access.** They said another role can only grant more, and that with
+  roles alone `override` never grants what `union` would not. A role whose own condition reads `subject.roles` breaks
+  both, and the pages now say so.
+- 8f18920: **A write ends every cached answer it may change, whatever spelling of the id it was given.** This is a security
+  weakness that 6.0.0 has. A revoke, a grant, `setAttributes` or a scope move cleared the cached subject under the id it
+  was given, and told the other engines to clear that id. A store whose id column ignores case applies a revoke typed
+  `ALICE` to `alice`, so the allow cached for `alice` stayed until `cacheTTL` ended, here and on every peer. A grant and
+  attributes can take access away too, through a role a deny targets or a policy that reads them. This affected you if
+  your store compares ids without case or accents, as MySQL's default collation does. Now every grant, revoke, scope
+  move, attribute write, `saveRole` and `deleteRole` clears every cached subject and publishes `{ kind: 'roles' }` with no
+  role id, which every version, 6.0.0 included, answers by dropping every subject and no policy. Only
+  `invalidateSubjects` still clears just the ids it is given. The cost is one store read per cached subject after each
+  such write, here and on each peer, and on a peer one read of the role list and one table build. With 200 cached
+  subjects, the checks after a grant took about 690 us a round on each engine instead of about 93 us. If you write often
+  and cache many subjects, watch the store's read load after the upgrade.
+  
+  **A cached entry ends with its TTL when the wall clock is set back.** This is a security weakness that 6.0.0 has. The
+  caches and the compiled table timed their entries on `Date.now()` alone, so when NTP or a VM's time sync set the clock
+  back, every entry lived for the step on top of `cacheTTL`, and a revoked grant went on answering allow. An entry now
+  also lapses on `performance.now()`, which only moves forward, whichever comes first. A cached entry's TTL also starts
+  when its load began, not when the answer came, so a store that answers late or a process frozen while it waited no
+  longer keeps an old answer past `cacheTTL`.
+  
+  **A check no longer hangs on a load another request left behind.** This is a security weakness that 6.0.0 has. Only
+  the call that started a load armed `adapterTimeoutMs`. On Workers that call's timer goes with its request, so a read it
+  left behind never settled, and every later check and `healthCheck()` in the isolate hung. A check that joins a load
+  now waits no longer than what is left of `adapterTimeoutMs` from when the load began, twice that for a subject's load,
+  and then denies. A load older than that is started again. A subject load the engine gave up on still counts against
+  `maxConcurrentSubjectLoads` until the store answers it, but one whose timeout never ran, as on Workers, stops counting,
+  as it will never settle. A check that starts a load pays nothing more.
+  
+  **The last cache clear after a failed admin write runs on Workers too, and timeouts too large for a timer are
+  refused.** The clear that follows a write with no coded refusal runs on a timer, and Workers drop a timer with the
+  request that set it. The engine now also notes when the clear is due, and its next cache read past that moment clears
+  and publishes, as the timer would. On Workers, pass the write to `ctx.waitUntil()` as well. A timer longer than
+  2,147,483,647 ms runs after 1 ms, so a timeout that large failed every call at once, which 6.0.0 did too. Now the engine
+  refuses an `adapterTimeoutMs` above 1,073,741,823 and a `hookTimeoutMs` above 2,147,483,647 with
+  `IAM_ENGINE_INVALID_CONFIG`, and `IamHttpAdapter` refuses a `timeoutMs` above 2,147,483,647 with
+  `IAM_HTTP_OPTION_INVALID`. Check that your config does not set one that large.
+  
+  **A transaction leaves the shared engine's caches complete.** These are security weaknesses that 6.0.0 has.
+  `pending.discard()` now clears, on the shared engine, what the transaction wrote, so an engine that read on the
+  transaction's connection, as on one SQLite connection, no longer keeps allowing a grant the rollback undid. A nested
+  `perms.engine.withTransaction(sp)` is now built over the shared engine, so its writes reach the shared engine and its
+  peers, and its cache entries sit in the outer `pending`; its events reach the outer `pending` when it is flushed.
+  `pending.peek()` and `peekMutations()` copy each entry, so editing one no longer changes what `flush()` clears. The
+  engine copies its config once, so a field changed on your config object later no longer reaches the next
+  `withTransaction()` engine; the `hooks` object is still shared. `flush()` sends
+  every entry first, which clears this engine at once, then waits for the broadcasts together, each for at most
+  `adapterTimeoutMs`, and keeps each one that fails behind the `AggregateError` for a retry, as the docs said. Before, it
+  resolved after a failed broadcast and kept nothing. The Redis invalidator's `publish()` now rejects when the publish
+  fails, with a handler already attached, so a caller that drops the promise does not end Node, and the engine adds no
+  warning of its own to the invalidator's. If you call `flush()`, handle its rejection and call it again.
+  
+  **The engine's own scope move no longer widens a grant or lifts a ban.** This is a security weakness that 6.0.0 has. On
+  an adapter with no `updateAssignmentScope`, the engine moves a grant as a revoke and then a grant. In 6.0.0 that was
+  `IamHttpAdapter`; it now moves a grant itself in one `PATCH`, so this move is left to a custom adapter without the
+  method. That move dropped the grant's time window and attributes, so a time-boxed grant came back
+  permanent. It read a role list answered as text with a substring test, so `'editor-in-chief'` counted as holding
+  `editor`. When the grant half failed, the grant was lost and no event was sent. And a revoke with no scope takes the
+  role at every scope, so moving an unscoped grant took a ban held at a scope too. Now the grant's attributes go with it,
+  and the role list must be a list of ids, matched exactly. The move is refused with nothing written, as
+  `IAM_ENGINE_SCOPE_MOVE_FAILED`, with `reason: 'unscoped'` for an unscoped grant, `'time-boxed'` while
+  `getSubjectGrantBoundary` reports a window ahead, and `'window-unknown'` when the adapter has no
+  `getSubjectGrantBoundary` and does not declare the new `storesGrantWindows: false`. When the grant half fails, the call
+  throws the same code with the failure as its `cause`, after a `role.revoked` event. A refusal raised before any write,
+  from a fixed list of codes and HTTP statuses, gets the old grant put back (`'restored'`, or `'lost'` when that fails
+  too). Any other failure may still land, so nothing is put back: `'unsettled'`. The late cache clear after a failed write
+  uses the same lists. The memory and Redis adapters declare `storesGrantWindows: false`. `IamHttpAdapter` takes a new
+  `storesGrantWindows` option, `false` when your server keeps no grant windows. It changes none of its moves, which go in
+  one `PATCH`, an unscoped grant's too. A custom adapter with no `updateAssignmentScope` needs `getSubjectGrantBoundary`
+  or `storesGrantWindows: false` for its moves.
+  
+  **The Redis adapter moves a grant itself, and needs `eval` for it.** This is a security weakness that 6.0.0 has. With
+  no `updateAssignmentScope`, the engine moved a Redis grant after reads that follow `scaleReads`, and with no scope its
+  revoke took the role's scoped grants too, a ban a replica had not seen yet included. `IamRedisAdapter` now has its own
+  `updateAssignmentScope`, one Lua script on the master of the key that adds the moved grant and then removes exactly the
+  grant named. A client without `eval`, such as the node-redis and Upstash wrappers in the docs, or a server that refuses
+  `EVAL`, gets `IAM_ENGINE_SCOPE_MOVE_FAILED` with `reason: 'no-eval'` and nothing written, since no order of separate
+  commands is safe. A reply other than 0 or 1 throws `reason: 'unread'`. If you move grants on Redis, give your wrapper an
+  `eval` and the Redis user `+eval`, or revoke and grant yourself.
+  
+  **`iamFlushSharedCaches` flushes every copy of the package loaded.** An app can load the ESM and the CommonJS build, or
+  two versions, and each keeps its own regex and path caches. The flush cleared only the copy it came from, though the
+  docs call the caches process-wide. Each copy now registers its clears on `globalThis` under a `Symbol.for` key, and the
+  flush runs them all. A copy older than 6.1.0 does not register.
+  
+  **A saved policy or role id that the deletes cannot take is refused.** `savePolicy`, `saveRole` and `import` took an id
+  of any length, while `deletePolicy` and `deleteRole` refuse one over 1,024 characters, so such a row could never be
+  deleted through the engine. The writes now refuse it with `IAM_ENGINE_PARAM_INVALID`, reason `too-long`, and write
+  nothing. A row your store already holds still reads.
+  
+  **One stored policy can no longer flood the log on each table build.** Each warning about a dead rule, target or
+  condition quoted whole lists and ids, and each rule had its own, so one policy could write tens of MB for each engine
+  that built a table from it. Now each policy gets its first five warnings of a kind in full and one line that counts
+  the rest, and a warning quotes five entries of a list and 200 characters of any text. If you match these warnings in
+  your logs, check the new wording.
+  
+  **A check whose failure cannot be read denies.** A call can fail with a value that throws when it is read, such as a
+  proxy or an error with a throwing getter. The engine read it to report it, so `can()`, `check()` and `permissions()`
+  rejected instead of denying, which 6.0.0 did too. Now such a value reaches `onError` as
+  `IAM_ENGINE_REJECTION_UNREADABLE` and the check denies. An admin write that fails with one rejects for its caller and
+  leaves no rejection unhandled.
+  
+  **The caching docs name the three single-flight slots the engine has.** They named a fourth, `rbac`, that does not
+  exist: the RBAC policy is built from the role list, whose load is the one in flight.
+- 98e8632: **A `.when()` callback that returns a `When` of another copy of the package keeps its conditions.** This is a security
+  weakness that 6.0.0 has. An app can load the ESM and the CJS build at once, or two versions, and each holds its own
+  `When` class. A `.when()`, `whenAny()` or `grantWhen()` callback, or a nested `and`, `or` or `not`, that returned the
+  other copy's `When` was taken for nothing returned, so the rule or role permission built with no conditions and
+  granted everyone. Now every copy marks its `When` with a `Symbol.for` brand and reads a marked one through its own
+  build methods. A callback that returns anything else, such as a built group, a rule builder, `null` or a `When` of a
+  copy older than 6.1.0, throws `IAM_BUILDER_WHEN_CALLBACK_INVALID`. Returning nothing still means the builder passed in.
+  
+  **A nested condition callback cannot reach the builder it is nested in.** This is a security weakness that 6.0.0 has.
+  `w.not(() => w.isOwner())` drops its argument and chains onto the outer builder, so it built "A and not A" and a deny
+  written that way never fired. While a nested callback runs, every builder around it is now in use, and returning one or
+  calling a method on one throws `IAM_BUILDER_WHEN_CALLBACK_INVALID` with reason `builder-in-use`. A shared group built
+  elsewhere is still taken.
+  
+  **A scope or role id that starts with `$` is compared as text in the builder.** This is a security weakness that 6.0.0
+  has. `forScope` with one scope, `When.scope` and `When.role` read such an id as a reference to the request, so a rule
+  for the tenant named `$scope` held in every scope. They now write it the way `rolesToPolicy` does, so it is never
+  resolved. Every other id is written as before.
+  
+  **The builder refuses a scope that is no text, and `resourceType('*')`.** `RoleBuilder.scope(undefined)` and
+  `grantScoped(undefined, ...)` built a role held in every scope, and `forScope(null)` and `When.scope(null)` built
+  `scope eq null`, which holds for every request that names no scope. `When.resourceType('*')` matched only a resource
+  whose type is the text `*`, so a deny written with it never fired. These now throw `IAM_BUILDER_ARGUMENT_INVALID`, with
+  reason `not-text` or `wildcard`, and with declared resources `resourceType('*')` no longer compiles. `grant()` with no
+  scope still means global. To mean any type, leave the `resourceType` condition out.
+  
+  **The rule builder refuses a rule whose conditions hold for everyone.** `RuleBuilder.build()` refuses a rule that
+  configured nothing, since its defaults allow everything on everything. A `when()` whose group held only empty nested
+  groups, as `w.and(a => a)` from a claims list that came out empty, or only a condition such as `nin []` that holds for
+  every request, passed that refusal and built allow `*` on `*`. Now `when()` and `whenAny()` count only a group that does
+  not hold for every request. An empty `any`, or `in []`, still counts, since it holds for no one.
+  
+  **Only the boolean `true` opts in to `defaultEffect: 'allow'`.** This is a security weakness that 6.0.0 has. The engine
+  and the public evaluators took any truthy `allowFailOpen`, so the text `'false'` from an env var turned on the widest
+  allow. `explainEvaluation` took no opt-in at all. Now the engine's constructor, `iamEvaluate`, `iamEvaluatePolicy`,
+  `iamEvaluatePolicyFast` and `explainEvaluation` share one gate. An `allowFailOpen` that is no boolean, or a
+  `defaultEffect` other than `'allow'` or `'deny'`, throws `IAM_ENGINE_INVALID_CONFIG`. If you call `explainEvaluation`
+  with `'allow'`, pass `true` as its new last argument.
+  
+  **The public evaluators refuse what the engine refuses, and read the clock as it does.** This is a security weakness
+  that 6.0.0 has. `iamEvaluate`, `iamEvaluatePolicy` and `iamEvaluatePolicyFast` evaluated the reserved refusal token, so a
+  `'*'` grant allowed `GET /posts/../admin`, which `iamDefaultResource` maps to it. They took a policy holding half of a
+  surrogate pair, which the engine refuses. And they gave a request no clock, so a deny on `environment.now after <date>`
+  was skipped where the engine denied. Now they deny the token with the engine's own decision (`false` from
+  `iamEvaluatePolicyFast`), refuse such a policy with `IAM_POLICY_COMPILE_FAILED`, and fill in `environment.now` when it
+  is missing. `environment: { now: null }` now counts as no clock, in the engine too; it counted as a pinned clock, which
+  skipped the same deny. `explainEvaluation` does all of this as well.
+  
+  **`iamEvaluatePolicyFast` answers from the rules the policy holds now.** This is a security weakness that 6.0.0 has. It
+  cached a policy's rule index per rules array and rebuilt it only when the length or the algorithm changed, so a deny
+  put in place of an allow by index, a splice that kept the length or a reorder went on allowing. Now the public wrappers
+  drop the index when the array holds other rules than at the last call. `iamIndexPolicy` now returns a new index each
+  call. Do not edit a rule object in place: give a new rule or a new rules array.
+  
+  **A table build takes time linear in a policy's `targets`, and a repeated name is filed once.** This is a security
+  weakness that 6.0.0 has. Each pair of a rule was tested against the whole of `targets.actions` and `targets.resources`,
+  so a policy with 20,000 entries took about 10 seconds to build and blocked the process on every rebuild, and the report
+  of dead targets did the same. A rule that named one action or resource twice ran its conditions once per repeat, up to
+  992 times a check. Now the table reads the targets as sets, files each distinct name once, and the report gives the
+  same answers in about the length of each pattern.
+  
+  **A request whose attributes or environment is no object is refused.** A `resource.attributes`, `environment`,
+  `subject.attributes` or subject that was a promise (an async loader not awaited), a `Map`, a `Set`, a list or text read
+  as empty, so a deny on it was skipped. The request check now refuses it with `IAM_VALIDATION_FAILED`, and the engine
+  denies the check and reports it to `onError`. An instance of a class is still an object, and `null` or a missing bag is
+  none.
+  
+  **A policy whose `targets` hold an unknown key or a `null` list is Indeterminate.** Every evaluator read
+  `targets: { role: ['admin'] }`, or `roles: null` from a custom adapter or a memory seed, as no targets, so the policy
+  applied to everyone. Now such a policy votes deny if it carries a deny rule and grants nothing otherwise, and
+  `onPolicyError` gets `IAM_EVALUATE_POLICY_TARGETS_UNREADABLE`. A stored one still loads, so one bad row does not fail
+  every check, and `validatePolicy` already refuses both on the write path.
+  
+  **`iamEvaluatePolicyFast` skips a throwing role grant, as the other evaluators do.** On `rolesToPolicy` output a
+  condition that met a request field of the wrong type threw from the fast path, while `iamEvaluate` and
+  `iamEvaluatePolicy` skipped that one grant and answered from the rest. All three now skip it.
+  
+  **`asIamError` keeps an `IamError` of another copy of the package.** It rewrapped one under the fallback code, so an
+  error handler answered 500 for an `IAM_ROLE_NOT_FOUND` or an `IAM_VALIDATION_FAILED` from the other build. It now keeps
+  any `Error` named `IamError` whose code is one of the package's own.
+  
+  **`onPolicyError` names the role whose permission cannot be evaluated.** A throwing role permission was reported under
+  `__rbac__` alone, so with many roles nobody could tell which to fix. When the error is an `IamError`, the hook now gets
+  a copy with the same code, the role that lists the permission in `meta.roleId`, the permission in `meta.permission`,
+  and the original on `cause`. The policy id is still `__rbac__`.
+  
+  **A decision from a policy that could not be evaluated names that policy.** In development `authorize()` returns it,
+  and it named no policy, while `explain()` did. It now carries `policy`.
+  
+  **`onMetrics` no longer reports `failOpen` under `allow-overrides` when a rule gave the allow.** Such an allow decides
+  whatever `defaultEffect` says, yet the table raised `failOpen` whenever another vote fell back to the default, and the
+  interpreter did when that vote came first. Both now raise it only when no rule allowed. Under `'and'` nothing changes.
+  If you alert on the fail-open rate with `allow-overrides`, expect it to drop.
+- 8b65abd: **Nothing more is sent once the app has answered an Express request.** An extractor, a CSRF check, `authorize` or
+  `getMutationActor` can answer the request itself, and so can a middleware in front of the gate, such as a request
+  timeout. The Express gates then wrote their 401 anyway. Node throws on a second answer, and on Express 4 nothing
+  catches that throw, so one such request stopped the process. A gate whose check allowed called `next()` too. Now the
+  gates send no 401, run no `onDenied` and call no `next()` once `res.headersSent` is set, and they log it once.
+  `onError` still runs, since it reports the error.
+  
+  **The admin routers run no write after `authorize` answered.** This is a security weakness that 6.0.0 has. An
+  `authorize` that reused an Express `requireAdmin` answered 403 through `req.res` and returned the caller's id, and the
+  router then ran the write, so a caller who was told no could still replace a policy. Every router, and Nest's admin
+  operations and guard on Express, now refuse once the response went out, whatever `authorize` returned. Refuse by
+  returning `false` from `authorize`, and answer the refusal in `onUnauthorized`.
+  
+  **An admin `authorize` must say who acts to let the caller in.** This is a security weakness that 6.0.0 has. Any
+  truthy answer let the caller in, so text that carries a claim, such as `'false'` or `'denied'`, admitted a caller whom
+  the claim refused. So did a role id, as `authorize: (req) => req.user.role` answers, a plain object such as
+  `{ error: 'forbidden' }`, and an object of a class that holds no one, such as a `pg` query result with no rows, a `Map`
+  or a `Set`. The rule is now an allowlist. The caller gets in only on `true`, on a plain object with an own `id`, `sub`
+  or `userId` that names someone, or on an object that `getMutationActor` names someone in. When `getMutationActor` is
+  set, it decides for every object, so it now runs at the gate on reads too. Text that reads as a claim, such as
+  `'false'` or `'0'`, never names anyone. No row in the store takes part, so a role saved under an admin's id cannot lock
+  that admin out.
+  
+  A bare string is now refused by default, a subject id included, since nothing in it shows it names someone. This
+  changes what 6.0.0 documented: its samples returned `req.user.id`. Such an app now gets 401 on every admin route until
+  it changes. Return `{ id: req.user.id }` instead, which names the caller in the audit event and on the write. Or set
+  the new `allowStringActor: true` on the router, if `authorize` returns the subject id and never anything else. Without
+  `getMutationActor`, a plain object is now named on the write by its `id`, `sub` or `userId`.
+  
+  After the upgrade, check your admin `authorize`. If it returns a string, return `{ id }` or set `allowStringActor`. If
+  it returns a user entity of a class, such as an ORM row, or an object whose id sits in another field, set
+  `getMutationActor` to pick the id, or return `{ id }`. A router of your own built on `iamRunAdminAuthz` or
+  `iamIsNameableActor` reads neither option from the router: pass `{ allowStringActor: true }` or `getMutationActor` as
+  the fourth argument of `iamRunAdminAuthz`, or the second of `iamIsNameableActor`, or return `{ id }`, or every admin
+  request answers 401.
+  
+  **The Express middleware applies a deny on a literal id in any case.** This is a security weakness that 6.0.0 has.
+  Express serves a literal route such as `/users/export` in any case, so `/users/EXPORT` ran it, but the check read the
+  id `EXPORT`, and a deny on `export` did not apply. With the default `getResource`, an id that holds an upper-case
+  letter is now checked as sent and again in lower case, and both must allow. Write a rule on a literal id in lower
+  case: the middleware cannot see how the route spells it, so a rule on `Export` is missed. On a literal route, use
+  `iamGuard`. An allow tied to one mixed-case id, such as `resource.id` equal to a Clerk user id, is now denied under the
+  default middleware: supply `getResource` for those routes, or use `iamGuard`. Hono, Next and Nest are not affected,
+  since they route by case or never read a literal segment as the id.
+  
+  **The Nest guard works when it is registered as it is.** This is a security weakness that 6.0.0 has. Nest keeps a
+  guard only when it has a `name` or a `canActivate`, and drops any other without a word. The function
+  `iamNestAccessGuard(engine)` returns had neither, so `APP_GUARD` with `useFactory` or `useValue`, and
+  `app.useGlobalGuards`, registered nothing, and every `@IamAuthorize` route ran unchecked. The function now carries a
+  `canActivate` that is itself, so each of those forms checks every route, and its type, `IamNest.AccessGuard`, is a
+  Nest `CanActivate`. A first argument that is not an engine now throws `IAM_SERVER_OPTION_INVALID`, so a guard class
+  that writes `canActivate = iamNestAccessGuard` without the call answers 500 instead of letting every request in.
+  
+  **A Next middleware rule that could match nothing is refused at setup.** This is a security weakness that 6.0.0 has.
+  A string `pattern` in `createIamNextMiddleware` is a plain path prefix. One in Next's matcher syntax, such as
+  `'/admin/:path*'`, one with a dynamic segment, such as `'/orgs/[orgId]'` or `'/user-:id'`, a glob such as
+  `'/admin/*'`, or one without a leading `/` matched no request, and a request that matches no rule goes on to the page
+  unchecked. Such a pattern now throws `IAM_SERVER_OPTION_INVALID` when the middleware is built, with `meta.detail`
+  naming the rule and what to write instead. A pattern that ends in `/`, such as `'/admin/'`, now also matches `/admin`,
+  which Next redirects `/admin/` to. The rule that matched `/admin` before
+  still runs on it too, and both must allow. If your app fails to start after the upgrade,
+  write the pattern as a prefix such as `'/admin'`, or as a RegExp. A literal `:` followed by a letter, as in
+  `'/v1/things:batchGet'`, needs a RegExp too.
+  
+  **An admin write the store refuses as the caller's mistake answers its 4xx.** A grant of a role the store does not
+  hold answered 500 on every admin router, and so did the scope `*` on a grant and every other `IamError` the error
+  registry files under a 4xx. A 500 invites a retry that can never succeed. Such a write now answers the registry's
+  status with `{ error, code }`, such as `404 { error: 'Not found', code: 'IAM_ROLE_NOT_FOUND' }`; on Nest the thrown
+  error carries that `statusCode` and `code`. It skips `onError`, as a validation failure does, and the audit event
+  still records it. A read keeps `onError` for every error. If you watched `onError` for these codes, read the audit
+  event or the response instead.
+  
+  **The admin CSRF check works on Node 18.0 to 18.16.** It called `URL.canParse`, which Node has only from 18.17,
+  though the package supports 18.0. There the check threw, and every browser request to an admin route that sent no
+  `Sec-Fetch-Site` header was refused with 403, the app's own included. It now parses with `new URL` inside a `try`,
+  and text that is no URL still fails the check.
+  
+  **Nest refuses an array as `@IamAuthorize` metadata through `onError`.** An array passed the metadata check as an
+  object. `[]` was denied without reaching `onError`, and an array carrying `action` and `resource` fields was checked
+  as that object. It is now refused through `onError`, as the docs said.
+  
+  **Nest refuses a second `@IamAuthorize` on one handler.** Two on one handler kept only the top one, and the other
+  requirement was dropped without a word. The second now throws `IAM_SERVER_OPTION_INVALID` when the class is defined,
+  so the app does not start. Keep one decorator, and check the other permission with `engine.can` in the handler.
+  
+  **Every `getScope` comment warns that a scope the request names is only a claim.** The release notes for the trust
+  boundaries said they all did, but the Express and Hono middleware and the Nest guard kept a one-line comment. Your
+  editor now shows the warning on those three too. No code changes.
+  
+  **Only `csrfCheck: false` turns the admin CSRF check off.** In plain JavaScript, `csrfCheck: ''`, `0` or `NaN` turned
+  it off with no notice, and `true` refused every request. Now a function is the check, `false` turns it off, and
+  leaving it out or passing `true` gives the default. Any other value throws `IAM_SERVER_OPTION_INVALID` when the
+  router is built, so the app does not start with it. If your app fails to start after the upgrade, pass a function or
+  `false`.
+  
+  **Next awaits route params that are any thenable.** `withIamAccess` and the admin handlers awaited `ctx.params` only
+  when it was this realm's `Promise`. Params from another realm or a polyfill were read as the params themselves, so
+  `withIamAccess` checked the request with no id, and a deny keyed on the id did not apply. No supported Next sends
+  such params, so this is hardening. Any thenable is now awaited, and one that rejects reaches `onError`.
+  
+  **The Next admin `authorize` sees the target the handler acts on.** It got only the Request, before the route params
+  were read. Next decodes the params, so `DELETE /subjects/%72oot/roles/platform-admin` acts on `root` while `req.url`
+  still says `%72oot`, and a gate that read the target from the URL let it through. A gate that read `req.json()` also
+  used the body up, and the write answered 400. `authorize` is now called as `authorize(req, { operation, params })`,
+  with the decoded params as a frozen copy, and the handler reads the body from a copy taken before `authorize` runs.
+  A one-argument `authorize` keeps working. If your gate checks the target, read it from `params`.
+  
+  **Every guard reads the id a wildcard route matched.** This is a security weakness that 6.0.0 has. On Express 4's
+  `/files/*`, Express 5's `/files/*rest`, Hono's `/files/*` and `/files/:path{.+}`, a Next `[...path]`, and a Nest `*`
+  mid-path such as `files/*/raw`, the guard read only `params.id`, so the check ran with no id and a deny on
+  `secret.txt` never fired. When the route names no `:id`, the guards now read the one part of it that spans segments,
+  wherever it sits and whatever it is called. Under Express's `mergeParams`, a parent's `:id` beside a child route's own
+  wildcard is refused rather than read, since it is not the part the handler acts on. A route whose id the guard cannot read is refused through `onError`
+  instead of being checked with no id: two wildcards, a wildcard with text attached such as `/files/report-*`, a RegExp
+  route, a list of routes that read differently, or a Hono `*` that does not end the route. If such a route answers 500
+  after the upgrade, name its wildcard `id` or pass `getResourceId`. An Express guard mounted with `app.use` on a path
+  with parameters, such as `/orgs/:org`, is refused the same way, since the mount's template is not on the request:
+  pass `getResourceId` there. A path past a guarded `/*` with an empty, `.` or
+  `..` segment, such as a trailing slash, is refused the same way.
+  
+  **A server setup refuses an option key it does not read.** This is a weakness that 6.0.0 has. A misspelt key, such
+  as `getAttributes` for `getResourceAttributes`, or one borrowed from the sister gate, was ignored, and the default it
+  left in place could allow: with no attributes loaded, a deny that reads them never fired. TypeScript catches this
+  only in an object literal written at the call. Every guard, middleware and admin router, and each Next middleware
+  rule, now throws `IAM_SERVER_OPTION_INVALID` (`reason: 'unknown-option'`) when it is built, naming the key and the one
+  it was likely meant as. Options that are not an object are refused too. `@IamAuthorize` still keeps keys of your own,
+  but refuses a near miss of the four it reads, such as `actions` or `type`, which read as no action and let the method's
+  own action apply. If your app fails to start after the upgrade, rename the key the error names.
+  
+  **`checkIamAccessWith` takes the `checkIamAccess` tail by name.** This is a weakness that 6.0.0 has. The
+  `checkIamAccess` tail was four positional arguments, so attributes moved one place left landed in the environment, and
+  a scope written in the id's place was taken as the id. Both compiled, and the deny they carried was lost. Past the id,
+  call `checkIamAccessWith(engine, subjectId, action, resourceType, { resourceId, scope, environment, attributes })`.
+  `checkIamAccess` with only an id stays as it is; its positional tail still works and is deprecated. A scope inside the
+  environment no longer compiles, and every server integration refuses one at run time with `IAM_VALIDATION_FAILED`,
+  since no grant and no rule on `scope` read it there. If a check starts to fail with that code, move the scope out of
+  the environment and pass it as the scope.
+- fcf6a6f: **An attribute write is refused when the store would not keep the bag as written.** This is a security weakness that
+  6.0.0 has. `engine.admin.setAttributes` and every adapter's `setSubjectAttributes` stored a nested value. The file,
+  Drizzle and Prisma adapters then read the whole bag as corrupt, and the next `setAttributes` merged onto an empty bag, so
+  a deny attribute such as `suspended` was gone. `Infinity` came back as `null`, which turns off a deny on
+  `lockedUntil gt now`. A key set to `undefined` was removed on the SQL, file and Redis adapters, kept its old value on
+  HTTP, and was stored as `undefined` in memory. This affected you if a bag you write holds values from a request or from
+  objects of your own.
+  
+  Now one check runs before every attribute write, in the engine and in each adapter. It refuses a bag that is not plain
+  data, such as a class instance or a `Map`. It refuses a value no store keeps as it is: `undefined`, a `bigint`, a `Date`,
+  a function, a list with a hole, or anything nested deeper than a flat record of scalars. It refuses `NaN`, `Infinity` and
+  `-Infinity`, alone, in a list or in a record. The engine throws `IAM_ENGINE_ATTRIBUTES_PARAM_INVALID` and an adapter
+  throws `IAM_ATTRIBUTES_INVALID`, with `reason` `'not-plain'`, `'not-storable'` or `'not-finite'`, and the `key`. Nothing
+  is written. The same check runs on a grant's `attributes`, in `engine.admin.assignRole` and `assignRoleMany` and in the
+  Drizzle adapter's own `assignRole` and `assignRoleMany`. The engine no longer raises `'too-deep'`: a nested value is
+  `'not-storable'`.
+  
+  **An id, a scope or a request that a SQLite driver reads as other text is refused.** This is a security weakness that
+  6.0.0 has. Node's `node:sqlite` reads a text column only up to its first U+0000. So a grant at `acme\u0000x`, a scope a
+  user could choose such as an org slug, read back as a grant at `acme`, and every check honored it there. A revoke at
+  `acme` missed it. `bun:sqlite` drops a U+FEFF or U+FFFE at the start of a text it binds. So a check for `\uFEFFbob` read
+  the grants and attributes of `bob`, with no write at all. This affected you if you use the Drizzle adapter on one of
+  these drivers and an id or a scope can come from a user. better-sqlite3 keeps such text, and Postgres refuses U+0000.
+  
+  Now the engine refuses text that holds U+0000 or starts with U+FEFF or U+FFFE wherever it refuses half of a surrogate
+  pair. A check whose subject id, `scope` or `resource.id` holds such text is denied before the adapter is asked.
+  `engine.admin` refuses it in a grant's subject id, role id and scope, the scope a move goes to, and the subject id of
+  `setAttributes` and `getAttributes`. `savePolicy` and `saveRole` refuse it at the start of an id or a role's scope, as
+  they already refused U+0000. The Drizzle adapter's own `assignRole` and `assignRoleMany` refuse it, and half of a
+  surrogate pair too. Revokes, deletes and the scope a move starts from still take such text, so what 6.0.0 stored can be
+  removed.
+  
+  A check refused for its subject id now reports `failure: 'input'` to `afterEvaluate`, `onDeny` and `onMetrics`, not
+  `'resolution'`. That holds for half of a surrogate pair too, so an alert on resolution failures no longer fires for a
+  caller who sends a bad id.
+  
+  **A subject with a stored grant that no request can name is denied on every path.** This is a security weakness that
+  6.0.0 has. The memory, file and HTTP stores keep a grant whose role id or scope holds half of a surrogate pair, such as
+  an emoji cut in half. A check with a hook refused such a subject, and one without a hook used the grant, so the same
+  subject was allowed or denied by which path asked. Now loading the subject refuses it, on every path, with
+  `IAM_VALIDATION_FAILED` and an issue that names the grant. Revoke the grant by its exact text and the subject is
+  answered again. When the grant is of a role that a deny targets, such as a ban, grant that role at a well-formed scope,
+  or under a well-formed id that every policy points at, first, since the revoke lifts the ban. The memory and file adapters' own `assignRole` still take such a scope.
+  
+  **A row nested too deep to copy is refused with a code.** On Node a copy of a row nested about 2,200 levels deep
+  overflows the stack, and on Bun JSON does at about 40,000. A policy or role whose `metadata` was nested that deep, a few
+  kB of JSON, made a save throw a bare `RangeError`, so a server's admin route answered 500, not 400. Now a save, an
+  `import`, each adapter's own `savePolicy` and `saveRole`, and a memory adapter seed refuse it with
+  `IAM_VALIDATION_FAILED` and the issue `LIMIT_EXCEEDED` at the value where the nesting starts, such as
+  `rules[0].metadata`. Nothing is written. A row already stored is read as before.
+  
+  **A memory adapter seed nested too deep says so.** The seed's check for lost keys walks 64 steps into a row, about 30
+  condition groups. A row nested deeper threw `IAM_VALIDATION_FAILED` with a message that blamed a getter. It now throws
+  the issue `LIMIT_EXCEEDED` where the walk stopped. No check reads a group that deep, so such a row granted nothing.
+  
+  **Check after you upgrade.** An attribute write that passed before can now be refused. Set a key to `null` to blank it,
+  and write a date as a number or a string. A bag the file, Redis, Drizzle or Prisma adapter reads as
+  `IAM_ATTRIBUTES_CORRUPT` holds a nested value 6.0.0 stored, or a hand edit. If 6.0.0 wrote to it since, its deny
+  attributes were lost: set them again. If not, it still holds them, and a write onto it is refused until it names every
+  key the read refuses, which repairs the bag and keeps the keys that read. Find such bags before the app writes to them:
+  read each subject's attributes and look for that code, as the Drizzle and Prisma pages show. A bag a JSON
+  adapter stored holds `null` where `Infinity` was, so look at `null` in limits and dates such as `lockedUntil`.
+  
+  On SQLite, these find grants that hold U+0000, U+FEFF or U+FFFE. Read the hex, since `node:sqlite` gives back only the
+  part before U+0000, and revoke each by its exact text. A grant `bun:sqlite` was asked to make at `\uFEFFacme` is stored
+  at `acme`, so look for it in your audit log instead.
+  
+  ```sql
+  SELECT hex(subject_id), hex(role_id), hex(scope) FROM iam_assignments
+  WHERE instr(cast(subject_id || role_id || coalesce(scope, '') AS blob), x'00') > 0
+     OR instr(cast(subject_id || role_id || coalesce(scope, '') AS blob), x'efbbbf') > 0
+     OR instr(cast(subject_id || role_id || coalesce(scope, '') AS blob), x'efbfbe') > 0;
+  ```
+  
+  If `onError` reports a subject refused for a grant that is not well-formed, revoke that grant by the text the issue
+  names, after you grant what it held again in well-formed text when it is a ban.
+- 3ca81c1: **The memory, file, HTTP and Redis adapters refuse an option they do not know.** This is a security weakness that 6.0.0
+  has. A misspelt option was dropped without a word: a memory seed under `polices` or `attribute` never stored the deny
+  policies or the bans, and a Redis tenant adapter given `prefix` for `keyPrefix` read and wrote the root's keys. Each
+  option is now read by name, a getter of a class included, and an unknown one throws `IAM_ENGINE_INVALID_CONFIG` with
+  the option as `field` and the nearest known one as `nearest`. A seed of `null` is refused too. An app must fix a
+  misspelt option and drop any extra key it passes.
+  
+  **The memory adapter's seed refuses a record or a bag it would drop.** This is a security weakness that 6.0.0 has. An
+  `assignments` or `attributes` record, or a bag inside it, that was a `Map`, a class or built with `Object.create` lost
+  its entries with no error, so a seeded ban was gone, while `setSubjectAttributes` refused the same bag. The two records
+  must now be plain objects, and each bag gets the check `setSubjectAttributes` runs, so a nested value or a function in a
+  seeded bag throws `IAM_ATTRIBUTES_INVALID`. A test that seeds such a bag must seed a flat one, or stub
+  `getSubjectAttributes`.
+  
+  **The HTTP adapter refuses headers it would drop or leak.** This is a security weakness that 6.0.0 has. It spread its
+  `headers`, so a token in a `Headers` object, a `Map`, a getter or an inherited field was never sent and every check
+  denied with nothing pointing at the headers. A value with a line break inside, such as a wrapped Basic value, was quoted
+  whole by Node's fetch into the error, which reached `healthCheck().lastError` and `onError`. `headers`, and what a
+  `headers` function returns, must now be a plain object of text whose names are HTTP tokens and whose values hold no line
+  break, control character or character above U+00FF, or the adapter throws `IAM_HTTP_OPTION_INVALID` with `field`
+  `headers` and sends nothing. Space and line breaks at either end are still taken off, as fetch does. A fetch error that
+  quotes a header value is refused the same way, with the value taken out, and one the adapter cannot read all the way
+  through is reported as a cleaned copy. An app that builds headers in a `Headers` object or a `Map` must pass a plain
+  object.
+  
+  **An HTTP write has one deadline across all its tries.** This is a security weakness that 6.0.0 has. Each retry got a
+  fresh `timeoutMs`, and a `headers` function that hung was not timed, so a grant the engine had already reported as timed
+  out could reach the store after the caller's revoke, and the revoked grant stayed. A write now ends at `timeoutMs` from
+  its start, the clock is checked again after `headers` returns and before each try, and the backoff ends when the caller
+  stops waiting. With `timeoutMs: 0` a write is tried once; reads are retried as before. An app that relied on write
+  retries must set a `timeoutMs` above zero.
+  
+  **The HTTP circuit breaker runs on a steady clock and a hung probe no longer holds it.** This is a weakness that 6.0.0
+  has. The cooldown ran on the wall clock, so a clock stepped back kept the breaker open and every check denied. With
+  `timeoutMs: 0` a half-open probe that never answered held the breaker, and every check was refused as half-open busy. A
+  probe still running after one cooldown now counts as failed, and its late answer is ignored. Nothing to change.
+  
+  **The HTTP adapter takes an answer of exactly 4 MiB and an `allowedHosts` entry with the default port.** This is a
+  weakness that 6.0.0 has. An answer of exactly 4 MiB was refused, though the docs say only one over 4 MiB is, and an entry
+  such as `host:443` never matched, so construction refused its own host. Nothing to change.
+  
+  **The HTTP adapter measures a revoke URL as fetch sends it and echoes no dotted id.** This is a weakness that 6.0.0 does
+  not have. The 8 KiB guard counted an apostrophe or a CJK character in a scope by its length before encoding, so a grant
+  it accepted could need a revoke URL of about 10 KiB that a default nginx refuses. An all-dots id is now refused with its
+  `length` in the error, not the id itself; this part 6.0.0 has. A grant over the limit is refused when it is made.
+  
+  **A file store saved with a byte-order mark is read.** This is a weakness that 6.0.0 has. A store saved by an editor
+  that adds a BOM was refused as `IAM_FILE_STORE_CORRUPT`, so every check denied, with a message about an invisible
+  character. One leading BOM is now taken off, and a store that is still no JSON says a BOM or UTF-16 can be the cause.
+  Nothing to change.
+  
+  **A stored row that gives a key twice is refused.** This is a security weakness that 6.0.0 has. In a hand-edited file
+  store a second `"alice"` under `assignments` replaced the first without a report, so a grant appended below an old
+  suspension lifted it, and the next write erased the lost entry from disk. A file store with a key given twice now throws
+  `IAM_FILE_STORE_CORRUPT` (`reason: 'parse-failed'`, `got: 'duplicate key'`), and a Redis policy, role or attribute
+  blob that does is read as unreadable. An app must remove the duplicate by hand.
+  
+  **A file store key the adapter does not keep is refused.** This is a security weakness that 6.0.0 has. An assignment
+  entry with another key, such as `expiresAt` or a misspelt `Scope`, loaded as a grant at no scope that never ends, and the
+  next write erased the key. Such an entry is now a corrupt row, and a top-level key the store does not hold throws
+  `IAM_FILE_STORE_CORRUPT` (`got: 'unknown key'`). A store with a `$schema` key or notes of its own must drop them.
+  
+  **A partial attribute write onto a bag that does not read is refused.** This is a security weakness that 6.0.0 has. In
+  the file and Redis adapters a write of any key onto a corrupt bag, such as a nested value 6.0.0 stored or a hand edit,
+  merged onto `{}`, so keys such as `suspended` were dropped and a suspended user was let in. Such a write now throws,
+  unless it names every key that does not read, which repairs the bag. A bag that is no object, gives a key twice or does
+  not parse must be repaired by hand.
+  
+  **Redis merges attributes in one compare-and-set script.** This is a security weakness that 6.0.0 has.
+  `setSubjectAttributes` read, merged and wrote in separate commands, so a suspension written meanwhile, even by a Lua
+  script as redis.mdx advised, was overwritten. With `eval`, the merge now writes only if the blob is still the one it
+  read, and tries again up to five times. Without `eval`, or when the server refuses it, the adapter reads again just
+  before its write and warns once that the race is open until restart. Give the client `eval` and its Redis user `+eval`.
+  
+  **A Redis `keyPrefix` with `assignments:` in it is refused.** This is a security weakness that 6.0.0 has. An adapter at
+  `iam:` sweeps `iam:assignments:*` when it deletes a role, so a tenant adapter at `iam:assignments:` lost its grants of a
+  role with the same id to the root's `deleteRole`. Such a prefix now throws `IAM_ENGINE_INVALID_CONFIG` with `field`
+  `keyPrefix`. A tenant named `assignments` needs another id or another prefix.
+  
+  **A file store that is gone after it was read is refused.** This is a security weakness that 6.0.0 does not have. A
+  store replaced by `rm` then `cp` read as empty in the gap, so a policy list cached then held no deny policies beside the
+  cached roles, and a suspended user was let in for a `cacheTTL`. Once the adapter has read the file, a missing file throws
+  `IAM_FILE_READ_FAILED` with `code` `ENOENT` until it is back. A deploy must replace the store by a rename, never by
+  removing it first.
+  
+  **The file adapter keeps its store's folder and links in place.** This is a security weakness that 6.0.0 has. The
+  folder its first write made was 0777 under umask 0, so another local user could replace the store; it is now made 0700.
+  A store path that was a link to a file became a plain file at the first write, so the next deploy of the linked file
+  brought back every revoked grant; a write now goes through the link to its target. A `rootDir` not made yet under a
+  linked folder, such as `/var` on macOS, refused every write until restart; it now resolves the nearest folder that is
+  there. An app that needs the store's folder open to others must set its mode itself.
+  
+  **Two file adapters over one store spelled two ways share one state.** This is a security weakness that 6.0.0 does not
+  have. Adapters in one process share a store's state, but by the path as written, so a link, a case-insensitive volume or
+  `//` gave two states and two queues, and one's write could put back a grant the other revoked. They are now matched by
+  the file's resolved path, found again until the file is there and at each write. A file store must still have one
+  writing process.
+  
+  **The file store is indented only near its top.** This is a weakness that 6.0.0 has. On Bun a role or policy whose
+  metadata was nested 30,000 levels deep was saved, and the indented JSON made the file 1.8 GB. Indentation now stops at
+  depth 12; an ordinary store is written byte for byte as before. Nothing to change.
+  
+  **Copy and JSON errors from another realm are refused as rows, not thrown.** This is a weakness that 6.0.0 has in
+  another form: it answered 500 for a too-deep row on every runtime. On the edge runtime the error came from another realm,
+  so `instanceof RangeError` failed and the admin handlers answered 500, not the coded 400 of a refused row. Nothing to
+  change.
+  
+  **SQL saves refuse whole numbers from 2^63 up to 1e21.** This is a weakness that 6.0.0 does not have. Such a number
+  whose digits end in zeros, such as `1e20`, passed the check that MySQL's JSON column and Prisma's query engine keep a
+  number as written, though they keep it as no 64-bit integer. A policy or role holding one is now refused. An app must
+  store such a number as text.
+  
+  **An adapter `onPolicyError` whose promise rejects is logged.** This is a weakness that 6.0.0 has. A handler that
+  returned a rejected promise, as an arrow that returns a pager client's promise does, left a rejection nobody handled,
+  which ends the process on Node and Deno. The rejection is now logged with `console.error`. Nothing to change.
+- 2a7aa92: **A batch that gives one subject more than one role is written whole, or refused.** This is a security weakness that
+  6.0.0 has. Where the adapter has no one-statement batch form, `assignRoles`, `revokeRoles` and `moveRoleScopes` wrote
+  one row after another, and a check between two rows saw the batch half done: a grant written before the ban beside it,
+  or a ban revoked before the grant beside it, allowed what neither end allows. Outside `withTransaction`, such a batch is
+  now refused before any write with `IAM_ENGINE_BATCH_NOT_ATOMIC` naming the subject, or, for `moveRoleScopes`, with
+  `IAM_ENGINE_SCOPE_MOVE_FAILED` and reason `'not-atomic'`. Subjects are compared without case or accents, so `alice` and
+  `ALICE` count as one. Rows for different subjects, and one role at several scopes, are written as before. Drizzle now
+  runs `assignRoleMany` and `revokeRoleMany` in one transaction of its own, a savepoint inside yours; on SQLite and on
+  drivers that open none, such as neon-http and the Postgres proxy, it refuses such a batch in more than one statement,
+  and on MySQL with no transaction it refuses any batch of more than one row. Prisma refuses such a batch where it cannot
+  open an interactive transaction. If you send such batches, run them in `withTransaction`, or make one call per role.
+  
+  **Drizzle's grant batch, now in a transaction of its own, keeps no grant of a role deleted while it ran.** 6.0.0 reads
+  the roles again after its writes, and this keeps that. Inside its own transaction the batch now reads each role with `FOR SHARE` on Postgres and `FOR
+  UPDATE` on MySQL, so a concurrent `deleteRole` waits for the commit and takes the batch's grants, and it reads the roles
+  again after the commit. On MySQL two batches over one role now wait for each other. On MySQL, a batch refused after its
+  commit can leave its grants of roles still stored, as MySQL cannot tell them from another writer's.
+  
+  **The engine's own scope move grants at the new scope before it revokes the old one.** This is a security weakness that
+  6.0.0 has. For an adapter with no `updateAssignmentScope`, a move revoked first, so a ban was held at neither scope for a
+  moment, and a revoke that landed but timed out threw before the grant was written. Every new grant is now written
+  first, then every old one taken. A move between two spellings of one scope, which a store that ignores case may take
+  for one row, is refused outside `withTransaction` with reason `'not-atomic'`. A failed add takes back the adds before it
+  (`'restored'`). After any other failure nothing more is written, and the error's `unsettled` lists every move not done,
+  one held at neither scope with `heldAtNeither: true`: give that grant again by hand. A move batch whose role is not
+  stored is refused before any row moves, on Redis too.
+  
+  **A batch row, a grant option or a revoke option the engine cannot read is refused.** This is a security weakness that
+  6.0.0 has. A window beside the triple instead of under `opts`, or a misspelt `expireAt`, was dropped and the grant never
+  expired; a misspelt `toScope` moved a grant to no scope, and a misspelt revoke `scope` took the role at every scope.
+  These now throw `IAM_VALIDATION_FAILED` before any write, naming the field. A `null` row throws `IAM_ENGINE_PARAM_INVALID`
+  instead of a `TypeError`, and `invalidateSubjects('alice')` with a bare string is refused, where it cleared `a`, `l`, `i`,
+  `c` and `e`. Fix any batch that puts `startsAt`, `expiresAt` or `attributes` beside the triple.
+  
+  **A grant whose end has already passed is refused.** This is a security weakness that 6.0.0 has. Drizzle stored it and
+  reported it assigned, so a ban given with a past `expiresAt` did nothing. It now throws `IAM_ASSIGN_OPTIONS_UNSUPPORTED`
+  naming `expiresAt` on every adapter.
+  
+  **An import reads its options and the store's answers before it writes.** This is a security weakness that 6.0.0 has.
+  A mode such as `'Replace'` ran as a merge and kept every row the snapshot dropped, and a `listRoles` answered as `null`
+  read as an empty store, so a replace deleted nothing. Both now stop the import before any write. A merge with
+  `keepOrder: true` that would move a stored policy is refused outside `withTransaction` with
+  `IAM_ENGINE_IMPORT_ORDER_NEEDS_TRANSACTION`, where it neither moved it nor refused. A moved policy whose delete fails is
+  saved back, so a deny cannot vanish. Each import event carries the time its write completed. The `keepOrder` docs now
+  say a store a first-applicable engine reads must be imported by that engine, or with `keepOrder: true`, in a
+  transaction.
+  
+  **The adapter's write checks are bounded by `adapterTimeoutMs`.** This is a weakness that 6.0.0 has: an
+  `assertWritableId`, `assertWritableRow` or `assertWritableGrant` that never answered hung the admin write.
+  
+  **`onMutation` is read when an event is sent, and a nested transaction's events reach it.** This is a weakness that
+  6.0.0 has. A hook added after the first read of `engine.admin` never heard a direct write, a hook that is a class method
+  lost its `this`, and a nested `withTransaction` kept its events where only its own flush sent them. A nested
+  transaction now hands its events, cache clears and publishes to the one it is in, and only the outermost flush, after
+  your commit, sends them; a nested discard takes them back, and an outer flush logs a nested pending left unresolved.
+  The transaction engine's `explain` works when taken off its object.
+  
+  **A revoke's event says whether it removed a grant, where the adapter can tell.** This is a weakness that 6.0.0 has. A
+  revoke that removed nothing sent `role.revoked` as if it had. Where the adapter has `revokeRoleMany`, `revokeRole` now
+  goes through it, and the event carries `changed`.
+  
+  **A subject's attribute bag is capped after the merge.** This is a weakness that 6.0.0 has. The 256-key cap counted one
+  call, and calls of new keys grew the bag without bound. A call that adds keys past 256 to the stored bag is now refused;
+  writes and clears of keys the bag holds always land, and a bag the store reads as corrupt can be written over. This
+  costs one read per `setAttributes`.
+  
+  **`withTransaction` warns that one shared connection takes in other requests.** On one shared SQLite connection,
+  another request's rollback undoes your writes and other reads see the open transaction. The JSDoc now says so; give each
+  transaction a connection of its own.
+  
+  The adapter interface now says a batch method and `updateAssignmentScope` must be all or nothing to a reader, and that
+  an adapter that cannot promise that leaves the method out or refuses such a batch.
+- 9e6cc71: **A Redis invalidator shared by the engines no longer goes deaf when one is let go of while its subscribe is on the
+  wire.** This is a security weakness that 6.0.0 does not have in this form. The invalidator released what such a
+  subscribe added once its answer came, but the next engine's SUBSCRIBE had gone out before that UNSUBSCRIBE, and Redis
+  applies commands in the order they are sent. The connection was left hearing nothing while the invalidator said it was
+  subscribed, and every revoke after was missed until another SUBSCRIBE on the connection. The next subscribe now waits
+  until the late release is answered. With one invalidator per engine on one `sub` connection, which 6.0.0 has too, the
+  client wrapper must count a handler from when its SUBSCRIBE is sent, not from its answer, and undo the count if it is
+  refused. `IPubSubLike.unsubscribe` says so now; update a wrapper copied from the invalidator page.
+  
+  **A subject or role list loaded across a sleep of the host is kept no longer than one `cacheTTL` after its read began.**
+  This is a security weakness that 6.0.0 has. A laptop's lid or a paused VM stops the steady clock on some platforms (Bun
+  on macOS, Node on Linux) while the wall clock goes on, so a read begun before the sleep and answered after it was kept
+  a full `cacheTTL` from the wake, and a revoke a peer made during the sleep was honored past that bound. The entry is now
+  capped on the wall clock too. Nothing to change.
+  
+  **`IamLRUCache.set` stores nothing for a `notAfter` of `NaN` or `-Infinity`.** This is a security weakness that 6.0.0
+  has. Such a bound names no moment the value holds until, and it was read as no bound, so a derived entry whose source
+  failed to say when it ends was kept for the full TTL. It now stores nothing and drops what was there. `Infinity` is
+  still no bound. Nothing to change unless you call `set` with such a value on purpose.
+  
+  **`preload({ validator: true })` checks the stored roles against each other.** This is a security weakness that 6.0.0
+  has. Each role was checked alone, so a parent misspelt in `inherits`, one id stored twice, or a chain longer than the
+  engine follows passed the boot check, and a deny aimed at the parent reached no holder of the child. Such a store now
+  fails `IAM_ENGINE_PRELOAD_VALIDATION_FAILED`, naming each role. Fix the rows it names. A preload that passes also names,
+  in one console warning, the stored rows the validator warns about, such as an IP rule a deny may miss.
+  
+  **`authorize()` closes the scoped grants of a subject it is handed when the request names no scope.** `can()` closes a
+  loaded subject's scoped grants over `inherits` whether or not there is a scope, and `authorize()` did only with one, so
+  a condition that reads a grant by its place, as `subject.scopedRoles.1.role`, answered one way in each. A deny on an
+  inherited grant fired in `can()` and not in `authorize()`. Both now lay the grants out alike. Such a check costs a copy
+  of the grant list in `authorize()`, as it does with a scope.
+  
+  **An inbound invalidation is read once.** This is a weakness that 6.0.0 has. The engine read `kind` once to check an
+  event and again to apply it, so an event whose `kind` answered another kind the second time was applied as nothing,
+  though an event the engine cannot place drops every cache. The event is now read once into the engine's own and
+  applied as read. The once-per-reason warning about such events now keeps at most 64 reasons, cuts the sender's text
+  short, and then says the rest are not reported, as a sender that made up a new kind each time grew it for good.
+  
+  **The engine that publishes an invalidation skips its own echo.** The Redis invalidator hands what an engine publishes
+  to every engine on it, so that engines sharing it hear each other, the publisher included. The publisher had cleared its
+  caches already, so it cleared them again: for a role, with the role list gone, every cached subject, and the compiled
+  table again. It now passes over the event it is publishing. Nothing to change.
+  
+  **`createIamRedisInvalidator` refuses options it cannot use.** This is a weakness that 6.0.0 has. A key it does not
+  know was ignored, so `tenantID` or `chanel` put the node on a channel where it heard no peer's revoke. `tenantId: null`
+  moved it to the `tenant:null` channel, a `secret` that is not text made every publish fail, and a hook that is not a
+  function swallowed the warning it replaced, while `healthCheck()` said ok. These now throw `IAM_ENGINE_INVALID_CONFIG`
+  (with `nearest` for a misspelt key), and a `tenantId` that is not text throws `IAM_REDIS_INVALIDATOR_TENANT_ID_INVALID`.
+  Each option is read once, a getter of a class included. Fix the option the error names, and leave `tenantId` out
+  rather than pass `null`.
+  
+  **A Redis invalidator hook whose promise rejects no longer ends the process.** This is a weakness that 6.0.0 has. The
+  hooks are typed to return nothing, which an async function does too, and the docs' samples return the alert client's
+  promise. A rejection of `onMessageDropped`, `onPublishError` or `onSubscribeError` was left unhandled, which ends the
+  process on Node and Deno. It is now logged with `console.error`.
+  
+  **The Redis invalidator reports dropped messages per reason, and counts each.** This is a weakness that 6.0.0 has. One
+  60 s window per kind counted every reason, so junk on the channel hid a real drop of another reason, a half-done secret
+  rotation or a clock out of step, and the count a window held was lost when no drop came after it. Each reason now has
+  its own window: its first drop is reported at once, and those that follow within 60 s in one report when the window
+  closes. `onMessageDropped` may now be called once more per window, and each call stands for one drop plus `suppressed`,
+  so `1 + suppressed` summed over the calls counts every drop. Past 32 reasons of one kind, the rest share one window.
+  
+  **`healthCheck()` says when the engine's invalidator was released.** An engine released with `dispose()` hears no
+  peer's revoke and publishes none, yet answers checks, and its health report looked the same as before. It now reports
+  `invalidator: { subscribed: false }` until `setInvalidator` attaches another or detaches it. Call `dispose()` only once
+  the server takes no more requests, as in `process.once('SIGTERM', () => server.close(() => { engine.dispose();
+  process.exit(0) }))`.
+  
+  **`healthCheck()` runs where there is no `performance` clock.** This is a weakness that 6.0.0 has. It read
+  `performance.now()` bare and threw where there is none, as in Next 14.0's middleware. It now falls back to the wall
+  clock there.
+  
+  **The engine warns once when a resource hides attributes from the conditions.** The conditions read
+  `resource.attributes`, so an attribute put beside `type`, or a bag nested under `attributes`, read as absent, and a deny
+  on it never fired, which 6.0.0 has too. The engine now warns once per engine of each. Move the attribute under
+  `attributes`, or hand over the bag itself.
+- 88b4d31: **`IamAccessClient.fromServer` refuses a redirect and a body that is no permission map.** 6.0.0 has this. fetch
+  followed a redirect, so a signed-out session sent to the sign-in page got that page: its HTML threw a bare
+  `SyntaxError`, and a JSON body that is no map, such as `{ user: null }`, gave a client that denied everything without
+  a word. fromServer now asks fetch not to follow a redirect, unless the caller sets `redirect` itself, and answers a
+  3xx, a browser's `opaqueredirect`, a body that does not parse and one that is not a JSON object of `true` and `false`
+  values with `IAM_CLIENT_PERMISSIONS_FETCH_FAILED`, as it answers a non-2xx status. An app whose endpoint redirects on
+  purpose must pass `redirect: 'follow'`.
+  
+  **The devtools Subjects panel saves only the attributes you changed.** This is a security weakness that 6.0.0 has. A
+  save sent every key of the JSON box, which holds every key it loaded, so it wrote those back over what another writer
+  stored since: a ban set after the load was lifted by a save meant to change the team, and with an HTTP adapter in
+  development that is the real store. A save now sends only the keys whose value differs from what was loaded, and
+  writes nothing when no key changed. No app change is needed.
+  
+  **Vue's `usePermissions` loading map is frozen.** 6.0.0 has this. One map was shown while each load ran and after a
+  failed one, and a key written into it read as granted during every later load, the next user's included. It is frozen
+  now, as React's is. No app change is needed; an app that wrote into it gets a `TypeError`.
+  
+  **A late Vue `update()` can be held to the subject it was fetched for.** Under a source `provideAccess` follows, an
+  `update()` that landed after the source moved to another subject applied in full to that subject until the source ran
+  again. 6.0.0 does not follow a source. The state now has `revision()`: read it when a fetch starts and hand it to
+  `update(map, revision)`. A map from an earlier revision only narrows what the source grants, so its revokes hold and it
+  grants nothing. An app that calls `update()` under a followed source should pass the revision.
+  
+  **The devtools flow log and trace tree render nothing under `NODE_ENV=production`.** This is a security weakness that
+  6.0.0 has. They take a recorder or a result, and no engine, so they carried no devtools guard: server-rendered in
+  production, the flow panel wrote every recorded subject id, action and resource id into the HTML. `IamFlowPanel`,
+  `IamTraceTree` and their v2 forms now render nothing there. No app change is needed.
+  
+  **React's map outside an `AccessProvider` is frozen.** 6.0.0 has this. Every render outside a provider, each server
+  request's included, reads the context's one default value, and its map was a plain object, so a key written into it
+  in one request read as granted in every later one, by whatever reads the map itself, as `createIamPermissionChecker`
+  does. It is the frozen empty map now. No app change is needed.
+  
+  **A scope shared by a batch of permission keys is escaped once.** 6.0.0 has this cost. `permissions()` builds a key for
+  each check, and a scope holding a `:` or a `\` was escaped again for every one, a copy as long as the scope each time.
+  The key builder now keeps the last scope it had to escape. No app change is needed.
+- 8d78da8: **The adapter compliance suite checks grant windows and attributes on every grant path.** This is a security weakness
+  that 6.0.0 has. The window clauses granted with no scope only, and no scope move or batch grant ever carried a window or
+  attributes. A custom adapter that filtered windows on its unscoped read alone, moved a grant as a delete and an insert
+  of the bare triple, or wrote a batch without each row's options passed both suites. An ended scoped grant then kept
+  granting, and a moved or batch-granted grant came back permanent and without its attributes. The window and attribute
+  clauses now run unscoped and at a scope. A move must keep the grant's window and attributes, and `assignRoleMany` and
+  `admin.assignRoles` must honour each row's options or refuse the batch by name. The `IamAdapter` JSDoc now says both
+  subject reads answer only grants live at a clock read before the query, and that a move keeps the window and
+  attributes. The shipped adapters already pass. An app with its own adapter must copy `compliance.ts`,
+  `engine-capability.ts` and `optional-support.ts` again and run them; `engine-capability.ts` now imports
+  `./compliance`, so keep that import relative.
+  
+  **A revoke with no scope removes the role at every scope, and the contract says so.** This is a security weakness that
+  6.0.0 has. The JSDoc of `revokeRole` and `revokeRoleMany`, which the skill points an author to, never said it, and the
+  suite's `revokeRoleMany` and `admin.revokeRoles` clauses revoked with no scope only from a subject who held the role
+  unscoped. An adapter that took only the unscoped row passed, and an offboarding revoke left every org grant while it
+  reported the row applied. Both JSDocs now state the rule, and both clauses give the subject the role at a scope too
+  and expect it gone.
+  
+  **The suite reads roles and policies back whole after a second write, and checks that a deleted role stays deleted.**
+  This is a security weakness that 6.0.0 has. The upsert clause compared only the name, and the delete clauses read only
+  the adapter's own `getRole` and grants. An adapter whose second save kept the old inherits, permissions or rules, whose
+  rules table was keyed on the rule id alone, whose role list still held a deleted role, whose lists sat behind a cache
+  its writes never cleared, or that hid a deleted role's grants with a join instead of deleting them, passed. Taking
+  access away then did nothing, and saving a deleted role's id again gave it back to every former holder. A new clause
+  compares `getRole`, `getPolicy`, `listRoles` and `listPolicies` whole after each save and delete, and another saves a
+  deleted role again and expects nobody to hold it.
+  
+  **The suite lists more than one page of policies and roles.** This is a security weakness that 6.0.0 has. Its stores
+  never held more than three rows, so an adapter that read only the first page of a driver that pages by 1,000, as
+  PostgREST does by default, passed, and a deny saved after the thousandth policy was dropped without an error. A new
+  clause saves 1,001 policies and 1,001 roles and expects every id back. Against a remote store it makes 2,002 writes.
+  
+  **The suite uses ids that share a prefix.** This is a security weakness that 6.0.0 has. No two ids began with one
+  another, so a scoped revoke or a subject read that matched by prefix passed, and lifting a ban at `org-1` lifted it at
+  `org-10` too. The scoped revoke clause now also holds the grant at `org-10` and expects it kept, and the isolation
+  clauses use `user-1` and `user-10`.
+  
+  **The suite checks that an attribute write replaces a list or a record whole.** This is a security weakness that 6.0.0
+  has. Its merge clauses wrote plain values only, so an adapter that merged deeply, as lodash `merge` or a dotted MongoDB
+  `$set` path does, passed, and taking a group out of a list attribute kept it.
+  
+  **The suite checks that a grant at the `'*'` scope is refused.** 6.0.0's suite has the same gap. The custom adapter
+  page said the suite asserts all six refusals, but no clause granted at `'*'`, so an adapter that stored such a grant and
+  reported success passed. `engine.admin` refuses `'*'` itself, so only a direct adapter write got there. A new clause
+  expects `IAM_SCOPE_INVALID` with reason `wildcard-on-grant`, and no grant stored.
+  
+  **The suite can run each write against a store that fails.** This is a security weakness that 6.0.0 has. No clause
+  could make the store fail, so an adapter whose revoke caught the store's error and resolved passed, and
+  `admin.revokeRole` reported the grant revoked while it kept working. `runAdapterCompliance` takes a new `failingStore`
+  option, a factory for an adapter whose store fails one named write, and then expects each write to reject there and
+  resolve on a working store. An app with its own adapter should pass it.
+  
+  The `IamAdapter` JSDoc also says that a batch row's window and attributes go under `opts`, that a move onto a grant
+  held on other terms throws `IAM_ASSIGN_GRANT_HELD`, and that the grant boundary names a bound that passed just before
+  the clock. Nothing to change for these.
+- 54c74f7: **A `matches` pattern with any modifier group that names `i` is refused.** This is a security weakness that 6.0.0 has.
+  Runtimes do not agree on such a group. Deno, and Node 25 once it has compiled about 17,000 patterns, read even a group
+  of one branch, such as `^(?i:admin)$`, with the case told apart, so a deny on it was skipped for `ADMIN` there and not
+  elsewhere. Past ASCII each runtime folds case by its own Unicode tables: Bun 1.4 lacks five letter pairs of Unicode 16,
+  so a deny on `(?i:[\u0180-\u024f])` skipped some letters on Bun only. One group per branch is misread the same way.
+  Now the guard and `validatePolicy`
+  refuse every `(?i:`, `(?is:` or `(?-i:` group with `ERR_REGEX_CATASTROPHIC`, and the reason says to write both cases
+  out, as `^[Aa][Dd][Mm][Ii][Nn]$`. A stored row that holds one is still read, and the condition is Indeterminate, so a
+  deny on it denies every request it targets and an allow on it grants nothing. Search your `matches` patterns for
+  `(?i`, `(?is` and `(?-i` and write the cases out.
+  
+  **The reason given for a `^` after a part now names a rewrite that means the same.** This is a weakness that 6.0.0
+  has. The guard refuses a pattern such as `a?^b`, and its reason said to write the `^` first. That gives `^a?b`, which
+  also matches `ab`, so an allow pattern rewritten as told let in more than it did: `(?:www\.)?^example\.com$` became one
+  that matches `www.example.com`. The reason now says the pattern matches only where that part reads nothing, so `a?^b`
+  means `^b`. If you rewrote a refused pattern this way, check that it matches what you meant.
+  
+  **A pattern that repeats a group a round of which can read nothing is weighed for Bun.** This is a security weakness
+  that 6.0.0 has. JavaScriptCore takes about 8 times V8's time for each step of a pattern such as
+  `(?:a?){6}[a-z]+[a-z]$`, so one such stored pattern cost Bun 1.0 to 1.2 seconds of CPU a check on a value of 2,048
+  characters, against 0.15 seconds on Node. The guard now counts each step of such a pattern 8 times, and refuses one that
+  goes past its limit with `ERR_REGEX_CATASTROPHIC` and a reason that says to write `a{0,6}` or spell the rounds out. It
+  is asked after every check 6.0.0 made, so a stored row that holds one is still read, and the condition is
+  Indeterminate. Write such a group out as its rounds, as `a?a?a?a?a?a?`.
+  
+  **A `matches` pattern is judged before the field is read.** This is a security weakness that 6.0.0 has. The operator
+  checked that the field was text first, so a field that was missing or `null` answered `false` before the pattern was
+  judged. A stored deny with a pattern the guard refuses, or one that does not compile, was skipped for a subject without
+  the field, a `none` that held it let that subject in, and the broken row was never reported for them. Now such a rule
+  is Indeterminate on every request. A pattern the guard accepts still answers `false` for a missing field. Fix any
+  pattern `validatePolicy` refuses.
+  
+  **A field that is `NaN` is refused by every operator that compares it.** This is a security weakness that 6.0.0 has.
+  `NaN` equals nothing, so `eq`, `neq`, `in` and `nin` answered as if it were any other number not in the list, and a
+  list field that held `NaN` passed `in`, `nin`, `contains`, `not_contains`, `subset_of` and `superset_of` the same way.
+  A weekday helper gives `NaN` for an Invalid Date, so a deny on `environment.dayOfWeek in [0, 6]` was skipped for it,
+  though `gt`, `lt`, `before` and `after` already refused such a field. Now each of these throws
+  `IAM_CONDITION_OPERAND_TYPE`, so the rule is Indeterminate. Make sure the numbers you put on a request are numbers.
+  
+  **A list the request hands a set operator may not hold text over 16,383 characters.** This is a security weakness
+  that 6.0.0 has. V8 hashes no more of a text than that, so `in`, `nin`, `subset_of` and `superset_of`, which compare
+  two long lists through a `Set`, put every longer text of one length in one place. On Node a `superset_of` over 2,048
+  labels of 16,384 characters, from a 32 MiB body, took 1.7 seconds a check. Now these four throw
+  `IAM_CONDITION_OPERAND_TYPE` for a list field, or a list a `$` reference brings, that holds such a text. A list written
+  in the rule is yours and is still compared. If your requests carry such long texts in lists, shorten or hash them.
+  
+  **A path that finds nothing below a `Map`, a `Set`, a promise or another built-in that keeps its data inside is
+  refused.** This is a security weakness that 6.0.0 has. A `Map`, `WeakMap`, `Set`, `WeakSet`, promise,
+  `URLSearchParams`, `Headers`, `FormData` or `Date` holds its data where no key reads it, so a path below one read as
+  missing, and a deny on `resource.attributes.meta.locked` was skipped for a `meta` handed over as a `Map`. Now such a
+  path throws `IAM_VALIDATION_FAILED` with `kind: 'request'`, naming what to pass instead, as a path below text already
+  did. A field the object holds as its own, or a getter of its class, such as `size`, is still read. Pass a plain object,
+  as `Object.fromEntries()` gives, and await a promise before the check.
+  
+  **`iamEvalCondition` and `iamEvalConditionGroup` read the request as the engine does.** This is a security weakness
+  that 6.0.0 has. They read the request as it was handed over, so one with no `environment`, an empty one or
+  `now: null` made a deny on `environment.now after ...` read nothing and skip, and a pipeline of an app's own built on
+  them opened an expired share link. A bag the engine refuses, such as a list, read as one with no fields. Now both set
+  `environment.now` to the current time when the request holds none, as the engine and `iamEvaluate` do, and throw
+  `IAM_VALIDATION_FAILED` for a request the engine refuses. A pinned `now` is kept.
+  
+  **The fix the engine names for a role id or a grant that is not well-formed text keeps a ban on.** 6.0.0 does not have
+  this: it is new in 6.1.0, which refuses such rows. A store deletes a role with its grants. The message said to save the
+  role under a well-formed id and delete the old one, or to revoke such a grant by its exact text, and done in that order
+  a ban role was lifted for good on the file store, with nothing left to say who held it. Now the message for a role id
+  says to save the role under a new id, grant that id to every holder of the old one, point the policies at it, and only
+  then delete the old one, and the message for a grant says to grant it again with well-formed text first. Follow that
+  order.
+  
+  **A `matches` pattern is judged once, however its policy is reloaded or read.** The guard takes up to tens of
+  milliseconds over a pattern, and judged it again wherever a new object held it. A reload hands the engine new rows, so
+  with more patterns than one cache holds, each rebuild of the table judged every pattern again, about a second for a
+  policy of 1,300. And a condition kept its compiled pattern for one cache only, so two engines over the same rows, or
+  `explain()` between checks, compiled every pattern again on each turn: 88 ms a check for 1,000 patterns, against
+  0.2 ms. 6.0.0 paid this on every check. Now the guard keeps its verdict by the text of the pattern for the first 4,096
+  patterns met, and a condition keeps its compiled pattern for up to four caches. `iamClearRegexCache()` clears both.
+  Nothing to change.
+- ab03904: **With a hook wired that is handed the request, the engine reads one plain copy of it, made at the call, with every
+  key it holds.** This is a security weakness that 6.0.0 has. The copy a hook was handed, and the one `explain()` and the
+  development interpreter read, left out a key that is not enumerable, as `Object.defineProperty` makes one, so a deny
+  that read such a key never fired. With no hook wired, `authorize()` also dropped such a `scope` or environment key when
+  it set the clock, and in development mode a role permission's condition with such a key was read without it, so the
+  check was denied as a disagreement between the table and the interpreter. And the engine copied the request only for
+  `beforeEvaluate`. The other hooks were handed the caller's own objects, so a hook that redacted the request in place
+  changed the caller's objects and the next check that reused them. `permissions()` handed the caller's environment and
+  attributes to the hooks when the subject could not be loaded, read the clock and spread the environment once per check,
+  and handed a `beforeEvaluate` wired during the batch the cached subject. Now, with `beforeEvaluate`, `afterEvaluate`,
+  `onDeny` or `onError` wired, `authorize()`, `can()`, `check()` and `permissions()` copy the request before their first
+  await, each field read once and every own key kept, and every hook is handed that copy or one of its own. `explain()`
+  always copies. The copy keeps a field of a list other than its items, as `tags.owner`. A list of a class, as a subclass
+  of `Array` makes, or one from another realm, is copied into a new list with what its getters answer, so a deny on one
+  applies and a hook's write to it reaches neither the caller nor the cached subject. Such a list whose class holds a
+  field that is a value, which a condition cannot read, is refused with `IAM_VALIDATION_FAILED`. A list with holes is
+  copied by the items it holds, where one of length `2 ** 32 - 1` cost seconds with a hook wired. A request whose
+  environment or attributes are nested more than 1,024 levels deep, or hold a getter that throws, is refused with
+  `IAM_VALIDATION_FAILED` where the copy ran out of stack. The copy does not call a getter named `then`, as an extractor's
+  answer may hold, which would read it once more after the code that awaited the answer read it; a condition that reads
+  such a `then` is refused with `IAM_VALIDATION_FAILED`, so the check is denied. A batch reads one clock. An app that
+  relied on a hook writing to its own request objects must return the changed request from `beforeEvaluate` instead.
+  
+  **A check reads what decides it as it was at the call.** This is a security weakness that 6.0.0 has. With no hook
+  wired, the engine copied nothing, and read the subject that `authorize()` was handed, the resource that `can()` and
+  `check()` were handed, and the environment and attributes of every check, after its first await. An app that reuses one
+  request object for its checks, as a session's cached subject, and changes it for the next check while one runs, had the
+  one under way checked with the other's roles, grants, id or attributes, so it could be allowed what only the other may
+  do. Now each check copies them one level deep at the call, also with no hook wired: the subject's id, its list of roles,
+  its scoped roles and each grant in them, and its attributes, the resource's type, id and attributes, and the
+  environment, each with every own key it holds. A subject or a resource of a class is read through, as before, but for
+  these fields, which are read once. The engine sets its clock on its own copy of the environment, never on the caller's.
+  A value nested deeper than that, as an object inside the attributes, is read when the conditions run, as 6.0.0 read it,
+  so an app must not change it until the check has answered. No app needs to change.
+  
+  **What `beforeEvaluate` leaves out of the request it returns takes nothing away.** This is a security weakness that
+  6.0.0 has for the subject's fields, and a weakness 6.0.0 does not have for the scope. A request returned without a
+  `scope` was checked unscoped, so a ban held at the scope no longer applied, and one without an `environment` lifted a
+  deny on it. A subject with the id it was handed but without `scopedRoles` merged the grants it was handed into its
+  roles, yet a condition on a grant, as `subject.scopedRoles.0.attributes.suspended`, read none, and one without
+  `attributes` lifted a deny on a field of them. Now each of these is the one the hook was handed; set it to `undefined`
+  to drop it. A hook that returns nothing, or a request without a subject, is refused with `IAM_VALIDATION_FAILED` that
+  names the hook, where it threw a bare `TypeError`.
+  
+  **A `beforeEvaluate` hook that takes a scoped grant's role out of `subject.roles`, but leaves the grant in place, is
+  refused.** This is a security weakness that 6.0.0 has. A hook that set the roles from elsewhere, as from a session,
+  dropped a ban the engine merged from a grant at the scope, while the grant it left in place still held it, so the
+  banned user was allowed. Such a check is now denied with `IAM_VALIDATION_FAILED`, which names the role. Start from
+  `req.subject.roles`, or return `subject.scopedRoles` without the grant to drop it.
+  
+  **A scoped grant at `''` or at no scope holds none of the roles it inherits.** This is a security weakness that 6.0.0
+  has for a stored `''` row, and a weakness 6.0.0 does not have for a grant handed to `authorize()` with no scope or a
+  `null` one. The engine holds such a row nowhere, yet each role it inherits that declares its own scope was held there,
+  and under `scopeCombine: 'override'` that role took a ban held above it away. No app needs to change: such a row
+  granted nothing on its own.
+  
+  **A deny on a role of an `inherits` cycle holds where the cycle carries the assigned role's own permissions.** This is
+  a security weakness that 6.0.0 has. A role granted at a scope, in a cycle with a role that declares another scope, has
+  its own permissions passed back to it by that role, which grants them by its own rules. The engine did not hold that
+  role where they answered, nor the assigned role where they came back, so a deny on either missed there and the
+  permission was allowed. Both are now held there. This grants nothing more, as each role of the cycle carries the
+  other's permissions already. `getEffectiveRoles()` now lists both roles of such a cycle at those scopes. No app needs to
+  change.
+  
+  **A scoped grant whose roles reach one another only past 32 levels of `inherits` is refused.** This is a security
+  weakness that 6.0.0 does not have. A role inherits the permissions of the roles at most 32 levels below it alone, but
+  the engine held a role further down wherever a role above it was held, and that role then granted there by its own
+  rules. Such a grant is now refused with `IAM_INHERITANCE_TOO_DEEP`, so its checks are denied, as for a grant of a role
+  whose own chain is too deep. An app with such a catalog must shorten the chain.
+  
+  **Loading a subject with many scoped grants walks each role's place in the catalog once.** This is a weakness that
+  6.0.0 does not have. The engine walked the roles below each role, and the scopes their permissions are gated at, once
+  for every grant it loaded, so a subject with many grants of a large layered catalog took most of a second to load, or
+  seconds, on each cold load and on each `authorize()` of a subject the caller built. That walk is now kept per role list.
+  No app needs to change.
+  
+  **`explain()` reads the `matches` patterns its engine compiled for the checks.** This is a weakness that 6.0.0 has. It
+  compiled each pattern again on every call, and the checks between compiled them again after it, so in development a
+  policy of many patterns cost a large part of a second on each call. No app needs to change.
+  
+  **`onMetrics` is called for a check refused for its resource.** This is a weakness that 6.0.0 has. A check with no
+  resource, or one that is no object, was denied, but the engine read the resource's type to report it and threw, so
+  `onMetrics` never ran and an error tracker wired there never heard of the check. Such a check now reports the resource
+  as `''`. No app needs to change.
+  
+  **The engine times its hooks where the runtime has no `performance` global.** This is a weakness that 6.0.0 has. The
+  edge middleware of Next 14.0.0 to 14.1.2 has none, so an engine with `afterEvaluate`, `onDeny` or `onMetrics` wired
+  threw on every check there: production answered with an error and development denied. The engine now falls back to
+  `Date.now()`. No app needs to change.
+  
+  **`permissions()` refuses a check whose action, resource, resource id or scope is longer than 1,024 characters.** This
+  is a weakness that 6.0.0 has. The answer map is keyed by that text, and past 16,383 characters Node files every such
+  key in one hash bucket, so one request of about 500 checks with a long scope cost seconds of CPU and held up every
+  other request. Such a batch now throws `IAM_VALIDATION_FAILED`, which names the check, as a request's scope and id are
+  held to 1,024 characters. Each check is read once, so the text keyed is the text checked. An app that passes longer
+  text must shorten it.
+  
+  **The engine reports a condition on `subject.roles` that names a role no stored role defines.** This is a security
+  weakness that 6.0.0 has. `When.role('banned ')` or `When.roles('Banned')` builds a condition that never holds, so a
+  ban written that way let every banned user through, and the load-time report read `targets.roles` alone. Such a
+  condition is now reported to `onPolicyError`, or logged, once per policy, rule and role, when the store holds roles.
+  The report for a target that names no stored role no longer says to drop it: a policy whose targets name no role
+  applies to every subject, so it says to fix the id, and to drop the entry only from a deny or beside one that names a
+  stored role. No app needs to change; an app that reads the old message must read the new one.
+  
+  **`onPolicyError` and `onMetrics` given as methods of a class instance keep `this`, and an `onPolicyError` that throws
+  is logged.** This is a weakness that 6.0.0 has. The engine took these hooks off the hooks object and called them bare,
+  so a method that read its own fields threw, and at the engine's own report sites the throw was swallowed with no log.
+  They are now called as methods of the hooks object, and a throwing `onPolicyError` is logged once per hook, as
+  `hooks.mdx` says. No app needs to change.
+  
+  **A hook's promise is settled by the `then` the engine read from it once.** This is a weakness that 6.0.0 has. A
+  `beforeEvaluate` result whose `then` appeared only when `await` read it a second time was adopted as a promise that
+  never settled, past `hookTimeoutMs`, so the check hung. A hook promise whose `constructor` getter threw escaped the
+  hook wrapper and rejected the check it belonged to. Both are now read once, inside the wrapper. No app needs to change.
+  
+  **An adapter's answer is settled by the `then` the engine read from it once.** This is a weakness that 6.0.0 has. The
+  race against `adapterTimeoutMs` took an answer whose `then` was not there yet as a value, and the `await` after it
+  adopted the `then` that appeared, which never settled, so the check hung and the timeout could no longer reject. Such
+  an answer is now refused, and the check denied. No app needs to change; a custom adapter must answer a promise or a
+  value, not a value that turns into a promise.
+  
+  **A grant boundary that names no moment no longer buys a full `cacheTTL`.** This is a security weakness that 6.0.0
+  has. When `getSubjectGrantBoundary` answered `NaN`, `-Infinity`, an ISO string or anything else that is no number,
+  the engine read it as no boundary and cached the subject for the full `cacheTTL`, so a grant that ended kept granting
+  and a ban that started stayed off. Such an answer is now read as a failed one: the engine warns and does not cache the
+  subject. A `Date` still names its moment, and `Infinity` still means never. The warning quotes the subject id and the
+  error's message, so a line break in either can no longer forge a log line. A custom adapter must answer a number, a
+  `Date` or `null`.
+  
+  **A scoped grant whose `attributes` an adapter answers as a `Map`, a list or anything else that is no plain object is
+  refused.** This is a security weakness that 6.0.0 has. Such a bag holds no key a condition reads, so a per-grant deny,
+  as on `subject.scopedRoles.0.attributes.suspended`, stopped applying with no error. The subject's checks are now
+  denied with `IAM_VALIDATION_FAILED`, as for its own attributes. A custom adapter must answer a plain object.
+  
+  **Two hints the engine prints no longer point at a fix that widens access.** This is a weakness that 6.0.0 has for the
+  first. For a subject that holds a role no stored role defines, as after a role row was renamed in the store, it said
+  "Restore the role or revoke the grant", though revoking lifts a ban the old id still applies; it now says the grant is
+  in force while a rule names the id, to restore the role or move its grants, and to revoke only a grant meant to end.
+  For a scoped grant a custom adapter answered without its scope, it said such a grant belongs in `getSubjectRoles()`,
+  which would make it global; it now says a scoped grant needs its scope back. No app needs to change; an app that reads
+  the old text must read the new one.
+  
+  **A subject load the engine gave up on counts against `maxConcurrentSubjectLoads` until the store answers it.** This is
+  a weakness that 6.0.0 does not have. A load whose reads ran past `adapterTimeoutMs` stopped counting, so when the store
+  stopped answering, each window of that timeout started as many new loads again. An adapter that does not heed the
+  abort signal holds each such read, as a socket or a place in its queue, and those grew until the process ran out of
+  memory. Now such a load holds its place until the store answers its reads, so a frozen store holds at most
+  `maxConcurrentSubjectLoads` of them, and a new load past that is shed and denied, as at the cap. A load past its time
+  whose timeout never ran, as on Cloudflare Workers, where a timer goes with the request that set it, still stops
+  counting, as it will never settle. An invalidation that drops the loads in flight no longer lets more start either. No
+  app needs to change.
+  
+  **The compiled table reads a policy row of a class as the interpreter does.** This is a security weakness that 6.0.0
+  has. A policy that holds a wildcard is copied for the table's second pass, and the copy was a spread, which keeps a
+  row's own enumerable fields alone. A policy handed over as an ORM's model, whose fields are getters of its class, or
+  with a field that is not enumerable, lost its `targets` there, so an allow meant for one role applied to every subject
+  in production. It now reads each field of the policy by name, through the row. No app needs to change.
+  
+  **A `permissions()` batch waits `hookTimeoutMs` on its hooks in all.** This is a weakness that 6.0.0 has. The timeout
+  was for each hook call, so a batch whose `afterEvaluate`, `onDeny` or `onError` returned a promise that never settled
+  waited it once per check and hook, and one request of 1,024 checks held its caller for hours. The batch now has one
+  deadline, `hookTimeoutMs` after the first hook it waits on. Each hook is still called for each check, and once the
+  deadline has passed it runs on without the batch waiting for it. A single check is unchanged.
+  
+  **A typo in a server helper's action, resource or scope fails to compile again on a typed engine.** This is a weakness
+  that 6.0.0 has. `explain()`'s receiver let TypeScript widen the engine's unions with the literal a helper was given, so
+  `iamGuard(engine, 'delte', 'post')`, a `checkIamAccess`, a Next middleware rule or a `generateIamPermissionMap` row with
+  a typo compiled, and the misspelt guard never matched. `explain()` now has a second signature typed on the engine's own
+  parameters, and those calls are refused as before 6.0.0. A production engine still has no `explain()`, and one whose
+  mode follows NODE_ENV still has one.
+  
+  **A deep request scope no longer costs seconds on Bun.** This is a weakness that 6.0.0 has. Under `scopeMode:
+  'hierarchical'` with the default union, the engine made every ancestor of the request scope a string and put them in a
+  set, which on Bun costs the square of the scope's length: one scope of 300,000 levels took 4 seconds. Each grant is now
+  tested against the request scope instead, with the same answer.
+  
+  **A stored policy with a long rule name no longer slows every load on Bun.** The load-time report of targets no rule
+  can match tried each separator of a rule's action or resource as the end of a prefix target, a new string each time,
+  which on Bun costs the square of the name's length. It now tries only the lengths the policy's prefix targets have.
+  
+  **A subject holding many roles no stored role defines no longer warns for each on every check.** Past 1,024 such ids
+  the engine forgot every one it had reported, so a subject handed to `authorize()` with more than that warned once per
+  id on every call. Past the bound it now says once that it lists no more. The ids a caller hands to `authorize()` are
+  counted apart from those of the subjects the engine loads, so a caller cannot use up the bound and silence a role a
+  stored grant holds.
+  
+  **A request the engine cannot read is denied with `failure: 'input'`.** An action, type, id or scope that is not text,
+  roles that are no list, or a request `beforeEvaluate` returned that way was denied with `failure: 'evaluation'` and the
+  reason "Evaluation error", which reads as a fault of the engine. A development decision now says `'input'` and
+  "invalid request", in `check()`, `authorize()` and the decisions a `permissions()` batch hands its hooks. The hooks that
+  fire are the same as before.
+  
+  **`iamScopeCovers` refuses a scope mode it does not know.** A misspelt `'Hierarchical'` was read as flat, without an
+  error. It now throws `IAM_ENGINE_INVALID_CONFIG`, as the engine's config does. Its JSDoc also says it reads a scope a
+  role or a permission declares, not a grant: the engine holds a grant stored at `'*'` at the scope `'*'` alone, and one
+  at `''` nowhere, so an app's own reach check for a grant should not use it.
+  
+  **A check that comes in after a grant ends no longer takes the answer of a load begun before.** This is a weakness that
+  6.0.0 has. A check joined a subject load already in flight, and took its answer even when it came in after the moment
+  the store said a grant changes, so a grant that had ended kept granting, and a ban that had started stayed off, for as
+  long as the load took: up to twice `adapterTimeoutMs`, or without end at `0`. Such a check now loads the subject again
+  when the load it joined began before a change the store named, at or before the check came in, or when the store could
+  not name one. It takes that answer when its load began after the check came in, or read nothing older, and is denied
+  otherwise. A load is also joined only while both the steady clock and the wall clock say it is on time, so one begun
+  before the host slept is not joined after it.
+  
+  **`can()` lays out a subject's roles as `authorize()` does when one role held is also inherited.** A subject granted
+  `member`, `suspended` and `viewer`, with `member` inheriting `viewer`, was evaluated by `can()` as `member`, `viewer`,
+  `suspended`, and by `authorize()` in the order given, so a deny on `subject.roles.1` fired in one and not the other.
+  Both now keep each role granted in its place.
+  
+  **A clock pinned in seconds is reported.** An `environment.now` in seconds compiled and ran, and compared with dates in
+  milliseconds it reads as 1970, so a deny on a date before the clock never fired and an expired share link still
+  opened. The engine now warns once when a `now` it is given is below `1e11`, which no clock in milliseconds reads. The
+  check still runs with the clock as given.
+  
+  **A deny aimed at a role between a grant and a role that declares its own scope holds at that scope.** This is a
+  weakness that 6.0.0 has. A role held through `inherits` that declares a scope is held there, and the roles above it,
+  the one granted among them, are not. So a freeze aimed at the granted role, or at a role between, missed at that
+  scope, and the permission of the role below was granted, on every path. A check that allows is now evaluated again with
+  those roles held there too, and a deny it then answers stands, also for a condition that names one of them. They grant
+  nothing there: their own permissions, and a policy aimed at them, still answer only where they are held. Under
+  `scopeCombine: 'override'` a deny aimed at the granted role now also holds at the narrower scope a role it inherits
+  declares, where that role displaces it.
+- 6dd7b05: **A deny on a field of an attribute bag holds whatever kind of object the bag is.** This is a security weakness that
+  6.0.0 has. A bag (`environment`, resource attributes, or subject attributes an adapter answered) that was a Map from
+  another realm, or a Boolean, Date, URLSearchParams or typed-array object, was read as holding no keys, so a deny on one
+  of its fields was skipped. `targets` given as an object with no own keys, such as a Map, a class with getters or a
+  list, passed as readable, so the policy could apply to every request. The public evaluators now refuse such a bag, and
+  such `targets` make the policy Indeterminate, which denies. A plain object from another realm, as `structuredClone`
+  makes, is still read. Pass plain objects.
+  
+  **The fast path builds the rule index again for the same rules under another policy id.** This is a weakness 6.0.0
+  does not have. The index was cached on the rules list alone, and whether a role grant whose condition throws is skipped
+  depends on the policy id, so the fast path threw where the interpreter skipped the grant. Nothing to change.
+  
+  **`iamEvaluate` and `explainEvaluation` refuse an unknown `combine`, and every public evaluator refuses an error hook
+  that is not a function.** This is a security weakness that 6.0.0 has. A `combine` of `null` or a misspelt one was
+  taken, though the engine refuses it, and a hook such as a string turned the deny of a policy that threw into a
+  `TypeError`. Both now throw `IAM_ENGINE_INVALID_CONFIG`; a hook of `null` or none is still taken. Pass `'and'`,
+  `'allow-overrides'` or `'first-applicable'`, and a function or nothing as a hook. The evaluators' JSDoc now says they
+  read `subject.roles` as given, so a ban held at a scope or on an inherited role counts only when you pass
+  `engine.getEffectiveRoles()`.
+  
+  **A policy that holds a deny keeps its place under the reserved id `__rbac__`.** This is a security weakness that 6.0.0
+  has. Under `first-applicable`, `iamEvaluate` and `explainEvaluation` ran any policy under that id last, so an allow-all
+  ahead of a stored deny under it decided. Only the allow-only policy built from the roles goes last now. Nothing to
+  change.
+  
+  **A request with no resource, or with a scope or resource id longer than 1,024 characters, is refused.** This is a
+  weakness that 6.0.0 has. A missing or `null` resource threw a bare `TypeError` inside the engine, and a long scope or id
+  cost seconds a check. The public evaluators and the engine's checks now throw `IAM_VALIDATION_FAILED` for such a
+  request. Keep scopes and resource ids to 1,024 characters.
+  
+  **The interpreter and `explain()` time a decision where the runtime has no `performance` global.** This is a weakness
+  that 6.0.0 has. On Next 14.0.0 to 14.1.2 middleware they threw, so every check in development mode was denied. Nothing
+  to change.
+  
+  **`explain()` traces a policy that does not apply as not applicable, and shows a held value as what it is.** This is a
+  weakness that 6.0.0 has. A roles policy with no rule for the pair was reported as `'deny'` ("No matching rules.
+  Defaulted to deny") while the request was allowed, and a field that held a Date, bigint, Decimal or nested record
+  showed `actual: null`, which reads as "the path does not resolve". Such a trace now carries `applicable: false` and the
+  reason `Policy "<id>" targets do not match. Not applicable.` or `Policy "<id>" has no rule for this action/resource.
+  Not applicable.`, and a leaf whose value has no plain form carries `actualKind`. `explainEvaluation` takes the engine's
+  caches as a seventh argument. An app that matches the old reason text must match the new one, or read `applicable`.
+  
+  **The `When` builders refuse a wildcard, and an id or key that is not text.** This is a security weakness that 6.0.0
+  has. `w.scope('*')`, `w.scopes('*')`, `w.role('*')` and `w.resourceType('billing:*')` built conditions that compare
+  text, so a deny written with them never fired. So did `w.role(null)` and `w.roles(null)`, and `w.attr`, `w.resourceAttr`
+  and `w.env` wrote a key that is not text, or an empty one, into the path. Each now throws `IAM_BUILDER_ARGUMENT_INVALID`.
+  Name the scopes, roles and types, and leave a condition out where it should hold for all.
+  
+  **A rule refuses a second `forScope()`, and a policy takes a rule builder from another copy of the package.** This is a
+  security weakness that 6.0.0 has. `.forScope('org-1').forScope('org-2')` kept only the second list, so a deny no longer
+  denied at org-1; a second call now throws `IAM_VALIDATION_FAILED`. Name every scope in one call. `policy.rule()` did not
+  know a builder from a second copy of the package, as a dual ESM and CommonJS install makes, and built the one it handed
+  out; it now builds the one the callback returns.
+  
+  **The policy builder's examples allow what they are meant to.** This is in 6.0.0's JSDoc. An example denied every write
+  on every resource every day. Each example now pairs its deny with an allow, and the class says a policy of denies alone
+  allows nothing. `RoleBuilder.scope()` now says the permissions a role inherits keep their own scope.
+  
+  **The `matches` patterns of a policy, and of every policy one check reads, share one budget.** This is a security
+  weakness that 6.0.0 has. Each pattern was held to the step limit alone, so one 2 KB stored policy cost about a second of
+  CPU on every check through its user agent, and the validator screened every pattern on every call, so one policy of
+  1,300 patterns cost a second a call. Now a policy or role holds at most 256 patterns (`POLICY_LIMITS.matchesPerPolicy`),
+  whose steps, with what compiling them costs, stay within the limit of one pattern together. A save, an import and
+  `build()` refuse one past either with `LIMIT_EXCEEDED`. A stored row past either is still read, and every evaluator, the
+  compiled table included, refuses such a policy alone where it applies, before any of its patterns runs: the deny it
+  holds, or the default effect. The patterns of every policy one check reads share the same budget, so a policy that
+  would take the check past it is refused the same way; the policy built from the roles is left out. A policy that holds
+  a literal pattern is no longer answered from a table cell; it is read in order with the other policies the table cannot
+  hold. Each distinct pattern is screened once and its verdict kept, so an adapter that parses its rows on every read no
+  longer screens them all again. A pattern that does not compile is now `ERR_REGEX_INVALID`, also when it holds a misread
+  modifier group, which is new since 6.0.0. An app with such a policy must drop patterns or write simpler ones; until then
+  the policy denies where it applies.
+  
+  **`validatePolicy` warns for a `$` path inside an `in` or `nin` list.** This is a weakness that 6.0.0 has. Such an entry
+  is compared as the text it is, so a deny written as `in ['$subject.id']` never fired, and nothing said so. The warning,
+  `UNRESOLVABLE_VALUE`, points at `eq` or `isOwner()`. Nothing to change.
+  
+  **`validateRoles` reports a value that is not a list.** This is a weakness that 6.0.0 has. It threw a bare `TypeError`;
+  it now returns `INVALID_TYPE`. Nothing to change.
+  
+  **`validateRole` and the role builder refuse a role with a blank name.** This is a weakness that 6.0.0 has. Every save
+  refused it already, so the role was refused only once it was saved. They now report `MISSING_FIELD` at `name`. A stored
+  row without a name is still read. A role built without `.name()` is still named by its id. A config preloaded through
+  the validator must give each role a name.
+  
+  **`validateRole` refuses a key a role or a permission does not have.** This is a security weakness that 6.0.0 has. A
+  permission with `effect: 'deny'`, a misspelt `conditions` or a misspelt `scope` was saved and granted, so a deny granted
+  and an owner-only or scoped grant became unconditional or global. A misspelt `scope` or `inherits` on the role did the
+  same. Such a row is now refused with `UNKNOWN_FIELD` on a save and on a read, so a store that holds one, in a file,
+  Redis or HTTP store or in a SQL store's permissions column, cannot be read after the upgrade, and every check is denied
+  until the row is fixed. Run `validateRole` over your stored roles before you upgrade, and drop or fix each key it names.
+  
+  **The unreachable target check reads rule patterns, and its hints no longer widen access.** This is a security weakness
+  that 6.0.0 has. A target covered only by a rule pattern, such as `posts:comments` under a rule on `posts:*`, was refused
+  as `UNREACHABLE_TARGET`, and one such stored row made the store unreadable. The hint "Add a rule that allows it" made the
+  policy the only vote on a pair no role grants, which let everyone in, a subject with no roles included, and "Narrow the
+  target to validate it" lifted a change freeze on the pairs dropped. The check now covers a pair as the engine's matchers
+  do, and the hints say to add an allow only where a role grants the pair, and to validate a narrowed copy. Nothing to
+  change.
+  
+  **`validatePolicy` with declared roles reports a condition on a role it does not declare.** This is a security weakness
+  that 6.0.0 has. A `subject.roles` `contains` or `in` condition, as `w.role('banned ')` writes, on a role nothing declares
+  never holds, so a deny written with it never fired. It is now `UNREACHABLE_TARGET`, as a role in `targets.roles` is. An
+  app that validates against its vocabulary must fix such a condition.
+  
+  **The engine refuses a stored role whose scope is not text.** This is a security weakness that 6.0.0 has. A number or a
+  list as the scope of a role or of a permission split the compiled table, which in hierarchical mode allowed below it,
+  from the interpreter, which denied. Such a role now cannot be read, so every check is denied until it is fixed. A scope
+  left out or `null` is none, as before. Only a memory seed or a custom adapter can hand such a row over.
+  
+  **A save refuses a row nested more than 100 levels deep, on every runtime.** This is a weakness that 6.0.0 has. On Bun,
+  whose copy and JSON go about 40,000 levels deep, a role with metadata nested 30,000 deep was saved, and the file store's
+  indented JSON grew to 1.8 GB. A save now refuses it with `LIMIT_EXCEEDED` at the metadata, before it copies or writes
+  the row, as MySQL refuses deeper JSON. 6.0.0 saved metadata up to about 2,200 levels deep on Node; such a save is now
+  refused. A stored row is still read. Keep free-form data such as metadata a few levels deep.
+  
+  **The JSDoc of `POLICY_JSON_SCHEMA` names every refusal only the validator makes.** It left out the refusal of `before`
+  and `after` text that is no date, which is new since 6.0.0, so a form built on the schema took what the save refused.
+  Nothing to change.
+- 7c2bc21: **A stored row that holds a pattern refused only for what it costs on Bun is still read.** 6.0.0 does not have this:
+  the refusal of a pattern that repeats a group a round of which can read nothing, such as `(?:a?){6}[a-z]+[a-z]$`, is
+  new in 6.1.0, and the row validator treated it like a refusal 6.0.0 made too. So a policy or role 6.0.0 had stored with
+  such a pattern made the adapter refuse the row, and every check denied, for everyone. Now `validatePolicy`,
+  `validateRole` and the writes still refuse it with `ERR_REGEX_CATASTROPHIC`, while an adapter reads the stored row and
+  only that condition is Indeterminate: a deny on it denies every request it targets, and an allow on it grants nothing.
+  Nothing to change, but write such a group out as its rounds, as `a?a?a?a?a?a?`.
+  
+  **A refused attribute bag is named the way a path below the same value is.** 6.0.0 has this. A bag such as
+  `environment` or resource attributes handed over as a `Map`, `Set`, `WeakMap`, `WeakSet`, promise, `URLSearchParams`,
+  `Headers`, `FormData` or `Date` is refused with `IAM_VALIDATION_FAILED`, and its issue now says what the value is and
+  what to pass instead, as `` `environment` is a Map, whose entries no path reads; pass Object.fromEntries() of it ``,
+  where it said `is a Map, not an object`. Nothing is refused that was not before. Update anything that matches the old
+  text.
+  
+  **The Redis adapter's fix for a role id that is not well-formed text keeps a ban on.** 6.0.0 does not have this: it is
+  new in 6.1.0, which refuses such rows. The message said to save the row again under a well-formed id and delete this
+  one, and deleting a role takes its grants, so a ban role fixed in that order was lifted for good. Now the message for a
+  role says to save it under a well-formed id, grant that id to every holder of the old one, point the policies at it,
+  and only then delete the old one. Follow that order.
+- 9f6b942: **The Nest guard checks a handler that a decorator above `@IamAuthorize` wrapped.** This is a security weakness that
+  6.0.0 has. A decorator listed above `@IamAuthorize` that wraps the method in a new function and copies none of its
+  metadata, as a hand-written timing or retry decorator does, left a handler the guard read as undecorated, so the
+  route ran unchecked. `@IamAuthorize` now also records its metadata by the class and the method, and the guard reads
+  that when the handler carries none. An override declared with no decorator of its own is still undecorated. The guard
+  denies, and reports to `onError`, a handler it cannot tie to one requirement: one that two decorated methods share,
+  and one whose own metadata differs from the one recorded for its method, as a wrapper that sets a requirement of its
+  own does. A second `@IamAuthorize` above such a wrapper, and metadata that is not an object the guard can read, such
+  as `null` or an array, are refused when the class is defined, with `IAM_SERVER_OPTION_INVALID`. No app change is
+  needed; an app with such a wrapper above a decorator gets its routes checked.
+  
+  **The Nest guard denies what it refuses on its own reading, whatever `onError` answers.** This is a security weakness
+  that 6.0.0 has. The guard sent `@IamAuthorize` metadata it could not read, and an id the default reader or
+  `iamResourceIdOf` refused, to `onError`, so an `onError` that answered `true`, to let requests through while a store is
+  down, let those through too, signed-out requests included. Such a refusal is now denied whatever `onError` answers;
+  `onError` still hears of it. An `IAM_VALIDATION_FAILED` for the request is refused the same way wherever it is thrown,
+  by the app's own `getResourceId` or `getScope` as well. `onError` still decides any other failure. An app whose
+  `onError` answers `true` should check that it meant it only for failures.
+  
+  **The Nest guard refuses access metadata it does not read.** This is a security weakness that 6.0.0 has.
+  `IAM_ACCESS_METADATA_KEY` set on a controller class, through `@SetMetadata`, was ignored, so the requirement meant for
+  every route of the controller applied to none. Set above `@IamAuthorize` on a method, it was dropped. The guard now
+  denies a decorated route of a controller that carries the key, and a handler whose two entries differ, and reports it
+  to `onError`. Put `@IamAuthorize` on each method instead.
+  
+  **A Nest meta key with two letters swapped is refused.** 6.0.0 refuses no misspelt key at all. The near-miss check
+  caught a key one letter away from a known one, but not one with two letters swapped, so `{ actoin: 'approve' }` kept in
+  a constant fell back to the action the method implies, and a clerk approved. Such a key is now refused when the
+  class is defined. Correct the key.
+  
+  **The Nest guard refuses a decorated handler outside HTTP.** This is a security weakness that 6.0.0 has. The guard
+  read every context as HTTP. On a microservice message, the request it read was the message's own data, so the sender
+  picked its subject; on a gateway it was the socket, and on a GraphQL field resolver the parent row, whose `user` field
+  was taken for the caller. A decorated handler on any context whose `getType()` is not `http` is now denied, whatever
+  `onError` answers, and `onError` hears of it with the type named. Check such a handler with `engine.can` inside it.
+  
+  **Nest no longer logs each signed-out request as an unhandled error.** 6.0.0 has this. The guard's default 401 and the
+  admin operations' 401, 403 and 400 answers were plain errors, which Nest's exception filter logs as an unhandled ERROR
+  with a stack trace, so anyone signed out could fill the logs. They are now Nest's own `HttpException`, with the same
+  status and body, where `@nestjs/common` can be loaded from the package. A 500 is still logged. No app change is needed.
+  
+  **The Nest guard can be registered with `useClass`.** 6.0.0 needed a cast to pass the guard to `@UseGuards`. Nest
+  builds a function handed to `@UseGuards` or to `useClass` as a class when the app starts, and the guard was an arrow
+  function, so such an app did not start. The guard is now a function Nest can build, whose instance checks each request
+  the same way, and its type says so, so `@UseGuards(guard)` and `{ provide: APP_GUARD, useClass: guard }` take it with
+  no cast. No app change is needed.
+  
+  **A route id a file system folds further is refused before any extractor runs.** The refusal of such an id, as the
+  long-s spelling of `secret.txt`, ran after the app's `getScope` and `getResourceAttributes`, so a loader that failed on
+  it, as one that cannot find it does, turned the refusal into a failure, and on Nest an `onError` that answers `true`
+  let the request through. The Express, Hono, Nest and Next guards now refuse it right after the default read. 6.0.0
+  refuses no such id at all. No app change is needed.
+  
+  **A Next middleware rule is read by name, and a sticky pattern stays anchored.** This is a security weakness that 6.0.0
+  has. A rule whose pattern has the `g` or `y` flag was copied with a spread, which sees only its own keys, so a rule
+  built from a class with getters or from `Object.create(defaults)` lost its action and scope: a reader passed a
+  `manage` rule, and a user banned at the rule's scope passed. The copy also dropped `y`, which anchors the pattern where
+  the path starts, so a lax sticky rule listed first matched a path a stricter rule after it was meant to check. Each
+  rule is now read once, by name, at setup, and a `y` pattern matches only where the path starts. A change to a rule
+  after setup no longer reaches the middleware.
+  
+  **The Express and Hono access middleware can load the row, and keep their case checks.** This is a security weakness
+  that 6.0.0 has in part. A rule on the row's attributes needed a `getResource` of the app's own, as the pages showed,
+  and on Express such a `getResource` lost both case checks: an upper-case type was read as sent, so a viewer read
+  `/api/ADMIN/1` past a deny on `admin`, which 6.0.0 has, and an upper-case id was checked only as sent, so
+  `/users/EXPORT` got past a deny on `export`. Both middlewares now take `getResourceAttributes`, async allowed, which
+  loads the row by the type and id read from the path and keeps both checks; an id checked in lower case as well gets
+  the row loaded for that id. Beside a `getResource` of the app's own it is refused at setup. An app with a
+  `getResource` that only adds attributes should move them to `getResourceAttributes`, and take owner, status and org
+  from the row, never from the body, the query or a header.
+  
+  **Attributes answered where no rule reads them are reported.** 6.0.0 has this. A guard's `getResourceAttributes`
+  answers the attributes themselves, while a middleware's `getResource` answers a resource that holds them, so code
+  copied between them nested the bag under `attributes`, or put an attribute beside `type`, and a deny on it, such as a
+  locked post, never fired. Each guard and middleware now says so once, on the console. Answer the attributes where
+  the message says.
+- 4750c3f: **A server option is checked wherever the options object holds it.** The integrations refused an unknown option key
+  only when it was an own key of a plain object, so a misspelt key on options built from a class, held by a getter, a
+  method or a prototype, was taken in silence, and the option the app meant to set stayed at its default. Every
+  integration now reads the options the same way: a key it does not read is refused at setup with
+  `IAM_SERVER_OPTION_INVALID`, wherever the object holds it. A Next middleware rule and a Nest `@IamAuthorize` meta built
+  from a class are checked the same way. An app whose options carry a key the integration does not read must remove or
+  correct it.
+  
+  **Under `trustProxy`, the client address comes from the framework alone.** This is a security weakness that 6.0.0 has.
+  `iamExtractEnvironment(req, { trustProxy: true })` fell back to the client's own `X-Forwarded-For` whenever the
+  framework's `req.ip` was `undefined`, as Express's is once the client has gone or on a Unix socket, so the client
+  picked the address an IP rule saw. Hono's `trustCloudflareHeaders` fell back the same way when `cf-connecting-ip` was
+  missing. A request that has an `ip` field, as Express, Nest and Fastify requests have, is now read from that field
+  alone, and one without `cf-connecting-ip` gets no IP on Hono. Only a request with no `ip` field, such as a fetch
+  `Request`, is read from the headers. An app that relied on the header fallback must set its framework's trust-proxy
+  setting, so that `req.ip` holds the client.
+  
+  **`environment.ip` holds each address in one spelling.** This is a security weakness that 6.0.0 has. The address was
+  passed on as written, so a deny on `1.2.3.4` missed the same client reported as `::ffff:1.2.3.4` by a dual-stack
+  listener, as `1.2.3.4:5678` by a proxy that keeps the port, or as IPv6 in capitals or with its zeros written out. The
+  integrations now take off the port and the brackets, give an IPv4-mapped address as the IPv4 address, and write IPv6
+  in lower case with its longest run of zero groups as `::`. Text that names no address, such as `unknown` or
+  `01.2.3.4`, gives no IP. The normaliser is exported from `@gentleduck/iam/server/generic` as `iamNormalizeIp`, for an
+  app's own `getEnvironment`.
+  
+  This changes what a condition on `environment.ip` must say. A condition written in another spelling, often to match
+  what the listener reported, now matches nothing, so a deny written that way stops firing on upgrade and lets the
+  client in. Rewrite each one before upgrading:
+  
+  - `'::ffff:10.0.0.5'` becomes `'10.0.0.5'`, and a `matches` pattern or `starts_with` on `'::ffff:'` drops it, as
+    `'^::ffff:10\\.'` becomes `'^10\\.'`.
+  - `'10.0.0.5:443'` becomes `'10.0.0.5'`, and a pattern that asks for a port drops that part.
+  - `'[2001:db8::1]'` and `'[2001:db8::1]:443'` become `'2001:db8::1'`.
+  - `'2001:DB8::1'` becomes `'2001:db8::1'`, and `'2001:0db8:0000:0000:0000:0000:0000:0001'` becomes `'2001:db8::1'`.
+  - An attribute an app compares with `'$environment.ip'`, such as a subject's last address, must be stored in the same
+    spelling; `iamNormalizeIp` gives it.
+  
+  `validatePolicy` now warns for such a condition, an operand of `eq`, `neq`, `in`, `nin`, `starts_with`, `ends_with` or
+  `contains`, or a `matches` pattern that asks for `::ffff:`, a bracket, a port or IPv6 in capitals, and names the
+  spelling to write. It is a warning, so a stored row still loads. The builder, `preloadEngine` and import report no
+  warnings, so run `validatePolicy` over the stored policies to find them.
+  
+  **A trust option that is not a boolean is refused.** `trustProxy` and Hono's `trustCloudflareHeaders` read anything but
+  `true` as off, so `'true'` from an env file gave no IP and an IP deny never fired. A value that is not a boolean, and a
+  key other than `trustProxy` in `iamExtractEnvironment`'s options, are now refused with `IAM_SERVER_OPTION_INVALID`.
+  Hono's `trustCloudflareHeaders: true` beside an app's own `getEnvironment`, which it never reached, is refused too: read
+  `c.req.header('cf-connecting-ip')` in that `getEnvironment`, or leave it out.
+  
+  **An admin DELETE with no browser headers must say it sends JSON.** This is a security weakness that 6.0.0 has. The
+  admin routers' CSRF check let through a request of any method that was not a body method and carried neither
+  `Sec-Fetch-Site` nor `Origin`. Behind Hono's `methodOverride`, a cross-site `HEAD /subjects/u/roles/r?_method=DELETE`
+  was replayed as a DELETE and revoked the role. A DELETE, and any other method that is neither safe nor a body method,
+  with neither header is now refused with 403 unless it sends `Content-Type: application/json`. The shipped HTTP adapter
+  sends it. A non-browser client that sends a DELETE without that header must add it, or the app sets `csrfCheck: false`
+  and checks the request itself. A content type such as `application/x+json` no longer passes as JSON.
+  
+  **The admin routers' CSRF check must answer `true`.** This is a security weakness that 6.0.0 has. A `csrfCheck` that
+  answered anything truthy let the request through, so a check that returned a request object or a string passed. Only
+  `true` passes now; anything else is refused with 403, and the first such answer is logged.
+  
+  **An admin assign body with a key the router does not read is refused.** This is a security weakness that 6.0.0 has.
+  The routers read `roleId` and `scope` and dropped any other key, so a client that meant to grant for a window, with
+  `expiresAt` say, got a grant that never ends. Every router now answers 400 with the code `INVALID_FIELD` for a key other
+  than `roleId` and `scope`. A body field is read only when the body holds it as its own key, so a value on the
+  prototype of a parsed body no longer counts. An app that sends other keys must stop sending them.
+  
+  **`includeErrorMessage` must be a boolean.** This is a security weakness that 6.0.0 has. Any truthy value, `'false'`
+  from an env file included, put the engine's error message in the admin routers' 500 answers. Only `true` does now, and
+  a value that is not a boolean is refused at setup with `IAM_SERVER_OPTION_INVALID`.
+  
+  **The notice for an admin `authorize` that answers `true` says what to return.** It now says to return the actor, such
+  as `{ id }`, when the caller is allowed, and still `false` otherwise.
+  
+  **`createIamSubjectCan` takes the scope by name.** Its positional form took the scope and the attributes after the id,
+  so a call that skipped one put the next in its place. `can.with(action, resourceType, { resourceId, scope, attributes })`
+  names each; a key it does not read, `environment` included, is refused. The positional form
+  still works and is deprecated.
+  
+  **A throwing `onDenied` on Hono and Next goes to `onError`.** An `onDenied` that threw answered the fixed 500 there,
+  past the app's own `onError`, while Express sent it to `onError`. All three now hand it to `onError`, and its error is
+  logged when `onError` is the default.
+  
+  **The admin routers' reads answer with `Cache-Control: no-store`.** This is a security weakness that 6.0.0 has. A
+  shared cache could keep one admin's answer, a subject's roles or the policy list, and hand it to the next caller. Every
+  read now sets `no-store`. On Nest over Fastify, which hands the guard no response, add `@Header('Cache-Control',
+  'no-store')` to the admin controller's read routes.
+  
+  **Every admin router ships a route that revokes a scoped role.** The routers could grant a role in a scope and not
+  revoke it there, so an app wrote its own route, with its own gating, or left the grant in place. Express and Hono now
+  serve `DELETE /subjects/:id/roles/:roleId/scopes/:scope`, Next has the `revokeScopedRole` operation and Nest the
+  `revokeScopedRole(req, id, roleId, scope)` method, each gated as the other writes are. An app's own route for it can go.
+  
+  **An Express admin write that a timeout answered meanwhile is audited as it went.** A write that landed after a request
+  timeout had answered was recorded as failed, and one that failed then sent a second answer. The audit event now says
+  whether the write ran, the router sends nothing more once the response went out, and the error still reaches `onError`.
+  
+  **Nothing an Express hook does can throw where nothing catches it.** Once the response went out, a hook that answered
+  from a timer, an `onError` that answered after the default 500, or one that answered twice wrote to a sent response,
+  and Node's throw stopped the process. Each such call is now dropped and logged once. On a body still being written, as
+  a handler that streams one leaves it when it fails, a refused header call cuts the response off, and a response the
+  hook leaves unfinished is cut off once its time is up, so a half-written body is never ended as if complete. A response
+  answered in full is never changed.
+  
+  **A guard reads the id only from a route it can prove runs it.** This is a security weakness that 6.0.0 has. A guard
+  mounted with `app.use`, in front of `express.static` or Hono's `serveStatic` or a router, checked the request with no
+  id, so a deny on one file or one post never applied there. On Express, a route that ran earlier and called `next` left
+  its own `req.route` behind, and a guard after it read that stale route. The guards' default id reader now refuses the
+  request through `onError` with a hint to pass `getResourceId` whenever it cannot prove which route and which part of
+  the path the handler acts on. An app that guards such a request must pass `getResourceId`, naming the file the handler
+  sends: decode the path, add `index.html` for one that ends in `/`, and fold it to lower case on a file system that folds
+  case. These shapes now refuse by default:
+  
+  - Express: a guard mounted with `app.use`, with or without a mount parameter; a guard called from a function of the
+    app's own rather than handed to Express; a route left set by an earlier route that called `next`, or by the same
+    guard on a route; a route whose parameters are not all in `req.params`; a list of routes with a wildcard; an
+    optional wildcard that matched nothing, as `/files{/*rest}` on `/files`; a route that names `:id` beside a part that
+    spans segments, as `/:id/*rest`, or a part of its own beside a parent's `:id` merged by `mergeParams`.
+  - Hono: a guard on a pattern that spans segments, as `app.use('/posts/*')`, `app.use('*')` or `app.use(guard)`, with
+    any route other than its own twin after it, whatever that route's method; a route that names `:id` beside a part that
+    spans segments that matched something, as `/files/:id/*`.
+  - Next: `[id]` beside a catch-all segment that matched something, as `[id]/[...rest]`.
+  - Nest: `:id` beside a wildcard that matched something, as `files/:id/*`.
+  - Every framework: an id a file system may fold further than lower case does, as the long-s spelling of `secret.txt`,
+    a ligature, a capital sharp s, or a name in decomposed form, and an id that holds a character some file systems
+    drop, such as a zero-width joiner, a byte order mark or a soft hyphen; the Express middleware refuses those too.
+  
+  A route's own `:id` and a route's own wildcard are read as before. An id with a capital letter is now checked as sent
+  and in lower case on every framework, each with the attributes `getResourceAttributes` loads for it, and both must
+  allow, since a file system that folds case serves `secret.txt` for `SECRET.TXT`. A rule on such an id must name it in
+  lower case, or the app passes `getResourceId`. The hint for a parameter the guard cannot place no longer says to name
+  it `id`, which on a mount parameter checked the org id as the file id, and Hono's hint no longer says to end the route
+  in `/*`, which made the id hold the rest of the path.
+  
+  **A request with no path, or a mount's own index page, is no longer the home page.** This is a security weakness that
+  6.0.0 has. A request with no path was read as `/`, the type `root`, and so was the empty path below a mount point, as
+  `/admin` under `app.use('/admin', mw)` on Express or `app.use('/admin/*', mw)` on Hono, so a grant on the home page or
+  on one area's index opened them. Both are now refused. An app that grants such an index page must guard it with
+  `iamGuard` and the type named. `iamDefaultResource(undefined)` gives the refusal type too. The Express gates' default
+  answers now fall back to `statusCode`, `setHeader` and `end` on a plain `node:http` response, where they threw.
+  
+  **A pathless Nest route under a prefix is no longer the home page.** This is a security weakness that 6.0.0 has for a
+  controller bound to a host. A controller with no literal path of its own was the type `root` under a RouterModule path,
+  a global prefix, a URI version or a host, so a user who may read the home page read those routes, `:id` routes
+  included. Such a route is `root` only at the root of the app now, and is refused elsewhere: give it
+  `@IamAuthorize({ resource })`.
+- a073c7b: **A Drizzle grant bound that no read can place now denies.** This is a security weakness that 6.0.0 has. A stored
+  `startsAt` or `expiresAt` that read as `NaN` made its row inactive, which lifts a ban for good: a hand-written forever
+  such as `'infinity'` or INT64 max in a SQLite integer column did it, and so did a Postgres bound past the range a `Date`
+  holds. Such a bound now throws `IAM_DRIZZLE_TIMESTAMP_UNREADABLE` from every read and from the grant boundary. The
+  Postgres reader takes only `DateStyle` ISO: the German and Postgres styles print a zone by name, and a POSIX zone such as
+  `UTC-8` prints as `UTC`, so their bounds were read off by the offset. The grant boundary also names a bound that passed
+  in the last second, so a grant that ended between the engine's two reads is no longer cached as live for a full TTL. An
+  app that runs Postgres sessions in another `DateStyle` must set `DateStyle` to ISO; a row holding a forever must hold a
+  real date or `NULL`.
+  
+  **A Drizzle grant whose start is still ahead is held like an active one.** This is a security weakness that 6.0.0 has.
+  Such a grant was taken for an elapsed one, deleted and written again with whatever window the next call named, so a
+  booked ban could be replaced by a one-second one. An exact repeat is now a no-op and any other window or bag throws
+  `IAM_ASSIGN_GRANT_HELD`. Only a grant whose end has passed is cleared. Nothing to change.
+  
+  **Drizzle compares role ids, policy ids and scopes exactly on every dialect.** This is a security weakness that 6.0.0
+  has. On a `citext`, `collate nocase` or `uuid` column of an app's own, a grant at another spelling of its scope or role
+  was stored folded and reported done, while the engine matches roles and scopes exactly, so the check never saw the ban.
+  A replace import deleted a deny whose id changed only in case, and a merge of `p1` and `P1` kept the allow. Such grants
+  are now refused with `IAM_ENGINE_PARAM_INVALID`, reason `collides`, and a row the write stored in another spelling is
+  deleted again. A policy or role stored only under another case reads as absent, a save or delete under another case is
+  refused, and `idsKeptAsOne` asks Postgres and SQLite too, so such an import is refused before any write. Batches
+  compare their subjects as the column does before they write, and credit a row the column matched in another spelling.
+  An app whose ids differ only in case on such a column must rename them; a `uuid` column must be given lower-case ids.
+  
+  **A Drizzle grant keeps the window and bag it asks for, or is refused.** This is a security weakness that 6.0.0 has. A
+  window or a bag on a table without that column was dropped and the grant stored permanent, so "admin for one hour" was
+  admin forever; a bag on a grant with no scope was stored where no read returns it. Both are now refused with
+  `IAM_ASSIGN_OPTIONS_UNSUPPORTED`. A bound outside years 1 to 9999, or one a column of whole seconds would move by up to
+  999 ms, is refused with `IAM_ASSIGN_WINDOW_INVALID_DATE` instead of a raw driver error. `attributes: null` is taken as no
+  bag, where it wrote the grant and then threw. An app on tables without the window columns must add them or stop passing
+  windows.
+  
+  **Large Drizzle grant and revoke batches stay under the driver's limits.** This is a weakness that 6.0.0 has. A batch over
+  SQLite's 32,766 bound parameters, Postgres's 65,535 or SQLite's expression depth failed with a raw driver error after
+  the adapter had cleared ended grants. Batches are now split into statements under those limits. A batch refused after
+  its insert deletes the grants it stored, a revoke with no scope is credited before the narrower rows it covers, and
+  both name only key columns in `RETURNING`, so a write that landed is never reported failed. Nothing to change.
+  
+  **A Drizzle scope move keeps the grant it moves.** This is a security weakness that 6.0.0 has. A move onto a scope that
+  already held the grant dropped the moved row, so a ban ending tonight moved onto a grant that never ends became that
+  grant, and a booked ban at the target was deleted to make room. The move is now refused with `IAM_ASSIGN_GRANT_HELD`
+  when any held row at the target differs from any source row, and drops the source only when they match. It clears only
+  target rows whose end has passed, by their id, so a grant stored there meanwhile stays, and on Postgres and MySQL it
+  reads with `FOR UPDATE` inside one transaction. It answers `false` when its write touched no row, as after a racing
+  revoke, so no `role.scope-changed` event names a grant that is gone. Without `ops.isNull` it throws
+  `IAM_ENGINE_INVALID_CONFIG`, where every move answered `false` while the engine reported it applied. A move to no scope of
+  a grant with a bag, and a target scope holding U+0000 or a leading U+FEFF, are refused. An app must pass
+  `ops: { eq, and, isNull, or }`. On SQLite, and on drivers with no transaction such as neon-http, run the move inside
+  `engine.withTransaction` to make it atomic.
+  
+  **A SQL write onto a corrupt attribute bag no longer drops its deny keys.** This is a security weakness that 6.0.0 has.
+  A bag the read refuses, a nested value 6.0.0 stored or a hand edit, was merged onto `{}` by the next write of any key, so
+  a `suspended` beside it was erased and the user let in. Drizzle and Prisma now refuse such a write with
+  `IAM_ATTRIBUTES_CORRUPT`, unless it names every key the read refuses: then the keys that still read are kept. A bag that
+  does not parse, or is no object, is repaired by hand. An app with such bags must repair them before it writes to them,
+  or write `null` to each nested key.
+  
+  **A SQLite BLOB in an attribute column reads as corrupt.** This is a security weakness that 6.0.0 has. node:sqlite hands
+  a BLOB over as bytes, which read as a bag of byte indices, so the deny on `suspended` missed with no report and the next
+  write erased it. A stored bag now reads only as a plain object: a BLOB bag throws `IAM_ATTRIBUTES_CORRUPT`, and a grant's
+  BLOB bag is reported and dropped. Nothing to change, unless such rows exist: they must be written as text.
+  
+  **An attribute key or value that a store would refuse or cut is refused before the write.** This is a weakness that
+  6.0.0 has. U+0000 or half a surrogate pair failed the whole write on Postgres or MySQL with raw driver text, a suspension
+  sent in the same call with it, and node:sqlite cut such text short. Every adapter now refuses it with
+  `IAM_ATTRIBUTES_INVALID`, reason `not-storable`, naming the key. Drizzle's `setSubjectAttributes` also refuses a subject id
+  holding U+0000 or U+FEFF. An app must strip such text from attribute values.
+  
+  **A Postgres attribute write no longer loses a write that ran at the same time.** This is a security weakness that 6.0.0
+  has. The read, merge and upsert lost a suspension written at the same moment as a subject's first bag, and no row lock
+  reaches a row not yet there. On a `jsonb` bag column with `json: 'native'`, Drizzle now merges in the upsert itself, and
+  a bag kept as a jsonb string merges as the object it holds. Every Drizzle JSON value on Postgres is written as its JSON
+  text cast to the column's type, so bun-sql stores objects a GIN containment search finds, not strings. Prisma keeps its
+  read, merge and upsert: run concurrent attribute writes there in a Serializable transaction with a retry.
+  
+  **Drizzle on `withReplicas` writes against the primary.** This is a security weakness that 6.0.0 has. The attribute merge
+  read the replica's bag, which lacked the suspension the call before wrote, and a grant cut short during the lag read "no
+  grant" and stayed permanent. Every write, and each read it depends on, now goes to `$primary`. Checks still read the
+  replica and the engine caches that answer for `cacheTTL`: give the adapter the primary where that lag is not acceptable.
+  
+  **The Drizzle adapter reads its options by name and refuses an unknown one.** This is a security weakness that 6.0.0 has.
+  `withClient` rebuilt the transaction adapter from a spread of the caller's config, so a config built from a class or
+  `Object.create(defaults)` fell back to dialect `pg` and `json: 'native'` inside `withTransaction`, and on an unmigrated
+  MySQL table `ALICE` read `alice`'s grants. A misspelt `dialect` or `json` fell back the same way with no error. The
+  constructor now reads each option by name and throws `IAM_ENGINE_INVALID_CONFIG` for an unknown option, a missing `db`,
+  `tables` or `ops`, and a `dialect` or `json` it does not speak. An app must remove any other key from the config.
+  
+  **Prisma checks every value a MySQL varchar(191) column would cut.** This is a security weakness that 6.0.0 has. Only the
+  import's row check counted, so a longer subject id, role id, scope or actor on a grant, a scope move, a save or a bag was
+  cut by the database, which could fold two grants into one or move a ban to a shorter scope. Each is now refused with
+  `IAM_ENGINE_PARAM_INVALID`, reason `too-long`, counted in characters as MySQL counts them, so an id of 191 astral
+  characters fits where it was refused. Nothing to change.
+  
+  **A Prisma scope move onto a held scope keeps the target grant.** This is a security weakness that 6.0.0 has. The move
+  deleted the target row and then updated the source, so a crash or a check between the two found the grant at neither
+  scope, and a revoke of the source between them took the subject's last grant. The move now deletes the source and keeps
+  the target. Nothing to change.
+  
+  **Prisma refuses a grant or a bag the column keeps under another id.** This is a security weakness that 6.0.0 does not
+  have. A Postgres `uuid` subject column stores a capitalised id in lower case, so a ban given to such an id was stored,
+  reported done and never read. The row is now deleted again and the write refused with `IAM_ENGINE_PARAM_INVALID`, reason
+  `collides`. A `uuid` column must be given lower-case ids.
+  
+  **Prisma grant batches no longer leave rows the engine was told were not written.** This is a weakness that 6.0.0 does not
+  have. A batch whose role was deleted right after it committed was refused with `IAM_ROLE_NOT_FOUND` but kept its other rows,
+  with no event for them; those rows are now taken away too. Where `$transaction` refuses an interactive transaction, as
+  Neon's HTTP adapter and the old Data Proxy do, every batch threw; it is now written row by row, and a refused row takes
+  back the rows the call wrote before it, so the batch is atomic only where interactive transactions run. Inside a
+  transaction of the app's own, a grant another connection committed meanwhile now throws an error that asks for the
+  transaction to run again, where MySQL threw a misleading `collides` and Postgres raw text. An app must retry its
+  transaction on that error.
+  
+  **A Drizzle grant key over what a Postgres index holds is refused before the write.** This is a weakness that 6.0.0 does not
+  have. Each part passed its column's check, and Postgres refused the key they make together, or a long subject id alone, with a
+  raw 54000. A grant, a scope move and a bag now refuse it with `IAM_ENGINE_PARAM_INVALID`, reason `too-long`, and a 54000
+  at a grant write gets the same code. Nothing to change.
+  
+  **Drizzle's `deleteRole` finishes across a role saved and saved back.** This is a weakness that 6.0.0 has. A `saveRole`
+  that changed a role just before the rewrite's write and back just after looked like a row that cannot compare, so the
+  call gave up and left that role's edge to the deleted role. The rewrite now compares `updatedAt` too and writes such a row
+  again. Nothing to change.
+  
+  **MySQL tables fill `created_at` and `updated_at` in UTC.** This is a weakness that 6.0.0 has. The `CURRENT_TIMESTAMP(3)`
+  default wrote the session's local time, while drizzle writes and reads UTC, so on a host not on UTC a grant's
+  `created_at` was off by the zone. Both default to `UTC_TIMESTAMP(3)` now. An app on MySQL must generate a migration,
+  which sets the new default on existing tables.
+  
+  **The Prisma adapter's example writes through the engine.** It called a `createRole` that does not exist and wrote past
+  the engine's caches; it now saves the role with `engine.withTransaction(tx).admin.saveRole`.
+- 4046e7e: **An engine config built from a class or from `Object.create(defaults)` keeps every option.** This is a security
+  weakness that 6.0.0 has inside `withTransaction`. The engine copied its config with a spread, which keeps only own
+  enumerable keys, so a config class with getters, such as a Nest config service, or one that inherits its defaults lost
+  `scopeMode`, `scopeCombine`, `hooks`, `invalidator` and `cacheTTL`. Each default left in place could widen access:
+  `scopeCombine` fell back to `'union'`, which hands a subject every ancestor scope's roles, a `hooks` getter that added a
+  ban never ran, and with no invalidator a peer kept a revoked grant. In 6.0.0 the engine read its own fields by name,
+  but each transaction's engine was built from a spread of the config and lost the same options. Now the engine reads
+  each option once, by name, wherever the config holds it, own, a getter, or inherited, and never from
+  `Object.prototype`; every transaction's engine is built from that copy. Nothing to change.
+  
+  **The engine refuses a config key it does not read.** This is a security weakness that 6.0.0 has. A misspelt key, such
+  as `scopecombine`, `cacheTtl` or `invalidatr`, a hook written at the top level instead of inside `hooks`, or an engine
+  option written on `createIam`'s input was ignored, and the default it left in place could allow: a misspelt
+  `scopeCombine` handed a subject every ancestor scope's roles, and with `cacheTtl: 0` a grant revoked in the store by
+  another process stayed cached for 60 s.
+  TypeScript catches such a key only in an object literal written at the call. Now `new IamEngine`,
+  `access.createEngine` and `createIam` throw `IAM_ENGINE_INVALID_CONFIG` with the key as `field` and the option it was
+  most likely meant as in a new `nearest` field, and `null` for `scopeMode` or `scopeCombine` is refused rather than
+  read as the default. If your config is a class, a field or getter on it that is no engine option, such as an injected
+  service kept as a field, is refused too: make it a `#private` field, or pass the engine a plain object of options. A
+  config spread from a wider object must leave the other keys out, and `createIam` takes only `actions`, `resources`,
+  `scopes`, `roles` and `context`.
+  
+  **A misspelt hook, or a hook that is not a function, is refused.** This is a security weakness that 6.0.0 has.
+  `hooks: { beforeEvaluat }` was accepted and never called, so a deny the hook was meant to feed never fired, and a hook
+  that is no function failed only when it was called. Now the constructor refuses a hook name the engine does not
+  call, naming the nearest one, and a hook that is neither a function nor `undefined`, with `IAM_ENGINE_INVALID_CONFIG`
+  and `field: 'hooks.<name>'`. If your hooks object is a class, every method on it is taken as a hook: move a helper
+  method off it.
+  
+  **A list with a hole gets one answer on every path.** A list built by index with a slot never filled, such as
+  `labels[1] = 'public'`, was read as a list by `can()`, which skipped the hole and allowed, while `explain()`, and the
+  same engine once it had a `beforeEvaluate` hook, denied. 6.0.0 read such a list as a list on every path. Now no path
+  does: a hole holds no value, so a condition on the attribute fails as it does on any value of no attribute type. Build
+  attribute lists without holes.
+  
+  **The drizzle-orm peer range starts at 0.30.5.** The three shipped Drizzle schemas call `$onUpdate`, which first ships
+  in drizzle-orm 0.30.5, so on 0.30.0 to 0.30.4, which the range admitted, importing a schema throws and the app never
+  starts. 6.0.0 has the same range. If you are on one of those releases, upgrade drizzle-orm.
+  
+  **The fail-open warning is reported once per process.** Under `allowFailOpen`, every `withTransaction` built an engine
+  that printed the warning again, which 6.0.0 did too, and buried other warnings. It is now printed once, by the first
+  engine configured with `defaultEffect: 'allow'`, as the development-mode warning is. A log alert that counted those
+  warnings now sees one.
+  
+  **The type docs say what the code does.** The `'and'` row of `PolicyCombine` said every policy must allow. A policy
+  with no rule for the pair does not vote, the roles' policy included, so where no role grants a pair a policy's allow
+  decides alone, and deleting a role or its last grant of such a pair grants it to every subject the policy matches; the
+  hover now says so. The permission map type now says a missing key was not checked, so read a key with `=== true` or a
+  client's `can()`, never `!== false` or `in`. `before` and `after` take a finite number or date text, not any ISO-8601
+  string, and a rule's `priority` is required.
+- f5d0c88: **A condition group with two keys is refused.** The engine read the first of `all`, `any` and `none` in a group and
+  passed over the rest. Written as one group, "owners may edit, except drafts" is `{ all: [isOwner], none: [isDraft] }`,
+  and owners could edit their drafts, because the `none` never ran. No error was reported, in either mode, and `explain()`
+  gave the same wrong answer. The compiled table read such a group the same way, so `{ all: [], none: [x] }` became an
+  allow with no condition at all. The save path, `validatePolicy`, `validateRole` and the built-in database adapters
+  already refused these groups. So this affected rows that reached the engine without them: a memory adapter seed,
+  `loadPolicies` or `loadRoles`, a custom adapter, or a row written around the library.
+  
+  Now three shapes throw `IAM_CONDITION_GROUP_INVALID`, the shapes the validators refuse. A group with more than one of
+  `all`, `any` and `none` has `reason: 'several-keys'`. A group with another key beside its one, such as a typo like
+  `nnone`, has `reason: 'unknown-keys'`. A condition that also carries one of the three has `reason: 'leaf-and-group'`.
+  The interpreter, the compiled table, `explain()` and the `iamEvaluate` functions all refuse them. A rule that holds one
+  is refused like any other rule the engine cannot read: its policy denies when it has a deny rule, and otherwise votes
+  its default effect. A role permission that holds one grants nothing, and `onPolicyError` reports it.
+  
+  **Check before you upgrade.** A policy or role that relied on the first key winning in silence is now refused, and must
+  be rewritten with nested groups, such as `{ all: [isOwner, { none: [isDraft] }] }`. To find such rows, run
+  `engine.preload({ validator: true })`, or `validatePolicy` and `validateRole` over your store. The type of a group now
+  rules out a second key as well, so TypeScript flags a group written with two keys when it compiles. With
+  `exactOptionalPropertyTypes` off, which is TypeScript's default, code that narrows a group with `'all' in group` must
+  test `group.all !== undefined` instead, because `in` no longer narrows it to the list. Two shapes the engine refuses
+  still compile: a second key set to `undefined`, as in `{ all: [x], any: undefined }`, unless that option is on, and a
+  condition in a list that also carries `all`, `any` or `none`.
+  
+  **An item in a list that is not an object is refused by its code.** `null`, `undefined`, a string or a number as an
+  item of `all`, `any` or `none`, such as `{ all: [null] }`, threw a bare `TypeError`. It granted nothing, but
+  `onPolicyError` got an error without a code. It now throws `IAM_CONDITION_GROUP_INVALID` with `reason: 'unknown-keys'`,
+  as a group that is not an object does, in the engine, `explain()` and the `iamEvaluate` functions. A hole in a list,
+  such as `{ none: [ , ] }`, was passed over, so `{ all: [ , ] }` and `{ none: [ , ] }` were true for every request, and
+  an allow written with one let everyone through. A hole is now refused the same way. Only code makes a hole, JSON never
+  does, and the validators already refused all of these, so this concerns the same rows as above.
+  
+  **What the checks cost.** Reading every key of a group costs time when a policy is first indexed: about 10 to 12
+  microseconds more for a policy of 100 rules, each with `{ all: [] }`. `bun run bench evaluate` shows it as 30 against 18
+  microseconds. It is paid once each time a policy is loaded, not on a check. A check costs about what it did in 6.0.0,
+  and one that meets conditions allocates about 40 percent less.
+  
+  **A deeply nested role no longer denies every check in development.** Development mode builds a policy from your roles
+  and freezes it. The freeze recursed without a bound, so a role nested about 2,500 groups deep, from an adapter that does
+  not validate on read, overflowed the stack. Every check, for every person, then denied. The freeze now stops at the depth
+  the evaluator reads, so such a role fails its own grant and nothing else, as it already did in production. A memory
+  adapter seed that deep is refused by its constructor instead.
+  
+  **A refused `matches` pattern costs the guard once.** The engine kept only the patterns it accepted, so a refused one, from
+  a row that skipped the validator, went through the whole guard again on every check that met it. The slowest take the
+  guard tens of milliseconds each time. A pattern that does not compile is now refused before the guard runs, in
+  microseconds, and the slowest known are of that kind. A refused pattern is kept beside the regex cache, and each engine
+  keeps its own. Each cache keeps the first 256 refused patterns it meets and then takes no more, so one met after that is
+  still judged on every check that meets it. To find such rows, run `engine.preload({ validator: true })`, or
+  `validatePolicy` and `validateRole` over your store. `iamClearRegexCache()` clears the process-wide refusals along with
+  the cache.
+- 2c9fd69: **The server docs no longer take the scope from a header the client sends.** The Express, Hono and Nest pages and the
+  server reference read the scope from an `x-org-id` or `x-tenant` header, while the guards check a record by its id
+  alone. A member of one org could name that org and pass the check for a record of another org, unless the handler looked
+  the row up inside the org itself. The samples now take the scope from the session. The docs say that a scope the request
+  names, in a header, the path, the query or the body, is only a claim, and that the record must belong to the scope it is
+  checked in. The `getScope` comments your editor shows say so as well, and no code changes. If you copied one of those
+  samples, take the scope from your session, and check that each handler loads the record inside the org the check ran in,
+  or that a policy denies when the record's org differs from `$scope`. `SECURITY.md` has a new section on this, "Scope
+  sourcing".
+  
+  **One id per file holds only where the file system tells every spelling of a name apart.** The server overview promised
+  one id per file however the path is written. That holds for slashes and dots only. macOS and Windows ignore case, and so
+  do some Linux mounts, such as a CIFS share, a vfat or exFAT disk, an ext4 casefold folder or a folder Docker mounts from
+  a Mac. macOS also ignores Unicode normalization. So `SECRET.txt` opens `secret.txt` under another id, and a deny on
+  `/secret.txt` misses it. The docs now key such rules on the file's record id, or on its real path with each name checked
+  against what its directory lists. `fs.realpathSync.native` alone is not enough on Linux, where it keeps each name as the
+  request spelled it. A hard link is a second real path, so only the record id covers it. If you serve files from macOS,
+  Windows or such a Linux mount with rules on the file's path, check which id your rules name.
+  
+  **A Next middleware rule does not see where a rewrite goes, and never gates a server action.** Middleware runs before
+  the rewrites in `next.config`, so a `/admin` rule does not cover the admin page that a rewrite serves at `/dashboard`,
+  nor a route handler that a rewrite reaches. Nor does a rule guard a server action: Next runs an action posted to any
+  page whose Server Components import its module, not only to its own page. The Next page and the server reference now
+  say so. If your app rewrites a path to a guarded page or route handler, give each rewrite source a rule of its own
+  inside the middleware's `matcher`, or check where the code runs: in the page with `checkIamAccess`, and in a route
+  handler with `withIamAccess`. Check inside every server action with `checkIamAccess`, on the org or row it takes.
+- 57e4690: **A Drizzle move to the scope a grant already has no longer deletes it.** `updateAssignmentScope` with the same
+  `fromScope` and `toScope` took the grant for the row already at the target, deleted it, and returned `true`. So
+  `engine.admin.updateAssignmentScope('alice', 'editor', 'org-1', 'org-1')`, or a `moveRoleScopes` row that changes
+  nothing, took the role away. This happened on every dialect, in 6.0.0 too. The grant now stays as it is, and the actor,
+  when one is named, lands in `updated_by`. The memory, file and Prisma adapters already kept it. If your app may have
+  made such a move on Drizzle, check the grants of the subjects it moved, and grant again what is missing. A
+  `role.scope-changed` event whose `fromScope` and `toScope` are the same, or both absent, marks one.
+  
+  **A move to a scope that the column takes for the grant's own no longer deletes it either.** On a scope column that
+  ignores case, `updateAssignmentScope('alice', 'editor', 'org-1', 'ORG-1')` found the grant itself at `ORG-1`. On
+  Drizzle it deleted the grant as one already held there, and returned `true`. On Prisma the delete at `ORG-1` took the
+  grant, and the move returned `false`. That is a Postgres `citext` or a SQLite `COLLATE NOCASE` column of your own, and
+  on MySQL a table made before 6.1.0, with either adapter. MySQL's default `utf8mb4_0900_ai_ci` also takes a scope with
+  an accented letter for the same scope without the accent, and a collation that pads, such as `utf8mb4_unicode_ci`, the
+  one Prisma makes, or `utf8mb4_general_ci`, takes `org-1 ` with a trailing space for `org-1`, so those moves lost the
+  grant as well. This happened in 6.0.0 too. Both adapters now tell the rows at the target from the source row by the
+  grant each row stores, so the grant stays, and takes the scope as written. If your app may have moved a grant to a
+  scope that differs from its own only in case, accents or trailing spaces on such a column, check the grants of those
+  subjects, and grant again what is missing. On Drizzle, a `role.scope-changed` event whose two scopes differ only in
+  case, accents or trailing spaces marks one. On Prisma the move reported `false`, so the engine sent no event: look in
+  your app's own records of the moves.
+- 2fc6a4f: **`authorize()` now matches roles reached through `inherits` in `targets.roles`, for allows and denies alike, as `can()` always did.**
+  It took the subject you built as it was, so a policy that targets a role, or a condition on `subject.roles`, saw only
+  the roles you listed. A deny on `viewer` did not stop a subject you gave `['editor']`, where `editor` inherits
+  `viewer`. This affects any app that builds the subject itself, such as one that projects a session into it as the
+  duck-auth guide does, and that has a policy on a role another role inherits. `authorize()` now adds every role the
+  given ones inherit, from the role list the engine loads, and with a scope it does the same for each of
+  `subject.scopedRoles`, each inherited role held at its own declared scope, as `can()` does. So an inherited role that
+  declares a scope of its own is held at that scope even when none of the scoped roles you passed is in it, and its
+  permissions and the policies that target it apply there. Say `editor` inherits `org2-admin`, declared at `org-2`, and
+  you pass `editor` in `org-1` only: a check in `org-2` now gets what `org2-admin` grants. Look for roles that inherit a
+  role scoped elsewhere. Under `scopeCombine: 'override'` an inherited role held at a scope narrower than the grant that
+  confers it displaces that grant there, as in `can()`, so a deny that targets the conferring role no longer applies there
+  in `authorize()` either. The roles you gave keep their places and the inherited ones come after them, and
+  `beforeEvaluate` sees them. Roles that are not a list of text are still left for `beforeEvaluate` to repair, and what it
+  returns gets the inherited roles too. With no `beforeEvaluate`, a subject whose roles inherit nothing is passed on as it
+  was. Check your allow policies too: one that targets an inherited role applies now, as it does in `can()`. A subject
+  holding a role more than 32 levels below another is denied, and `onError` gets `IAM_INHERITANCE_TOO_DEEP`. If you closed
+  the roles yourself with `resolveEffectiveRoles`, you may stop. A production check still allocates no more than in 6.0.0,
+  and most allocate less, as the engine no longer calls the step that fires `afterEvaluate`, `onDeny` and `onMetrics` when
+  none of them is wired. In `authorize()` a subject whose roles inherit others gets a new role list, and with a scope new
+  scoped roles. For a scoped role that inherits another, a production `authorize()` still allocates a little less than in
+  6.0.0, 3,690 bytes against 3,850, and takes about a sixth longer, as it holds the inherited role that 6.0.0 dropped.
+  With nothing cached, as at `cacheTTL: 0`, `authorize()` reads the role list once, as 6.0.0 did, and closes the subject
+  over it. It then allocates about an eighth more than in 6.0.0 and takes about a tenth longer, as it checks the lists it
+  loads and works out every place an inherited role is held. With `beforeEvaluate` wired too, it reads the list before the
+  hook, to close the roles the hook sees, and again after it, so a write that lands while the hook runs applies to the
+  check. It then allocates about three fifths more than in 6.0.0 and takes about seven tenths longer.
+  
+  **`explain()` and `policyCombine: 'first-applicable'` refuse a role and policy set too large for the table.** Past a
+  million action and resource pairs, building the compiled table throws `IAM_TABLE_TOO_LARGE` and every check is
+  denied. `explain()` builds no table, so it answered such a set anyway and could report as allowed what every check
+  denied. So did each check under `'first-applicable'`, which has no table. Only development is affected, and only rows
+  written outside `engine.admin` get there. `explain()` now throws `IAM_TABLE_TOO_LARGE`, and `'first-applicable'`
+  denies every check with it and reports it once, as the table build does.
+  
+  **In development, a write to a decision no longer changes later checks.** The `rule` on the decision that `check()` and
+  `authorize()` return, and that `afterEvaluate` and `onDeny` get, was the cached policy's own rule, and so were the rules
+  in an `explain()` trace. A hook or a caller that wrote to it, such as one that redacts condition values before logging
+  them, changed every later verdict for every subject until the policies were loaded again. A hook that wrote
+  `decision.allowed` also changed what `check()` and `can()` returned. Now the caller gets a copy, and the hooks share one
+  of their own. A rule, a group or a condition that your adapter made of a class, such as an ORM's model, is copied into a
+  plain object too: its own fields, and those the engine reads of it, also through the getters of its class. Its methods
+  are not on the copy, so a hook that called one must read the field instead. An object of a class in `metadata` is kept,
+  unless a condition holds it too. The verdict, and whether `onDeny` fires, come from the engine's own result. So in both
+  modes `onDeny` now fires on every deny, also when an `afterEvaluate` hook wrote `allowed`, where production used to skip
+  it. Production returns what it returned before. The caller's copy is made as part of the evaluation. A rule that cannot
+  be copied, such as one whose adapter reads a column in a getter that throws, makes `check()` and `authorize()` deny with
+  `failure: 'evaluation'`, and `onError` gets the error. 6.0.0 made no copy, so such a rule decided as any other.
+  `explain()` throws the error. `can()` copies nothing for itself, so it answers from the verdict, and `permissions()`
+  does the same. There such a rule fails only the hooks' copy: neither hook fires, and `onError` gets the error once per
+  check.
+  
+  **A subject the hooks cannot copy is reported to `onError`.** A subject whose adapter reads an attribute in a getter
+  that throws cannot be copied for the hooks. The copy that `onError` was to get then threw inside the hook's wrapper, so
+  `onError` was never called and the console blamed it, and `permissions()` rejected with the getter's error. 6.0.0 did
+  the same. Now `onError` gets the error with a subject that holds the id and the roles alone, for that check's other
+  errors too, and `permissions()` resolves. A check that was evaluated keeps its verdict, and neither `afterEvaluate` nor
+  `onDeny` fires for it. With `beforeEvaluate` wired the check is denied, as before, since the hook's copy is what gets
+  evaluated.
+  
+  **A role scoped to a value that starts with `$` covers what is below it at any length.** In `'hierarchical'` mode,
+  `rolesToPolicy` tested what is below such a scope with a `matches` pattern, and a pattern is refused past 128
+  characters, as is an input past 2,048. The table compares the text and allowed. So in development such a check was
+  denied with `IAM_ENGINE_INTERPRETER_DISAGREEMENT`, and `explain()` reported a deny, for an 88-character `$` scope or a
+  request scope over 2,048 characters. Production was right. The test now compares text, with a value marked in memory
+  as not a reference. A copy of the generated policy made through JSON or `structuredClone` loses that mark and reads
+  the value as a reference again. That value is the scope and a `.`, a path with an empty segment, which now resolves to
+  nothing (see below). So such a copy denies below the scope, where the pattern 6.0.0 wrote allowed. If you store what
+  `rolesToPolicy()` returns, build it again from the roles when you load it.
+  
+  **A `$` reference with an empty segment resolves to nothing.** This holds for every condition, as for the copy above. A
+  value such as `$resource.attributes.tenant.` or `$subject..id` read the field named `''`, and now makes its condition
+  Indeterminate, so a policy with a deny rule denies and `onPolicyError` is called. `resolveConditionValue` returns `null`
+  for one. A presence test (`exists`, `not_exists`) reads no value and is unchanged. `validatePolicy` now warns about such
+  a reference with `UNRESOLVABLE_VALUE`. Look for a condition value that starts with `$` and ends with `.` or holds `..`.
+  
+  **A condition field with an empty segment is Indeterminate too.** A field such as `resource.attributes.tenant.` read the
+  key named `''`, which the request supplies. So `deny if resource.attributes.tenant. neq 'acme'` let a resource with
+  `tenant: { '': 'acme' }` through. 6.0.0 did the same. Now such a field reads nothing, as such a reference does, and its
+  condition throws `IAM_CONDITION_OPERAND_TYPE` for every operator, presence tests included, in the table and in the
+  interpreter alike. So a policy with a deny rule denies, any other votes its `defaultEffect`, and `onPolicyError` is
+  called. `resolve()` returns `null` for such a path. `validatePolicy` warns about such a field with `UNRESOLVABLE_FIELD`,
+  and the engine reports it once when it loads the policy. Both now say that the condition is Indeterminate. Look for a
+  condition field that starts or ends with `.` or holds `..`.
+  
+  **An adapter method that throws before it returns a promise no longer leaves a rejection that nothing handles.** The
+  engine started the `adapterTimeoutMs` timer before it called the adapter. When a method of an adapter of your own threw
+  at once, such as one that checks its connection first, the check still failed closed, but the timer ran on, and when it
+  ran out it rejected a promise that nothing held. Node ends the process on that by default, so an outage of the store
+  could end the app a few seconds later. 6.0.0 did the same. The timer now starts once the call has returned, and a method
+  that throws at once gives back a rejection, so it leaves no timer behind. The reads started beside it in the same load
+  are held now too: one that then failed was a rejection nothing handled as well, and ended the process. A
+  `getSubjectGrantBoundary` that throws at once now goes on as one that rejects: the check answers with the roles the load
+  read, and the subject is not cached.
+  
+  **An admin write that lands after `adapterTimeoutMs` no longer leaves the old answer cached.** The engine clears its
+  caches and publishes when the call times out, but the write can still land later. A check run in between cached the old
+  rows again, on this engine and on every engine that heard the event, so a revoke that landed late kept its grant until
+  `cacheTTL` ended. 6.0.0 did the same. When an admin write that timed out settles after all, fulfilled or rejected, the
+  engine now clears every cache again and publishes `{ kind: 'all' }`. So each admin write that times out, as in an outage
+  of the store, also drops every cache on every engine once it settles. An admin read gets no such clear.
+  
+  **An admin write that the adapter gave up on itself no longer leaves the old answer cached either.** An adapter with a
+  timeout of its own can reject before `adapterTimeoutMs` runs out. On a write, the HTTP adapter's default `timeoutMs` of
+  5,000 ties the default `adapterTimeoutMs`, whatever `retries` says, and wins when its first try goes out and `headers`
+  is not a function. Any shorter `timeoutMs` wins. The engine then saw a plain failure and had nothing to wait for, and
+  when the server applied the write
+  afterwards, a revoked grant stayed cached on every engine until `cacheTTL` ended. 6.0.0 did the same. Now a write that
+  fails with no coded refusal, or that settles late with one, is followed by one more clear of every cache, published,
+  twice `adapterTimeoutMs` later, or 10 seconds when it is `0`. So in an outage of the store, each admin write that fails
+  also drops every cache on every engine once more, and the checks after that read the store again. When the adapter gives
+  up first, the write went out at most `adapterTimeoutMs` before, so a store still working on it may take three times what
+  you allow one call. A coded refusal, such as `IAM_ROLE_NOT_FOUND` or a 4xx answer, applied nothing and gets no such
+  clear, but an HTTP 5xx answer does, as a gateway that gave up may still see its store apply the write. Keep an
+  adapter's own timeout for a write above `adapterTimeoutMs`. `IamHttpAdapter` sends a write again only when it cannot
+  have reached the server, after a refused connection or a name that does not resolve, and never after a timeout or an
+  answer, so for it that is `timeoutMs`, whatever `retries` says. Then the engine's timeout fires first, and its clear
+  follows the write's own answer.
+  The admin docs now say what to do after a write times out, and that a grant that timed out can land after a newer revoke
+  and win in the store, which the caches then follow.
+- 4dcfc02: **The Drizzle schemas load with `require()` on Node 18, 19 and 21, on Node 20 before 20.19 and on Node 22 before
+  22.12.** 6.0.0 made the id of an assignment row with `uuid` 14, which ships ES modules alone. `require()` cannot load
+  an ES module on those versions, so there `require('@gentleduck/iam/adapters/drizzle/pg')`, `mysql` and `sqlite` threw
+  `ERR_REQUIRE_ESM`, though `engines` allows them. That hit a CommonJS app, and a TypeScript one compiled to CommonJS,
+  the moment it loaded a schema. The package no longer depends on `uuid`. Each schema makes its UUIDv7 ids itself, as
+  RFC 9562 lays them out, and the ids one copy of the module makes still sort in the order it made them. An app that
+  loads both the CommonJS and the ESM build holds two copies. Their ids stay unique, but two that the two copies make in
+  the same millisecond can sort out of order. Ids already stored stay as they are.
+  
+  **An app that imports `uuid` must now depend on it.** The package no longer installs `uuid`. An app that imported it
+  without listing it in its own dependencies, because it came with `@gentleduck/iam`, may not resolve it after the
+  upgrade. Add `uuid` to the app's `package.json`.
+  
+  **On Node 18 an `import` of a schema needs one flag to make an id.** Node 18 has no `globalThis.crypto` unless it starts
+  with `--experimental-global-webcrypto`. Under `require()` the schemas take the random bytes from Node's `crypto` module
+  instead. Under `import` they throw an error that names the flag when they make an id. 6.0.0 threw a
+  `ReferenceError` there. Ids never fall back to `Math.random`.
+  
+  If you bundle the CommonJS build of a schema for a browser with webpack, it now warns that it cannot resolve `crypto`.
+  The warning is harmless: a browser has `globalThis.crypto`, so that code never runs there.
+- 30e06a4: **A failing Express hook no longer stops the process.** The Express gates and admin router called `onDenied`, `onError`
+  and `onUnauthorized` without awaiting them or catching what they threw. Express 4 ignores the promise a middleware
+  returns, so a hook that threw stopped the process under Node's default rule for an unhandled rejection. On Express 5 an
+  async hook that rejected did the same, as an audit write to a sink that is down does. Every hook is now awaited and
+  caught. A failing `onDenied` or `onUnauthorized` hands its error to `onError`, so the request gets a 500 by default, as
+  on Hono and Next, and the default `onError` logs the hook's error with `console.error` first. A failing `onError` gets
+  the default 500, and its error goes to `console.error` too. A hook that fails after it has answered keeps its answer.
+  One that fails halfway through its answer has the response cut off, so the client is not left waiting. A hook or an
+  extractor that throws a value with no text, such as an object with no prototype, no longer stops it either: turning that
+  value into an error threw again inside the gate's catch. On every framework, `onError` now gets an `Error` that reads
+  `a value that cannot be turned into text`.
+  
+  **An Express hook that sends nothing gets the default answer.** A hook that only logs, or only sets a status, left the
+  request open until the client gave up. A hook may still answer after it returns, as `res.render` always does on
+  Express 5 and as code that answers from a callback does, so the gate now gives it a second. If it has sent nothing by
+  then, the gate sends 403, 401 or 500 for its outcome, as Hono and Next do. An answer that comes later than that is
+  dropped and logged with `console.warn`, instead of throwing and stopping the process. A late `res.sendFile`,
+  `res.download` or `res.render` is dropped too, and a callback given to it is called without an error, since Express
+  would refuse the file, or hand a view it cannot find to its error handler, and close the connection. A file the hook
+  started to send, or a view it started to render, within the second gets one more second. If one of your hooks answers
+  more than a second after it returns, as one that waits on a slow callback can, it now loses its answer to the default:
+  make the hook `async` and await that work, since the gate waits for an async hook. A stream keeps its answer only if its
+  headers go out within the second, which they do with its first chunk. One whose first chunk comes later gets the
+  default, and its `stream.pipeline` ends with `ERR_STREAM_PREMATURE_CLOSE`. The `stream/promises` form rejects with it,
+  and left unawaited and uncaught, that rejection stops the process. A hook that streams must send its headers within the
+  second, for example with `res.flushHeaders()` before it pipes, or await the pipeline in an `async` hook. A
+  `stream.pipeline` to the response after the default went out throws `ERR_STREAM_UNABLE_TO_PIPE` inside the hook's own
+  timer, where the gate cannot catch it, and that stops the process. Before a stream it starts that late, a hook must
+  check `res.writableEnded`.
+  
+  **An admin `authorize` must return `true` or an actor to let a caller in.** The admin routers of all four frameworks
+  took any truthy answer as a yes. In development mode `engine.check()` answers a decision object, which is truthy even
+  when it denies, so `authorize: (req) => engine.check(...)` let every caller into the admin API. So did a Hono or Next
+  `authorize` that answered a 403 `Response`, and a Nest one that returned `new UnauthorizedException()`. Now only
+  `true`, or an object that names the caller, such as `{ id }`, admits. A bare string, a subject id included, admits only
+  with `allowStringActor: true` on the router; see the entry "An admin `authorize` must say who acts". Anything else is refused with 401: a number,
+  an array, a blank string, an `Error`, a boxed primitive such as `new Boolean(false)`, an object with an `allowed`, `ok`,
+  `success` or `decision` field (a decision, a `Response`, a result object, an `explain()` result), and a plain object
+  that is empty or holds only booleans (a `permissions()` map). The first such answer logs one `console.warn` that says
+  what to return instead. If your `authorize` returns `engine.check(...)`, return `engine.can(...)`, which is a boolean in
+  both modes, or `{ id }` when it allows. If it returns a number such as a database's `1`, compare it, as in
+  `row.is_admin === 1`. If it returns your own user object and that object has one of those fields, or holds only
+  booleans, it is now refused: return `{ id: user.id }` instead.
+  
+  **The Express, Hono, Next and Nest gates await an async extractor.** `getAction`, `getResource`, `getEnvironment`,
+  `getScope` and `getResourceId` are typed as synchronous, but one that is `async` in plain JavaScript or through a cast
+  handed the engine its promise, so the check was denied or ran without the value, and a promise that rejected stopped the
+  process. Each is now awaited when it answers a promise, and a rejection reaches `onError`. One that answers
+  synchronously still does not wait a turn. Checking the answers costs a few bytes per allowed check with a real engine,
+  at most 21, on Next's `createIamNextMiddleware`, measured with each gate alone in its process; the server reference
+  gives the numbers for every gate.
+  
+  **Nest awaits an async error builder before it throws.** The guard's `onUnauthorized` and the admin operations'
+  `onUnauthorized`, `onForbidden` and `onError` return the error to throw. One that is `async` in plain JavaScript or
+  through a cast threw its promise, which Nest answers with a 500, and a promise that rejected stopped the process. The
+  error it resolves to is now thrown, and a builder that fails throws its own error.
+  
+  **The Nest guard awaits an async `getUserId`.** It read the promise as no subject, so every request got a 401, and a
+  promise that rejected went unhandled. It now reaches `onError`, as on the other frameworks.
+  
+  **An async `getMutationActor` is awaited.** The admin routers read its promise as no actor, so every write was
+  recorded as nobody's, and a promise that rejected stopped the process. It is now awaited, and one that rejects refuses
+  the write, as one that throws already did.
+  
+  **An async `redactPath` is awaited before the audit hook runs.** The hook got its promise for `event.path`, and a
+  promise that rejected stopped the process. The hook now sees the path it resolves to, and one that rejects is treated
+  as a redactor that throws: the hook is skipped and the error goes to `onAuditHookError`.
+  
+  **An async `onAuditHookError` that rejects is caught.** Its rejection went unhandled and stopped the process. It now
+  gets the same last-resort `console.error` as a sink that throws.
+- 084013e: **The HTTP adapter no longer sends a write again after a 5xx, which could bring a revoked grant back.** This is a
+  security fix for 6.0.0, which sent a write that got a 5xx again, as it does a read. A gateway in front of your IAM
+  server answers 502 or 504 when it gives up waiting, often after the server has applied the write. The adapter then sent
+  the write again after its backoff, so a revoke made in between was undone, and the subject had the role again. Any app
+  that writes through the HTTP adapter can hit this when a grant and a revoke for one subject come close together. A
+  write is now sent once. It goes out again only when it cannot have reached the server: a refused connection, or a name
+  that does not resolve. After any status, a 5xx included, and after a cut connection or a timeout, it rejects with the
+  error it gave once the retries ran out, `IAM_HTTP_RESPONSE_ERROR` with the status for a 5xx. The same holds when the
+  body is cut off or stalls after the status. Reads are still retried. A write that rejects may have been applied, so read
+  the state back before you send it again. One case still sends a write twice, as 6.0.0 did: a custom `fetch` that
+  retries by itself, whose first try is applied and whose second is refused, which the adapter reads as a request that
+  never left, so such a `fetch` must not retry writes. A write that timed out is sent once, but it can still land on the
+  server later, so a read right after the timeout can miss it. To see whether this hit you, look in your server's logs for a grant answered
+  with a 5xx and received again after a revoke of the same role, and check that subject's roles.
+  
+  **The Redis adapter refuses a row with text that is not well-formed, which in 6.0.0 could let a denied request
+  through.** This is a security fix for 6.0.0. Redis keeps a hash field and a grant as UTF-8, where a lone surrogate (half
+  of a UTF-16 pair) becomes U+FFFD, while the row's JSON keeps the surrogate. 6.0.0 saved a role id with one, and its
+  grants came back with U+FFFD, so nobody held the role. A deny that named it, in `targets.roles` or in a condition,
+  reached none of its holders, while their other roles still allowed. The adapter now refuses a policy or role row that
+  holds such text where Redis compares it, in its id, targets, scopes, `inherits` or conditions, as it refuses a row kept
+  under another field, so every check denies until the row is fixed. A name, a description or metadata with such text is
+  read as it is. `saveRole` and `savePolicy` refuse such text anywhere in a row with `IAM_VALIDATION_FAILED`, and `assignRole` refuses
+  such a role or scope with `IAM_REDIS_ASSIGNMENT_ENCODING_INVALID`. `revokeRole` and `deleteRole` still take such a
+  grant away, and `deleteRole` by the U+FFFD form of an id also takes the edge out of the roles that inherit it.
+  `getRole` and `getPolicy` with such an id answer `null` when Redis gives back the well-formed row of its U+FFFD form. A subject id
+  is part of the keys of its grants and attributes, so `x\uD800`, `x\uDBFF` and `x\uFFFD` were one subject in 6.0.0, and
+  each read the roles and attributes of the others. The adapter now refuses such a subject id with `IAM_VALIDATION_FAILED`
+  when it reads or writes them, so a check for it denies, and `revokeRole` still takes its grants away.
+  
+  **A 6.0.0 Redis store that holds such a row denies every check after the upgrade, until the row is saved again.** Before
+  you upgrade, read each row of the `policies` and `roles` hashes with `HSCAN` and parse it. A row is affected when its
+  id, targets, scopes, `inherits` or conditions hold a lone surrogate, which `JSON.parse` gives back from an escape between
+  `\ud800` and `\udfff`. The Redis adapter page has a script that does this. Save such a row again with well-formed text,
+  under a well-formed id when the id is what is wrong, grant the new role to whoever held the old one, and then delete the
+  old row with `deleteRole` or `deletePolicy`. A 6.0.0 store can also hold grants and attributes written for such a
+  subject id under the key of its U+FFFD form, which that form still reads, and `revokeRole` with the original id also
+  changes what the U+FFFD form holds. Grants in such a scope are kept as U+FFFD too, so a ban granted in `org\uD800`
+  missed requests in `org\uD800`. The engine now refuses such a request, as the next paragraph says. The Redis adapter
+  page shows how to list, with `SSCAN`, the grants whose subject, role or scope holds U+FFFD.
+  
+  **The engine refuses a subject id, role id or scope that is not well-formed text, which in 6.0.0 let one subject
+  read another's grants on a SQL store.** This is a security fix for 6.0.0. node-postgres, mysql2, `node:sqlite` and
+  better-sqlite3 write half of a UTF-16 surrogate pair on its own, such as `'\uD800'`, to a text column as U+FFFD, and
+  look such text up the same way. So on the Drizzle and Prisma adapters, `x\uD800`, `x\uDBFF` and `x\uFFFD` were one
+  subject: a check for `x\uD800` read the roles, scoped roles and attributes of `x\uFFFD`, and allowed what they allow.
+  Saving the policy `p\uDBFF` replaced the policy `p\uD800`, so a deny could be lost. On SQLite, which keeps such text in
+  its JSON columns, a deny that targets the role `r\uD800` reached none of its holders, because the role and its grants
+  were kept as `r\uFFFD`. Postgres `jsonb` and MySQL `JSON` refuse such text, so there that policy failed at save. The
+  engine now refuses such text for every adapter. A check for such a subject id denies with `IAM_VALIDATION_FAILED`,
+  reported to `onError`, before the adapter is asked. A check whose scope or resource id holds such text denies the
+  same way, as does a subject handed to `authorize` with such text in its id, roles or scoped roles. These reads make a
+  cached `can()` or `check()` about 13 ns slower, out of about 370, and a cached `authorize()`, which also reads the
+  subject it is given, about 26 ns. The `iamEvaluate` functions read the subject they are given too, about 30 ns a call,
+  so `iamEvaluatePolicyFast()` on a policy of two rules takes about 85 ns against 55. In 6.0.0 Dave, banned in
+  `org\uFFFD`, was denied there and allowed in `org\uD800`, which the app's own SQL read as `org\uFFFD`. The scope is
+  refused before the roles held in it are merged, so a `beforeEvaluate` that turns such a scope into its U+FFFD form
+  cannot skip them. `engine.admin` refuses such an id or scope on a grant and on `setAttributes`, and a policy or role
+  with such text anywhere in it, as a later paragraph says. Revokes and deletes still take such ids.
+  On the Drizzle and Prisma adapters, `deleteRole('r\uD800')` deletes the role kept as `r\uFFFD`, and now also the
+  `inherits` edges that name it in either form. 6.0.0 left those edges, so a role saved again as `r\uFFFD` was inherited
+  again by the roles that had inherited the deleted one. Such a revoke or delete now also ends the cached checks of the
+  U+FFFD form, on this engine and on every peer the invalidator reaches. In 6.0.0 the store took the grant or the role of
+  that form, and the checks cached for it went on allowing until `cacheTTL` ended.
+  
+  **A save or an import refuses a row a store would refuse, which in 6.0.0 could leave an import with its allows written
+  and its denies not.** This is a security fix for 6.0.0. `import` writes row after row. On Postgres and MySQL a row with
+  half of a surrogate pair in a description, a rule id or metadata, which `jsonb` and `JSON` refuse, failed at its write,
+  after the rows before it had landed: in merge and in replace mode, a snapshot's allow-all was written, its deny was not,
+  and a user it denies was allowed. Prisma on Postgres uses the same `jsonb` columns. `savePolicy`, `saveRole` and every
+  row of `import` now refuse such text anywhere in the row, keys included, and U+0000, which Postgres refuses in text and
+  `jsonb`, before the first write. They also refuse a `version` that is not a whole number from 1 to 2147483647, a name or
+  a role's scope with no character other than white space, which the SQL schemas refuse, and `NaN` or `Infinity`, which
+  JSON keeps as `null`, so a deny on `level lt Infinity` read back as `lt null` would never apply. Every adapter's own
+  `savePolicy` and `saveRole` refuse the same rows. A read still takes a row 6.0.0 stored with such text where no store
+  compares it. This check does not know MySQL's column sizes. On Drizzle, a save, a grant, a scope move and
+  `setSubjectAttributes` refuse an id, a scope or an actor longer than its column, 191 characters on MySQL, with
+  `reason: 'too-long'` before they write. A name over 191 characters, a description over 1,024, JSON nested deeper than
+  100, and on Prisma any value longer than its column are refused by MySQL at the write, in strict mode, its default.
+  
+  **An import that fails partway no longer allows what both the old rows and the snapshot deny, when at most one of its
+  writes can both add access and take it away.** This is a security fix for 6.0.0, where `replace` deleted the stale rows
+  first and both modes wrote the snapshot in its own order. A store that failed partway, on a lost connection or a
+  timeout, kept what was written before: with `deny-old` deleted and `deny-new` not yet written, a user both deny was
+  allowed. The import now plans its writes before the first one. What can only take access away goes first, such as a
+  policy that only denies. What can only add it goes last, such as a policy that only allows, and after it the delete of a
+  stale policy that only denies. An allow with a condition can take access away too, since where its condition fails it
+  denies, and so can a role, whose permissions deny whoever does not hold it, so these go in between. When at most one
+  write goes in between, a failure leaves a store that allows no more than the old rows or the snapshot. A role save that
+  changes the role's permissions, parents or scope is such a write. With two or more, a failure between them can still let
+  through what both sides deny, as in 6.0.0. A merge that moves a policy's deny on reading `secret` into a permission of
+  the role `reader` saves the policy first, so a failure at the role save lets users without `reader` read the secret.
+  Moving a permission from one role to another is the same: between the two role saves no role holds it, so a policy that
+  allows it to everyone lets everyone do it. If an import fails, run it again until it succeeds, or run it in a
+  transaction. On Drizzle with node-postgres, postgres-js or mysql2, an import through `engine.withTransaction(tx)` inside
+  `db.transaction(async (tx) => ...)` is rolled back on any failure. better-sqlite3 and `bun:sqlite` run transactions
+  synchronously and cannot hold it: better-sqlite3 throws `Transaction function cannot return a promise`, and on both the
+  import goes on outside the transaction. The import also asks the adapter about every id
+  before its first write, through the new optional `IAdapter.assertWritableId`. The HTTP adapter's refuses an id it
+  cannot put in a URL, such as `team/a`, with `IAM_HTTP_ID_INVALID`. In 6.0.0 a `replace` import had deleted `deny-old` by
+  then, and wrote nothing. The import's mutation events follow the new order of its writes. Under
+  `policyCombine: 'first-applicable'`, where the order of the policy list decides, the policies are still saved in the
+  snapshot's order. A snapshot that holds one id twice is written as its last row, once, as the last one stayed in 6.0.0
+  too. `policiesAdded`, `rolesAdded` and the mutation events now count such an id once, where 6.0.0 counted every row.
+  An import in merge mode now stops before any write when the adapter cannot read a stored policy, as replace mode
+  already did. The order of its writes depends on what each save replaces, so without the stored policies a failure
+  partway could drop a deny before what takes its place landed. 6.0.0 went on and counted such a list as empty. The
+  error is the adapter's `IAM_UNREADABLE_POLICY`, whose `meta.policyId` names the row. Repair it with
+  `admin.savePolicy` or delete it with `admin.deletePolicy`, which still work while it is stored, and import again. A
+  role the adapter cannot read still does not stop a merge.
+  
+  **A 6.0.0 store can hold rows written that way.** Grants and attributes written for such a subject id are kept under
+  its U+FFFD form, which now reads them, and a revoke with the original id also takes a grant away from the U+FFFD form.
+  Grants in such a scope are kept the same way. A request in the original scope missed them, a ban included, and is now
+  refused. Look for
+  U+FFFD in the id and scope columns of your IAM tables: the Drizzle adapter page has a query for each database. A store
+  that keeps such text as it was written, such as SQLite's JSON columns or the file adapter, can also hold a policy or
+  role with it in a target, a scope, an `inherits` edge or a condition. Every check denies after the upgrade until such a
+  row is saved again with well-formed text, and `onPolicyError` names it. When a role's id is what is wrong, save the role
+  again under a well-formed id, grant that id to every holder of the old one and point the policies at it, and only then
+  delete the old row, since deleting it takes its grants, a ban's included. The engine reads every stored policy and role
+  for such text when it builds its table, so the first check of an engine, and the first after a policy or role changes,
+  takes longer: about 25 microseconds more for 100 roles with conditions, 95 against 71 in `bun run bench role-count`, and
+  about a quarter of a millisecond more for 1,000.
+  
+  **The file adapter keeps the store's file mode and group.** A write renames a temp file over the store, and the temp
+  file got the process default mode and the process's group. Under the usual umask of 022, a store kept at `0600` became
+  `0644` after the first admin write, so every local user could read its policies, roles and subject attributes, and a
+  store kept at `0640` for a small group of readers moved to another group. A write now creates the temp file with the
+  owner's bits alone, gives it the store's group, and its owner when the process runs as root, and then the store's mode.
+  When the group cannot be kept, because the process is not in it or the driver cannot change it, the store loses its
+  group bits instead. A new store is created `0600`. ACLs and extended attributes are still not kept. This needs a driver
+  with `stat` and `chmod`, which `node:fs/promises` has. A driver without them works as before. A 6.0.0 process that
+  writes the file still widens them, so check the mode and group of your store file once the last 6.0.0 process using it
+  has stopped: if an earlier write widened them, set them back with `chmod` and `chgrp`, and the adapter keeps them from
+  then on.
+  
+  **What changes for a custom file driver.** `IFS` gains optional `stat`, `chmod` and `chown`, and a driver with none of
+  them works as it did. One that adds `stat` and `chmod` takes on a few things with them. Its `writeFile` gets
+  `{ encoding: 'utf8', mode }` instead of `'utf8'` for a file the adapter creates. An error from `stat` other than
+  `ENOENT`, or from `chmod`, fails the write. The temp file is only as narrow as that `writeFile` makes it until the
+  `chmod`. A `stat` that reports no `gid` makes every write clear the store's group bits, since the adapter cannot tell
+  whether the group changed. `chown` is optional even then.
+  
+  **The file adapter refuses a row whose id is not its key.** It reads policies and roles back by their key, and never
+  compared the key with the `id` inside the row. A role copied under a new key that kept the old `id` replaced the
+  original, so everyone who held that role got the copy's permissions. Such a row is now refused like a row that does
+  not parse. `onPolicyError` names its key, the read throws `IAM_UNREADABLE_POLICY` or `IAM_UNREADABLE_ROLE`, and every
+  check denies until the file is fixed. The adapter always writes a row under its own id, so only a hand edit can be
+  affected. Before you upgrade, check that each key under `policies` and `roles` in your store file equals the `id`
+  inside it.
+  
+  **The Redis adapter refuses a row whose id is not its hash field**, in the same way: `onPolicyError` names the field,
+  and `listPolicies`, `getPolicy`, `listRoles` and `getRole` throw `IAM_UNREADABLE_POLICY` or `IAM_UNREADABLE_ROLE`. A role
+  block copied with `HSET` under a new field that kept the old id stood in for the original, and a copied policy went on
+  deciding after `deletePolicy`. The adapter always writes a row under its own id, so only a hand edit can be affected.
+  Before you upgrade, check that each field of the `policies` and `roles` hashes equals the `id` inside it.
+  
+  **The engine refuses two stored policies, or two stored roles, with one id.** It held one role per id, the last, so the
+  same copied role got through any adapter that cannot see it, such as HTTP. The engine now treats the pair like a row it
+  cannot read: it reports `IAM_POLICY_COMPILE_FAILED` through `onPolicyError`, with `meta.detail` saying
+  `two stored policies have this id` or naming the role, or prints its one line, and denies every check until the store
+  is fixed. An HTTP server that returns a row twice, from a join for example, now denies everything: make it return each
+  id once.
+  
+  **`getEffectiveRoles()` rejects where every check denies on a stored row**, as `explain()` does: a policy or role that
+  cannot be read, or two with one id. It rejects with `IAM_POLICY_COMPILE_FAILED`, and `onPolicyError` names the row. It
+  used to answer with roles that the checks refuse, such as an `admin` that a copy of `viewer` inherits. It also rejects
+  where the checks' load stops at a cap and every check denies: with `IAM_TABLE_TOO_LARGE` past `IAM_MAX_TABLE_PAIRS`,
+  and with `IAM_ENGINE_ROW_CAP_EXCEEDED` past `maxPolicies`. 6.0.0 read no policies in `getEffectiveRoles` and returned
+  the roles in both cases. If you show its list in a UI, its catch now also sees a broken store.
+  
+  **The HTTP adapter's `timeoutMs` covers the body.** It used to stop at the headers. A server that sent its headers and
+  then stalled held the check until the engine's `adapterTimeoutMs`, 5 seconds by default, and the read was not retried.
+  The timeout now runs until the body is read, so such a read is aborted at `timeoutMs`, retried like a request that got
+  no answer, and counted as a failure by the circuit breaker. A 4xx, or a body that is not JSON, is still an answer and is
+  not retried. The adapter enforces both timeouts itself rather than leave them to `fetch`, because Node's own `fetch`
+  can lose the signal of a request whose body is being read once a garbage collection runs, and such a read went on past
+  both. A call whose signal has already aborted now rejects at once, even with a `fetch` that ignores the signal. If your
+  `timeoutMs` is close to the time a large `listPolicies` takes to download, raise it, and keep the engine's
+  `adapterTimeoutMs` above it, since that one ends the whole call, retries included.
+  
+  **The HTTP adapter stops a call the engine gave up on.** When `adapterTimeoutMs` ends a call, the adapter no longer
+  tries again against the aborted signal. The circuit breaker counts that call as a failure when no status had come
+  back, and as an answer when one had, so checks the engine gives up on while a slow body arrives do not open the
+  circuit.
+  
+  **The HTTP adapter refuses an id or a scope that is not well-formed text with its own code.** Half of a surrogate
+  pair, such as `'x\uD800'`, has no UTF-8 form for a URL, so every call that puts such an id in its path, and
+  `revokeRole` with such a scope, threw a bare `URIError`, as in 6.0.0. They now throw `IAM_HTTP_ID_INVALID` with
+  `reason: 'not-well-formed'` and send nothing, and `assignRole` refuses such a scope the same way. Revokes and deletes
+  are refused too: the SQL and Redis adapters look such an id up as its U+FFFD form, and this adapter does not send that
+  form, since it names another id. Fix such a row or grant on the server, in its own store. When that store keeps it
+  under its U+FFFD form, as a SQL or Redis store does, send that form.
+  
+  **A blocked `IamMetricsPanel` reads nothing.** Without a development signal it rendered nothing, but it still called
+  `engine.stats.get()` and `metrics.snapshot()` once to fill its first render. It now checks first, as the other panels
+  do.
+- c2dc9de: **A save checks the copy it stores.** This is a security weakness that 6.0.0 has. `engine.admin.savePolicy`, `saveRole`
+  and `import`, and the `savePolicy` and `saveRole` of every built-in adapter, checked the row they were given and then
+  stored a copy of it. The memory and file adapters keep a `structuredClone`, and the Redis, HTTP, Drizzle and Prisma
+  adapters send JSON. Both keep only an object's own enumerable data. A condition written as a class with getters, made
+  with `Object.create`, or holding a key that is not enumerable passed the check and was stored without that data.
+  
+  What that did depends on the key. A grant whose `conditions` was a getter was stored with no conditions, and a policy
+  whose `targets` was one was stored without them, so it applied to every request. Both read back as valid rows, on every
+  adapter, and grant more than the row as written. A condition group came out as `{}`, which reads as no condition: the
+  memory adapter, and the file adapter until it read its file again, let everyone through a rule meant for owners only.
+  The other adapters refuse such a row when they read it, so their checks failed with `IAM_UNREADABLE_POLICY` or
+  `IAM_UNREADABLE_ROLE` instead. This affected you if your code builds policies or roles from class instances or other
+  objects that are not plain, and saves them. Rows written as plain objects, as the builders write them, were stored as
+  written.
+  
+  Now each save copies the row, refuses it when the copy lost a key the row shows, validates the copy, and stores or sends
+  that same copy. `engine.admin` hands your adapter the copy it checked, not your object. A refused row throws
+  `IAM_VALIDATION_FAILED` with the issue `INVALID_TYPE` at the key the copy lost, and nothing is written. In `replace`
+  mode, `import` refuses it before it deletes anything. A memory adapter seed is checked the same way, so a seed whose copy
+  would lose a key throws from the constructor. The seed is still not validated otherwise, except that a row nested deeper
+  than that check walks, 64 steps or about 30 condition groups, throws with `LIMIT_EXCEEDED`. No check reads that deep.
+  
+  **A save refuses an operand that JSON would write as `null`.** This is a security weakness that 6.0.0 has too. The
+  validators accepted `NaN`, `Infinity` and `-Infinity` as a condition's operand, alone or in a list, and passed over a
+  hole in a list. Every adapter but memory writes a row as JSON, which writes each of them as `null`: the Redis and HTTP
+  adapters, the Drizzle and Prisma JSON columns, and the file adapter once it reads its file again. `eq null` and
+  `in [null]` match a subject that lacks the attribute, so an allow on `subject.attributes.team` with `eq NaN`,
+  `in [Infinity, 'eng']` or a list with a hole before `'eng'` was stored as a rule that also let in every subject with no
+  team. The memory adapter answered the rule as written, so the same row decided differently by store.
+  
+  Now the validators refuse such an operand with the issue `OPERAND_TYPE_MISMATCH` at its `value`, so every save and
+  `import` refuses it and nothing is written. The evaluator refuses it too, with `IAM_CONDITION_OPERAND_TYPE`, so a row
+  seeded into the memory adapter past the validator is Indeterminate when a check reads it, as an operand of the wrong
+  type is. A `$`-reference that resolves to such a value is refused the same way. A literal `null` is kept as it is.
+  
+  **A row that is not plain data is refused with its code.** 6.0.0 failed closed here, but without a code or a path. A
+  save of a `Proxy`, or of a row holding a function or a symbol, threw the runtime's own `DataCloneError`. A `bigint` in
+  `metadata`, or an object that holds itself, threw a bare `TypeError` from `JSON.stringify` on the five adapters that
+  write JSON. Both came from the adapter, so in `replace` mode `import` had already deleted the stored rows it did not
+  bring. Now each is refused with `IAM_VALIDATION_FAILED` and the issue `INVALID_TYPE` at the first such value, and
+  nothing is written: `engine.admin` refuses it before it calls the adapter. The memory adapter refuses a row JSON cannot
+  write too, so that it stores what the others store, and a memory adapter seed that no copy can be made of throws
+  `IAM_VALIDATION_FAILED` from the constructor.
+  
+  **Check after you upgrade.** Stop every 6.0.0 process that writes to the store first, an admin API, an import or a script among them, and check once all of them run this version: a 6.0.0 process still writes the rows below, and the upgraded ones answer from them. A save that passed before can now be refused, if the row held getters, inherited keys or
+  keys that are not enumerable, an operand JSON would write as `null`, or a value that is not plain data, as above. Write
+  such rows as plain objects; a class whose fields are its own is fine. Rows already stored by 6.0.0 were stored as
+  copies, so the lost data is not in them. Look for a condition group that is `{}`, and for a grant or a policy that lost
+  its `conditions` or `targets`. `engine.preload({ validator: true })`, `validatePolicy` and `validateRole` refuse a group
+  that is `{}`. A missing `conditions` or `targets` is valid, so compare those rows with the code that wrote them. A row a
+  JSON adapter stored under 6.0.0 holds `null` where such an operand was, and `null` is a valid operand. Look for
+  `eq null`, `neq null` and a `null` in an operand list, and compare them with the code that wrote them too.
+- b5df843: **`drizzle-kit generate` now writes a first MySQL migration that MySQL takes.** With drizzle-kit 0.31, the unique index
+  of the MySQL schema on `iam_assignments` came out with its `coalesce(scope, '')` quoted as column names. MySQL refused
+  that migration with ERROR 1064, and `drizzle-kit migrate` stopped without a message and made no tables. So the Drizzle
+  quick start gave a MySQL user no tables. This happened in 6.0.0 too. The schema now declares the expression so that
+  drizzle-kit writes it right, and the index is the same. If you fixed that line by hand on 6.0.0, there is nothing to
+  do: a migration generated over your 6.0.0 snapshot leaves the index alone. drizzle-kit still writes the line wrong in
+  a migration that adds this index to a table that already exists, so write such a line by hand, as the Drizzle page
+  shows. Use `drizzle-kit generate` and `drizzle-kit migrate` on MySQL, not `drizzle-kit push`: push makes the tables in
+  an empty database, but once the index exists, every push stops with `Expected string, received null`, since
+  drizzle-kit 0.31 cannot read the expression back. 6.0.0 had the same problem, and there push made no tables at all.
+- 57b2d6b: **On MySQL, ids that differ only in case or accents no longer share grants.** The Drizzle schema left every id and scope
+  column on MySQL's default collation, `utf8mb4_0900_ai_ci`, which ignores case and accents. So `ALICE` held the roles
+  and read the attributes of `alice`, and so did a spelling with an accented letter. On a database whose default is
+  `utf8mb4_unicode_ci` or `utf8mb4_general_ci`, as many made before MySQL 8 are, so did `alice ` with a trailing space.
+  `revokeRole('DAVE', ...)` removed the grant of `dave`, and saving a role as `ADMIN` overwrote `admin`. This affects
+  apps that keep their grants in MySQL, when two subjects, roles or policies can have ids that differ only that way, such
+  as ids a user picks. The Drizzle adapter on Postgres and SQLite is not affected. Their shipped `text` columns compare
+  exactly, and a table of your own there, such as one with a `citext` or an integer id column, keeps comparing ids as its
+  columns do, for reads and writes alike.
+  
+  The eight id and scope columns now use `utf8mb4_0900_bin`, so `alice`, `ALICE` and `alice ` with a trailing space are
+  three different ids. That collation needs MySQL 8.0.17 or later. On MySQL the adapter also checks every row it reads
+  and keeps only the id it asked for, so a database that is not migrated yet stops sharing grants across spellings as
+  soon as you upgrade. Where the row of another spelling cannot safely read as no row, the adapter refuses with
+  `IAM_ENGINE_PARAM_INVALID` and `reason: 'collides'`. Reading attributes stored only under another spelling of the
+  subject throws, so every check for that subject is denied. Saving a role, a policy or attributes, and deleting a role
+  or a policy, throw while another spelling of the id is stored.
+  On Prisma and Drizzle, half of a surrogate pair is not another spelling: the database keeps it as U+FFFD, so a delete
+  or a scope move by either form reaches that row. So does a scope move on Redis, which moves a grant in one script that
+  names the grant as given, and Redis keeps that as U+FFFD too. Without `eval` Redis refuses the move.
+  Moving a grant to another scope throws while a grant of another spelling sits at either scope, and returns `false`
+  when only another spelling holds the grant. Revokes still reach every spelling, and a grant that collides with another
+  spelling is skipped, so migrate.
+  
+  **Migrate MySQL, and look for colliding ids before you upgrade.** Run the three queries under "Upgrading MySQL to exact
+  ids" on the Drizzle adapter page. Rewrite the rows of one user or role stored under two spellings to the spelling your
+  app passes, or delete them. Leave the rows of two users whose ids collide until the migration, as that page says.
+  Rewriting them to one spelling would give one user the grants of the other. Check the spelling your app passes too. As
+  soon as you upgrade, a spelling other than the stored one reads no grants, and every check for it is denied while its
+  attributes are stored under the other spelling. After the migration those attributes stop applying, and a missing
+  `suspended` can widen access. Then `drizzle-kit generate` writes the `ALTER TABLE` lines. Put `SET FOREIGN_KEY_CHECKS`
+  around them and rebuild `uq_iam_assignments_subject_role_scope`, as that page shows. Without the `SET` lines
+  `drizzle-kit migrate` prints no error, exits with code 1 and leaves 2 of the 8 columns changed; add them and run it
+  again. Apply it, then check that every grant still has its role, as the last step on that page shows: with the checks
+  off, MySQL does not check the foreign key again, so a grant that names its role in another spelling points at no role
+  after the migration.
+  
+  **Prisma on MySQL had the same problem.** Prisma creates MySQL tables in `utf8mb4_unicode_ci`, which ignores trailing
+  spaces as well, and Prisma cannot set a column's collation. The Prisma adapter now checks the ids of the rows it
+  reads, on every database, as the Drizzle adapter does on MySQL. Grants of another spelling are skipped, and reading
+  attributes, saving or deleting under another spelling of a stored id throws `IAM_ENGINE_PARAM_INVALID` with
+  `reason: 'collides'`. A scope move throws it too while a grant of another spelling sits at either scope, and returns
+  `false` when only another spelling holds the grant, of the subject, the role or the scope. 6.0.0 moved a grant stored
+  as `EDITOR`, or at `ORG-1`, when asked to move `editor` at `org-1`. Revokes still reach every spelling until the
+  columns change. The tables `schema.prisma` makes on Postgres and SQLite compare exactly, so nothing changes there. A
+  column of your own that does not, such as `citext`, or a `uuid` column given an id in capitals, now gets those
+  refusals. Use one that ignores case only if your app treats two spellings as one person: the lockout below can happen
+  there too, and only a column that compares exactly ends it. The Prisma adapter page gives the SQL for a new migration,
+  and the steps for tables that already hold rows: look for colliding ids before you upgrade, and once the migration is
+  applied, check that every grant still has its role.
+  
+  **Until the migration runs, someone else can lock a user out.** On a MySQL table not yet migrated, with either adapter,
+  a subject that has no attributes of its own is denied every check while attributes are stored under an id that differs
+  from its own only in case or accents. On a table whose collation ignores trailing spaces, such as the ones Prisma makes
+  or a Drizzle table made under `utf8mb4_unicode_ci`, a trailing space is enough. That includes checks that only test
+  roles. Its own `setAttributes` throws the same refusal. In an app that lets people choose their ids, another user
+  can cause this: sign up as `ALICE`, and once the app stores attributes for that id, `alice` is locked out if she has
+  none stored. 6.0.0 read those attributes as hers, which is what this release fixes, and reading none could let her past
+  a deny that tests one, so the adapter refuses instead. The migration ends it. If people choose their ids in your app,
+  run it before the upgrade or in the same deploy. Deleting the other user's attributes is not a safe way around it: the
+  app may store them again, and until then a deny that tests them no longer applies to that user.
+  
+  **Under 6.0.0, two users whose ids differ only in case or accents shared one bag of attributes.** On a table that
+  ignores trailing spaces, so did two ids that differ only in those. 6.0.0 read and wrote the two ids as one subject, so
+  the bag stored under one spelling may hold what your app set for the other user, such as a `suspended` an admin set.
+  After the migration it belongs only to the id it is stored under. If an admin suspended `alice` while the bag was
+  stored as `ALICE`, then after the migration `alice` is no longer suspended, and `ALICE` is. Right after the migration,
+  set the attributes of both users again from your app's own records, deny attributes such as `suspended` first, and
+  check their grants against those records too. Step 1 of "Upgrading MySQL to exact ids" on the Drizzle adapter page
+  says how to find such pairs.
+  
+  **On MySQL, an id longer than 191 characters is refused instead of cut.** `assignRole` used `INSERT IGNORE`, which
+  stored the first 191 characters of a longer subject id or scope. The grant went to whoever holds that prefix, and
+  `revokeRole` with the same long id then removed nothing. Every Drizzle write now refuses an id, a scope or an actor
+  longer than its column before it writes anything, with `IAM_ENGINE_PARAM_INVALID` and `reason: 'too-long'`. The limit
+  comes from the column's type, so the Postgres and SQLite schemas, which use `text`, have none. The grant insert is now an
+  `ON DUPLICATE KEY UPDATE` that changes nothing, so a repeated grant is still a no-op and every other error throws. A
+  grant that a CHECK or the foreign key refuses, such as one for a subject id of only spaces, now throws where
+  `INSERT IGNORE` skipped it.
+  
+  **Look for grants 6.0.0 already cut.** This lists the grants whose subject id or scope is exactly 191 characters, which
+  may be a longer one cut short:
+  
+  ```sql
+  SELECT id, subject_id, role_id, scope FROM iam_assignments
+    WHERE CHAR_LENGTH(subject_id) = 191 OR CHAR_LENGTH(scope) = 191;
+  ```
+  
+  Review every row, and revoke the ones your app did not mean, with the id as stored. The Drizzle adapter page has the
+  same step under "Upgrading MySQL to exact ids".
+- ca69cf6: **Deleting a role on Redis takes it from every holder, behind an ioredis `keyPrefix` and on a Redis Cluster too.**
+  `deleteRole` found the role's grants with `KEYS` through the client. ioredis does not add its own `keyPrefix` to a `KEYS`
+  pattern, so with `new Redis(url, { keyPrefix })` the sweep found no grant at all. On a `Cluster`, ioredis sends `KEYS` to
+  one master, so only the grants stored there went. Nothing was reported. Every holder it missed kept the role id: a policy
+  that targets the id kept allowing them, and a role saved again under the id gave them its permissions. An app on one
+  Redis server without a client `keyPrefix` was not affected.
+  
+  The sweep now lists the sets with `SCAN`, which does not hold the server the way `KEYS` does. It puts the client's
+  `keyPrefix` in the pattern and takes it off the keys it finds, and on a `Cluster` it scans every master. When it cannot be
+  sure it saw every set, for example when some slot belongs to a master the client has lost, it sweeps what it can reach
+  and reports through `onPolicyError`. If one master's `SCAN` fails, the others are still swept, and `deleteRole` then
+  rejects with that error. The stored keys are the same as in 6.0.0. A wrapper of your own is still asked through its
+  `keys`, which must answer every matching key on every node, named as its other methods take them. node-redis's cluster
+  client is not supported, and the docs now say so.
+  
+  On ioredis, `deleteRole` now sends `SCAN` on each master instead of `KEYS`, so the Redis user needs `+scan`. If
+  `deleteRole` rejected with `NOPERM`, grant that permission and call `deleteRole` again.
+  
+  **On a Cluster that reads from replicas, the reads a write depends on go to the master.** With `scaleReads` set to
+  `'slave'`, `'all'` or a function, ioredis sent the adapter's reads to a replica, and a replica can be behind. So
+  `deleteRole` missed the grants a replica had not received yet, `assignRole` could grant a role deleted a moment before,
+  the `inherits` rewrite and `setSubjectAttributes` could write an older version back, and `revokeRole` without a scope
+  could leave a grant given just before it. Nothing was reported. These reads now go to the master as a one-line Lua
+  script through `EVAL`, so such a client needs `eval` and the Redis user needs `+eval`. If `deleteRole` rejected with
+  `NOPERM` there, grant `+eval` and call `deleteRole` again. Checks and the engine's admin reads still follow
+  `scaleReads`. Keep it at `'master'` unless stale reads there are acceptable: a check can still allow, until the replica
+  catches up, a grant revoked a moment ago. `updateAssignmentScope` runs on the master, as one script.
+  
+  **A role row that cannot be read no longer keeps a deleted role's grants on Redis.** This is a weakness of 6.0.0.
+  `deleteRole` removed the role, then rewrote the `inherits` of the other roles, and only then swept the grants. The
+  rewrite throws `IAM_UNREADABLE_ROLE` on a role row it cannot read, such as a corrupt or foreign entry in the roles hash,
+  so it stopped there and the sweep never ran. The call rejected, but every holder kept the role id, and a role saved
+  again under the id gave them its permissions. The roles after that row kept their `inherits` edge to the id too, so
+  their holders got it as well. This affected any app on the Redis adapter that deleted a role while such a row was
+  stored. The sweep now runs whatever the rewrite did, and the rewrite reports such a row and goes on with the others. The
+  edges still go before the grants, so that no role saved again under the id while the sweep runs reaches anyone through
+  them. `deleteRole` still rejects with `IAM_UNREADABLE_ROLE`, so fix or delete the row and call it again.
+  
+  **One set the Redis sweep cannot read no longer stops it.** This is a weakness of 6.0.0. The sweep stopped at the first
+  assignment set it could not read or write, and every set after it kept its grants of the deleted role. On a server the
+  adapter shares with another app and no `keyPrefix`, one string key of that app such as `assignments:2026-q1` was enough:
+  it answers `WRONGTYPE`, so every `deleteRole` stopped there. On a Cluster, one closed connection was enough. A `SCAN`
+  that failed part way dropped the sets its earlier pages had found, and either error skipped the reports of what the
+  sweep could not be sure of. The sweep now goes on past such a set, sweeps what a failed `SCAN` had found, and reports
+  each cause through `onPolicyError`, naming up to ten sets it could not sweep. `deleteRole` still rejects with the first
+  error. On a server shared with another app, give the adapter a `keyPrefix` of its own.
+  
+  **A role saved while `deleteRole` runs on Redis is no longer written back as it was before.** This is a weakness of
+  6.0.0. The `inherits` rewrite read every role row once and wrote the changed copies back. A `saveRole` that landed
+  meanwhile on a role that inherited the deleted one was undone, a permission it took away included, and a role deleted
+  meanwhile was stored again. Each role is now written back only over the row that was read. On a client with `eval`,
+  ioredis included, that is one Lua script, which closes the races once the Redis user has `+eval`. Without `eval`, or
+  when the server refuses the script, the adapter reads the row again just before it writes, and a save that lands between
+  those two commands is still lost. A delete of that role that lands there is undone by the write, which stores the role
+  again for a moment: the adapter sees that from the `HSET` answer, removes the role again unless it changed since, and
+  reports it through `onPolicyError`. A save of that role that lands just before that removal is removed with it. So a
+  wrapper of your own must answer `hset` as Redis does, 1 only when it created the field. A refused script does not make
+  `deleteRole` reject, so it needs no new permission for this: the adapter warns once through `console.warn`,
+  `[@gentleduck/iam:redis] the server refused EVAL (...)`, and goes on. Grant `+eval` to close those races. With `eval`, a
+  role row that is not UTF-8, written by another client, cannot be compared with what was read, so `deleteRole` reports it
+  and rejects: save that role again, then call `deleteRole` again. A write that fails for another reason, such as Valkey's
+  `ERR ACL failure in script` for a user who may not run `HSET`, is reported through `onPolicyError`, and `deleteRole`
+  rejects once the grants are swept: fix the cause and call it again.
+  
+  **A Redis sweep that could not finish is no longer logged as a malformed row.** With no `onPolicyError`, the reports of
+  a `deleteRole` that may have left grants behind went to `console.warn` as
+  `[@gentleduck/iam:redis] malformed row "roles:<id>"`, though no row was malformed. 6.0.0 logged its report for a client
+  without `keys` that way too. They now read `[@gentleduck/iam:redis] unfinished sweep "roles:<id>": <message>`.
+  `onPolicyError` gets the same arguments as before, and every other report keeps its wording. If a log alert looks for
+  `malformed row "roles:`, change it to look for `unfinished sweep "roles:`.
+  
+  **Check after the upgrade.** If you deleted a role on 6.0.0 with an ioredis `keyPrefix`, on a Cluster, or with replica
+  reads, or a `deleteRole` there rejected with `IAM_UNREADABLE_ROLE`, `WRONGTYPE` or a connection error, and no role has
+  been saved under its id since, call `deleteRole` again: it removes the grants the first call missed. If one has been
+  saved since, its former holders hold the new role too. To find them, run `SCAN` with
+  `MATCH '<client keyPrefix><keyPrefix>assignments:*'` on every master, read each set's members, and look for a member
+  that is the role id, or starts with the role id and a NUL byte. The Redis adapter page has the code. Revoke the grants
+  they should not have. After an `IAM_UNREADABLE_ROLE`, also check the roles that still inherit the id, whatever the
+  setup: 6.0.0 stopped the `inherits` rewrite at the row it could not read, and the holders of a role that still inherits
+  the id hold a role saved again under it. Fix or delete that row, then call `deleteRole` again, which takes those edges
+  away too. Check as well that a role saved while a `deleteRole` ran still holds what was saved. With replica reads, also
+  check the roles that inherited a deleted role, and the grants and attributes changed while the replicas were behind.
+- bb173f0: **A second invalidation in the same millisecond is no longer dropped as a replay.** With `secret` set, the Redis
+  invalidator signs every envelope, and each node applies a signature once. The signed payload had no nonce, so one event
+  published twice in the same millisecond was signed alike, and every peer dropped the second publish as a replayed
+  envelope. Ordinary admin writes do that, such as revoking two roles of one person in a row, or assigning a new role and
+  revoking the old one. A peer that had read the person between the two writes kept the state after the first one, a
+  revoked role included, until its `cacheTTL` ran out. The publisher also logged its own echo as a replay.
+  
+  Every signed envelope now carries a `nonce` of 16 random bytes in its payload, so no two publishes share a signature.
+  Receivers never read it and verify the payload as it arrives. Nodes on 5.13 and 6.0.0 accept the new envelopes and this
+  release accepts theirs, so a rolling upgrade needs no flag. Until every node is upgraded, an old node's two identical
+  publishes in one millisecond still count as one. A `replayed envelope (this signature was already applied)` drop while
+  old nodes remain can be that case.
+  
+  **Two invalidators on one channel each report their own drops.** The 60-second window that coalesces drop reports was
+  kept for the whole process, per channel. With two invalidators on one channel, such as one per engine, the first to drop
+  a message used up the window, and the other's `onMessageDropped` heard nothing for 60 seconds. Each invalidator now keeps
+  its own windows, one for inbound drops and one for publish failures, on the same schedule. Without the hook, such a
+  process now logs one warning per invalidator instead of one per channel.
+  
+  **A captured envelope with its signature spelled another way is no longer applied again.** This is a weakness of 6.0.0.
+  The replay check remembered each signature as it arrived, but one signature can be spelled in many ways that all verify.
+  Hex reads `A-F` as `a-f`, and `Buffer.from(sig, 'hex')` reads a character above U+00FF by its low byte, so U+0161 reads
+  as `a`, and about 248 characters read as each digit. Each spelling counted as a new signature, and there are far more of
+  them than anyone could send, so anyone who can publish on the channel could apply one captured envelope again as often
+  as they could send it inside the 30-second window, without the secret. The cap of 5,000 signatures per node bounded the
+  memory this took, not the number of copies. It affected every app that sets `secret`. An envelope only clears caches, so
+  the cost was load on the store, never a wrong allow. A `sig` that is not 64 hex digits is now dropped as
+  `signature mismatch` before the HMAC is computed, and the check remembers the signature as the node computes it, so a
+  copy with its `sig` in another letter case is dropped as `replayed envelope (this signature was already applied)`. Nodes
+  on 6.0.0 and this release send lower-case hex and keep accepting each other's envelopes, so nothing changes in a rolling
+  upgrade. If such drops come in volume, someone is repeating captured envelopes on your channel: tighten the Redis ACL.
+  
+  **A copy of an envelope from a node whose clock runs ahead is no longer applied again.** This is a weakness of 6.0.0. A
+  node remembered each signature for 30 seconds after it arrived, but it checks the window against the envelope's `ts`. An
+  envelope from a node whose clock ran 10 seconds ahead still passed the window for 40 seconds after it arrived, so a copy
+  sent in the last 10 of them was applied again, without the secret. The further ahead the clock, up to the 30 seconds the
+  window allows, the longer that gap. A node now keeps each signature until its envelope can no longer pass the window: 30
+  seconds after its `ts` or after it arrived, whichever is later. As above, the cost was load on the store, never a wrong
+  allow. Kept longer, the signatures of envelopes from a clock running ahead fill the cap of 5,000 a little sooner. Past
+  the cap the oldest signature goes, as in 6.0.0, and a copy of it still inside its window is applied again: one more
+  cache clear. Refusing new envelopes instead would leave caches stale.
+- 15b40d4: **Hono and Nest apps under a prefix are checked as the real type.** The Hono middleware read the whole path, so under
+  `app.use('/api/*', ...)`, the way the docs mount it, and under `app.route('/api', ...)` or `basePath('/api')`, every
+  request was checked as the type `api`, with the real type as its id. The Nest guard with `@IamAuthorize()` read the type
+  from the matched route, which starts with the global prefix, so under `app.setGlobalPrefix('api')` every route was `api`
+  too, `v1` under URI versioning, and the module's path under `RouterModule`. A deny on `admin` never fired for
+  `/api/admin/1`, where Express, mounted with `app.use('/api', ...)`, refused it.
+  
+  The Hono middleware now reads the path below the point where `app.use()` or `app.all()` mounts it, as Express reads
+  `req.path`. A route registered for one method is a route of its own, even when its pattern ends in `/*`:
+  `app.get('/api/admin/:id', mw, handler)` and `app.get('/files/*', mw, handler)` read the path below the base path of
+  their app, as an Express route does, and `app.post('/api/*', mw)` reads the whole path, as before. Hono registers
+  `app.use()` and `app.all()` the same way, one route for every method per handler, so for a pattern that ends in `/*` the
+  middleware looks at the routes that matched after it. A route below the mount point, such as `app.get('/api/admin/:id')`
+  after `app.use('/api/*', mw)`, makes it a mount point, beside other middleware too. A handler on its very pattern with
+  nothing below, as in `app.all('/files/*', mw, handler)`, makes it a route of its own, so `/files/report.pdf` is checked
+  as `files` with the file as its id, as in 6.0.0. Mounted on every path with `app.use('*', ...)`, it reads the whole
+  path, as before. A mount point with a regular expression, an optional parameter or a wildcard can cover more than one
+  segment, so it is refused: pass `getResource` there. On a Hono 4 that records no base path on its routes, a route of its
+  own reads the whole path, as before. The Nest guard now reads the type from the paths of the controller and the
+  handler, without the prefix, the version and the module path, on Express and on Fastify alike.
+  
+  **Some Hono shapes keep the 6.0.0 reading.** `app.use('/api/*', mw)` followed only by `app.all('/api/*', proxy)`, by
+  Hono 4's `app.mount('/api', ...)` or by Hono 5's `app.all('/api/*', mount(...))`, looks the same to the middleware as
+  `app.all('/api/*', mw, proxy)`. Hono keeps nothing that tells the two apart, so `/api/admin/1` is still checked as `api`
+  with the id `admin`, and a deny on `admin` does not apply there. The routes that matched each request decide, so with
+  `app.get('/api/admin/:id')` and `app.all('/api/*', fallback)` after the guard, `GET /api/admin/1` is checked as `admin`,
+  and `DELETE /api/admin/1`, which only the fallback matches, as `api`. Mount such a guard with
+  `app.route('/api', new Hono().use('*', mw))` or `app.basePath('/api').use('*', mw)` instead, which reads below `/api`
+  whatever follows it. On a Hono 4 that records no base path on its routes, pass a `getResource` that reads below `/api`;
+  the Hono page shows one. A later route with a literal segment where the mount point has a parameter keeps the 6.0.0
+  reading too, beside other middleware: after `app.use('/orgs/:orgId/*', mw, logger)`, `app.get('/orgs/acme/posts')` is
+  checked as `orgs`, with `acme` as its id. A sub-app at `/orgs/:orgId` reads it as `posts`. The Hono page lists these
+  shapes under "Shapes Hono registers alike".
+  
+  **Before you upgrade, check every policy written for the type of a prefix.** A policy for the prefix type, such as
+  `api`, stops matching. An allow on it stops allowing. A deny on it stops protecting the routes below the prefix, and a
+  broader allow, such as `read` on `*`, decides them instead. A deny on `admin` refused `/admin/users/5` under
+  `app.use('/admin/*', ...)`, `app.all('/admin/*', ...)`, `app.route('/admin', ...)` or `basePath('/admin')` on Hono, and
+  under `app.setGlobalPrefix('admin')` or a `RouterModule` path `admin` on Nest. After the upgrade that request is checked
+  as `users`, and the deny does not apply. Write such a deny for each real type below the prefix, or name the resource on
+  those routes (`iamGuard` on Hono, `@IamAuthorize({ resource })` on Nest), then confirm with the log below. A Nest route
+  with no literal path of its own under such a prefix, a `RouterModule` path, URI versioning or a host has no real type to
+  write a deny for: it is refused, so give it `@IamAuthorize({ resource })`.
+  
+  On Hono, a deny on `files` also stops protecting `app.all('/files/*', mw, handler)` on a request that a later route
+  below it matches, such as `app.get('/files/:name')`, even when that route never runs. Hono registers it as it registers
+  `app.use('/files/*', mw, logger)`, so `/files/report.pdf` is then checked as `report.pdf`. The same goes for
+  `app.use('/files/*', mw)` in front of `serveStatic()`. Register such a guard for the methods it serves, as
+  `app.get('/files/*', mw, handler)`, which always reads `files`.
+  
+  A Nest catch-all route under a global prefix or a module path, such as `@Get('*')` with `@IamAuthorize()` under
+  `setGlobalPrefix('api')`, took its type from them. It now has no type of its own and is refused, as it already was
+  without a prefix. Rewriting a policy does not help there: name the resource, as in
+  `@IamAuthorize({ resource: 'files' })`.
+  
+  A Hono `Context` built with Hono's own class outside `app.request()`, as some unit tests do, carries Hono's
+  `routeIndex` but no route, so the middleware now refuses it. Test through `app.request()`. A plain object with no
+  `routeIndex` still has its whole path read.
+  
+  To see what each request is checked as, log `req.resource` from the engine's `afterEvaluate` hook. The Hono and Nest
+  pages show how.
+  
+  **The Nest guard names the file a wildcard route matched.** `@Get('files/*')` gives the path as `params['*']` on
+  Fastify, and as the list `params.path` on Express, where Nest renames the route `/files/{*path}`. The guard read only
+  `params.id`, so the check ran with no id on both platforms and a deny on `secret.txt` never fired. The guard now reads
+  the wildcard when the route names no `:id`, and refuses a path with an empty, `.` or `..` segment, or with a `\`, as it
+  does for the list `/files/*id` gives on Express. `/files/` itself names no file. A wildcard of another name, such as
+  `files/*rest`, is still not read: name it `id`, or pass `getResourceId`.
+  
+  **A Nest route path written in router syntax names no type.** With `@IamAuthorize()`, `@Controller('posts{/:slug}')`
+  was the type `posts{`, which a deny on `posts` does not cover, while Express's middleware checks `/posts/1` as `posts`.
+  A first literal segment with router syntax in it, such as a group `{}`, a regular expression, a modifier `?`, `+` or
+  `!`, or a parameter inside the segment, as in `v:version`, is now refused. Name the resource on such a route:
+  `@IamAuthorize({ resource: 'posts' })`.
+- f99130e: **A role saved while `deleteRole` runs on Prisma is no longer written back as it was before.** This is a weakness of
+  6.0.0. `deleteRole` read every role once, then upserted each role that inherited the deleted one whole, as it had read
+  it. A `saveRole` that landed meanwhile on such a role was undone in every field. A permission or an inherit it took
+  away came back, and so did a scope or a condition it took off, so the role's holders got the wider grant back. A role
+  another admin deleted meanwhile was stored again, with its permissions. The
+  adapter now writes `inherits` alone, with `accessRole.updateMany`, and only where the row still holds the `inherits` it
+  read. `updateMany` creates no row, so a role deleted meanwhile stays deleted. A row that changed is read again and
+  written from what it holds now, five times at most. Then `deleteRole` warns through `console.warn`, as
+  `[@gentleduck/iam:prisma] unfinished sweep "roles:<id>": <message>`, and rejects. The role and its grants are gone by
+  then, so call `deleteRole` again to take away the edges that are left.
+  
+  **How Prisma compares `inherits` depends on the database.** Postgres compares the shipped `String[]` column as arrays,
+  in order. MySQL compares a `Json` column as a set, so a save meanwhile that only reorders the parents, or names one
+  twice, is written over, with the same parents. SQLite compares a `Json` column as the text it holds, so a row another
+  writer stored with other spacing never equals what was read from it. There the adapter compares the row's `updatedAt`
+  instead. That misses any write that leaves `updatedAt` as it was: a second save within the same millisecond, or a
+  write in SQL that does not set it. Such a write made meanwhile is undone, with no warning. So on SQLite, after a
+  `deleteRole` that ran while something else wrote roles, read the roles that inherited the deleted one again, and save
+  again what is missing. A SQLite table without `updatedAt` cannot be compared that way: `deleteRole` warns and rejects.
+  Save that role again through the adapter, then call `deleteRole` again.
+  
+  **A Prisma client of your own needs `accessRole.updateMany`.** `IamPrisma.ILike` gains it as an optional method, so a
+  client of your own without it still type-checks. Every Prisma client has it. Without it `deleteRole` cannot take the
+  deleted role out of the roles that inherit it, so it rejects before it deletes the role or its grants, where 6.0.0
+  upserted those roles. Add `updateMany` to such a client.
+  
+  **An inherit taken away while `deleteRole` runs on Drizzle no longer comes back.** This is a weakness of 6.0.0.
+  `deleteRole` read every role once, then set the `inherits` of each role that inherited the deleted one over whatever
+  the row held by then. An inherit that a `saveRole` took away meanwhile came back, and with it the permissions of that
+  parent for the role's holders. The rewrite now reads the text each `inherits` column holds with the row, and the
+  `UPDATE` holds only where the column still holds that text, exactly. That covers every form the adapter reads: a JSON
+  array, a JSON string holding the list, which `json: 'string'` stores in a `jsonb` or `json` column, and a text column
+  of your own. The row is read again after each write, and a row that changed is written from what it holds now, five
+  times at most. Then `deleteRole` reports it through `onPolicyError`, with `rowId: "roles:<id>"`, and rejects, so call
+  it again. A row read again unchanged after a write that missed it cannot be compared, as with a SQLite text holding a
+  byte that is not UTF-8. `deleteRole` reports that row at once and rejects: save that role again, then call `deleteRole`
+  again. A permission saved meanwhile was already kept on 6.0.0, and a role deleted meanwhile already stayed deleted,
+  since Drizzle wrote `inherits` alone.
+  
+  **A role row that cannot be read or written no longer stops the rewrite on Prisma and Drizzle.** This is a weakness of
+  6.0.0. The rewrite stopped at the first role row it could not read or write, and rejected. The roles after that row
+  kept their edge to the deleted id, so a role saved again under the id reached their holders. The rewrite now goes on
+  with the other roles, and rejects with the first error once they are written. A row it cannot read is reported, and
+  `deleteRole` rejects with `IAM_UNREADABLE_ROLE`. Fix or delete that row, then call `deleteRole` again, since the row
+  may inherit the deleted role too.
+  
+  **Check after the upgrade.** If anything could write roles while a `deleteRole` ran on 6.0.0, check the roles that
+  inherited the role it deleted. On Prisma, a save made meanwhile to such a role may be undone in every field, back to
+  what `deleteRole` read: the permissions with their scopes and conditions, the role's scope, its inherits, name and
+  metadata. So a save that scoped the role or a permission, or made a permission owner-only, was rolled back, and the
+  wider grant holds again. A role deleted meanwhile may be back too: delete it again. On Drizzle, look for an inherit
+  taken away meanwhile that is back.
+  
+  On either adapter, a 6.0.0 `deleteRole` that rejected partway, for any reason, left the edge on the roles after the
+  row where it stopped. To find such edges, fix or delete any role row the adapter cannot read, since `listRoles` throws
+  on one. Then run `validateRoles(await adapter.listRoles())` from `@gentleduck/iam/core/validate` and look for issues
+  with code `DANGLING_INHERIT`, or run the query below for your database. Call `deleteRole` with the missing id to take
+  those edges away. If a role has been created under that id since, the edges no longer dangle, so neither check shows
+  them, and `deleteRole` would delete the new role. Look at each role that inherits that id instead, and save the ones
+  that should not inherit the new role without it.
+  
+  ```sql
+  -- Postgres, Drizzle (jsonb)
+  SELECT r.id, x AS missing FROM iam_roles r
+    CROSS JOIN LATERAL jsonb_array_elements_text(
+      CASE jsonb_typeof(r.inherits) WHEN 'string' THEN (r.inherits #>> '{}')::jsonb ELSE r.inherits END) AS x
+    WHERE NOT EXISTS (SELECT 1 FROM iam_roles p WHERE p.id = x) ORDER BY 1, 2;
+  -- Postgres, Prisma (String[])
+  SELECT r.id, x AS missing FROM iam_roles r CROSS JOIN LATERAL unnest(r.inherits) AS x
+    WHERE NOT EXISTS (SELECT 1 FROM iam_roles p WHERE p.id = x) ORDER BY 1, 2;
+  -- MySQL, Drizzle or Prisma
+  SELECT r.id, j.x AS missing FROM iam_roles r,
+    JSON_TABLE(IF(JSON_TYPE(r.inherits) = 'STRING', CAST(JSON_UNQUOTE(r.inherits) AS JSON), r.inherits),
+      '$[*]' COLUMNS (x varchar(191) PATH '$')) j
+    WHERE NOT EXISTS (SELECT 1 FROM iam_roles p WHERE CAST(p.id AS BINARY) = CAST(j.x AS BINARY)) ORDER BY 1, 2;
+  -- SQLite, Drizzle or Prisma
+  SELECT r.id, j.value AS missing FROM iam_roles r,
+    json_each(CASE json_type(r.inherits) WHEN 'text' THEN json_extract(r.inherits, '$') ELSE r.inherits END) j
+    WHERE NOT EXISTS (SELECT 1 FROM iam_roles p WHERE p.id = j.value) ORDER BY 1, 2;
+  ```
+
 ## 6.0.0
 
 ### Major Changes
