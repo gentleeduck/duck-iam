@@ -259,11 +259,21 @@ describe('the release build runs in a job with no secret and no write token', ()
     expect(installs.filter((s) => !s.run.includes('--frozen-lockfile')).map((s) => `${s.job}: ${s.run}`)).toEqual([])
   })
 
-  it('hands the npm token only to the step that publishes the packed tarballs', () => {
-    const holders = jobs.flatMap((j) => j.steps.filter((s) => JSON.stringify(s).includes('NPM_AUTH_TOKEN')))
-    expect(holders.map((s) => `${s.job} / ${s.name}`)).toEqual(['publish / Publish'])
-    const [step] = holders
-    expect(step?.uses).toMatch(/^changesets\/action\/publish@/)
+  it('signs in to npm through trusted publishing, in the publish job alone, with no npm token anywhere', () => {
+    expect(readFileSync(join(REPO, WORKFLOW_FILE), 'utf8')).not.toMatch(/NPM_AUTH_TOKEN|NPM_TOKEN|NODE_AUTH_TOKEN/)
+    // `write-all` grants id-token too.
+    const signsIn = jobs.filter((j) =>
+      isMap(j.permissions) ? text(j.permissions['id-token']) === 'write' : text(j.permissions) === 'write-all',
+    )
+    expect(signsIn.map((j) => ({ job: j.id, environment: j.environment }))).toEqual([
+      { job: 'publish', environment: 'npm' },
+    ])
+    // Trusted publishing needs npm 11.5.1 or later. Node 24 ships npm 11, and a registry-url would write an .npmrc that
+    // reads a token.
+    const node = job('publish')?.steps.find((s) => s.uses.startsWith('actions/setup-node@'))
+    expect(text(node?.with['node-version'])).toBe('24')
+    expect(node?.with['registry-url']).toBeUndefined()
+    const step = job('publish')?.steps.find((s) => s.uses.startsWith('changesets/action/publish@'))
     const script = text(step?.with.script)
     expect(script).toMatch(/\bpublish --from-pack-dir /)
     expect(mentionsPackDir(script)).toBe(true)
@@ -368,7 +378,7 @@ const releasable: Package[] = readdirSync(join(REPO, 'packages'), { withFileType
     return [{ name: manifest.name, version: manifest.version, dir: `packages/${d.name}`, manifest: raw }]
   })
 
-/** A real package that the same npm token can publish, and that is not in this repo. */
+/** A real package of the same npm account, and not in this repo. */
 const OUTSIDER = '@gentleduck/error'
 
 /** This commit's package.json of `p` with `publishConfig` changed, as a compromised build could pack it. */
