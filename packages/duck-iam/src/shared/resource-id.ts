@@ -121,11 +121,26 @@ function classAtomAt(body: string, i: number): { char: string; length: number } 
   return /[A-Za-z0-9]/.test(next) ? undefined : { char: next, length: 2 }
 }
 
-/** The identifier that starts at `at`, or `''`. */
+/** A character that may start a parameter's name, as path-to-regexp 8 and a RegExp group name take one. */
+const NAME_START = /^[$_\p{ID_Start}]$/u
+
+/** A character that may go on a parameter's name. */
+const NAME_PART = /^(?:[$\p{ID_Continue}]|\u200c|\u200d)$/u
+
+/**
+ * The identifier that starts at `at`, or `''`, read by code point as Express 5 reads one, so `:año` names `año`.
+ * SECURITY: read in ASCII alone, `:año` named `a`, which Express 5 never sets, and the guard refused every request on
+ * the route as one an earlier route left behind; `:年` named nothing, so the route needed one parameter fewer.
+ */
 function nameAt(template: string, at: number): string {
-  let end = at
-  while (end < template.length && /[\w$]/.test(template[end] as string)) end++
-  return /^[A-Za-z_$]/.test(template[at] ?? '') ? template.slice(at, end) : ''
+  const first = template.codePointAt(at)
+  if (first === undefined || !NAME_START.test(String.fromCodePoint(first))) return ''
+  let end = at + (first > 0xffff ? 2 : 1)
+  for (let code = template.codePointAt(end); code !== undefined; code = template.codePointAt(end)) {
+    if (!NAME_PART.test(String.fromCodePoint(code))) break
+    end += code > 0xffff ? 2 : 1
+  }
+  return template.slice(at, end)
 }
 
 /** Reads a route template as Express 4, Express 5, Nest and Fastify write it. See {@link ITemplateReading}. */
