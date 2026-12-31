@@ -940,6 +940,17 @@ export function readsAsLeaf(node: object): boolean {
   return 'field' in node && !definesKey(node, 'all') && !definesKey(node, 'any') && !definesKey(node, 'none')
 }
 
+/**
+ * Whether `group`, which has no group key, holds nothing, so it means no conditions: no key of its own, and no key a
+ * leaf is read by, own or inherited.
+ * SECURITY: a leaf whose keys sit behind getters of its class holds no key of its own. Read as `{}`, as a rule's whole
+ * `conditions` it held for every request, where a plain leaf there is refused.
+ * PERF: the `in` tests run only for a group with no key of its own.
+ */
+export function holdsNothing(group: object): boolean {
+  return Object.keys(group).length === 0 && !('field' in group) && !('operator' in group) && !('value' in group)
+}
+
 /** Whether `item` is a leaf {@link AccessControl.ICondition} rather than an {@link AccessControl.IConditionGroup}. */
 export function isCondition(
   item: AccessControl.ICondition | AccessControl.IConditionGroup,

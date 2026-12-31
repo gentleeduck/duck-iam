@@ -518,7 +518,10 @@ Behaviours that follow from that shape:
   `reason: 'unknown-keys'` there too (`leafHasForeignKey`), as a misspelled
   `nnone` was passed over the same way up to 6.0.0. A key holding `undefined`,
   an inherited key and a symbol key are no keys, as `validatePolicy` reads them.
-- **`{}` is unconditionally true.** So is `{ all: [] }` and `{ none: [] }`.
+- **`{}` is unconditionally true.** So is `{ all: [] }` and `{ none: [] }`. A
+  group with no key of its own counts as `{}` only when it answers to no leaf key
+  either (`holdsNothing`): a leaf whose keys sit behind getters of its class is
+  refused like a plain one.
   `{ any: [] }` is unconditionally **false**: no item is true.
 - **`MAX_CONDITION_DEPTH` is 10** (`conditions.libs.ts`) and the comparison
   is `>=`, so a tree exactly 10 groups deep evaluates and 11 throws. Role

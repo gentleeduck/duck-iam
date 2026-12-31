@@ -5,6 +5,7 @@ import {
   definesKey,
   evalCondition,
   groupKeyOf,
+  holdsNothing,
   isCondition,
   isOperator,
   MAX_CONDITION_DEPTH,
@@ -125,13 +126,15 @@ export function evalConditionGroup(
   }
 
   // `{}` means no conditions, which is unconditionally true.
-  const keys = Object.keys(group)
-  if (keys.length === 0) return true
+  if (holdsNothing(group)) return true
 
-  // Unknown keys (a typo, a hand-edited row): "no conditions" would grant and `false` would retire a deny, so throw.
+  // Unknown keys (a typo, a hand-edited row), or a leaf: "no conditions" would grant and `false` would retire a deny,
+  // so throw. A leaf whose keys sit behind getters has none of its own, so they are named by what it answers to.
+  const keys = Object.keys(group)
+  const named = keys.length > 0 ? keys : ['field', 'operator', 'value'].filter((key) => key in group)
   throwIamError('IAM_CONDITION_GROUP_INVALID', {
     reason: 'unknown-keys',
-    detail: `condition group has no recognised key (saw ${keys.join(', ')})`,
+    detail: `condition group has no recognised key (saw ${named.join(', ')})`,
   })
 }
 
@@ -150,7 +153,7 @@ export function matchesUnconditionally(group: AccessControl.IConditionGroup | un
   const key = groupKeyOf(group)
   if (key === 'all') return Array.isArray(group.all) && group.all.length === 0
   if (key === 'none') return Array.isArray(group.none) && group.none.length === 0
-  return key === '' && Object.keys(group).length === 0
+  return key === '' && holdsNothing(group)
 }
 
 /**

@@ -12,6 +12,7 @@ import {
 import { evalConditionGroup, matchesUnconditionally } from '../conditions/conditions'
 import {
   groupKeyOf,
+  holdsNothing,
   isCondition,
   isOperator,
   leafHasForeignKey,
@@ -1163,7 +1164,7 @@ function conditionsMayThrow(group: unknown, depth = 0): boolean {
   if (depth >= MAX_CONDITION_DEPTH || group === null || typeof group !== 'object') return true
   const key = groupKeyOf(group)
   if (key === null) return true
-  if (key === '') return Object.keys(group).length !== 0
+  if (key === '') return !holdsNothing(group)
   const items: unknown = Reflect.get(group, key)
   if (!Array.isArray(items)) return true
   // By index, as `evalConditionGroup` reads the list: a hole is `undefined`, which throws there.

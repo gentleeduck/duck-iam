@@ -191,3 +191,45 @@ describe('control: a leaf whose field holds undefined is still a leaf, and refus
     }
   })
 })
+
+/** A node whose leaf keys but `field` sit behind getters, which reads as neither a leaf nor a group. */
+class GetterOperator {
+  get operator(): string {
+    return 'eq'
+  }
+  get value(): string {
+    return 'u1'
+  }
+}
+
+// SECURITY: a rule's whole `conditions` that is a leaf is refused, as a plain one is. One whose keys sit behind getters
+// held no key of its own, so it read as `{}`, no conditions, and the rule held for every request.
+describe("a leaf whose keys sit behind getters, as a rule's whole conditions, is refused", () => {
+  const ROOTS: [string, () => unknown][] = [
+    ['with its field set', () => new GetterLeaf('resource.attributes.ownerId', 'eq', '$subject.id')],
+    ['with its field undefined', () => new GetterLeaf(undefined, 'eq', 'u1')],
+    ['with no field', () => new GetterOperator()],
+  ]
+
+  it.each(ROOTS)('%s, by the interpreter', (_label, make) => {
+    const group = make() as AccessControl.IConditionGroup
+    expect(() => evalConditionGroup(requestBy('u2'), group)).toThrow('IAM_CONDITION_GROUP_INVALID')
+    expect(matchesUnconditionally(group)).toBe(false)
+  })
+
+  it.each(ROOTS)('%s, by the table, first-applicable and explain()', async (_label, make) => {
+    for (const combine of ['and', 'first-applicable'] as const) {
+      const engine = engineWith(make(), combine, true)
+      const post = { attributes: { ownerId: 'u1' }, id: 'p1', type: 'post' as const }
+      expect(await engine.can('u2', 'update', post)).toBe(false)
+      expect((await engine.explain('u2', 'update', post)).decision.allowed).toBe(false)
+    }
+  })
+
+  it('control: an object that holds nothing, of a class or not, is still no conditions', () => {
+    for (const empty of [{}, Object.create(null), new (class Empty {})()]) {
+      expect(evalConditionGroup(requestBy('u2'), empty)).toBe(true)
+      expect(matchesUnconditionally(empty)).toBe(true)
+    }
+  })
+})
