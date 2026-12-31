@@ -261,7 +261,10 @@ describe('the release build runs in a job with no secret and no write token', ()
 
   it('signs in to npm through trusted publishing, in the publish job alone, with no npm token anywhere', () => {
     expect(readFileSync(join(REPO, WORKFLOW_FILE), 'utf8')).not.toMatch(/NPM_AUTH_TOKEN|NPM_TOKEN|NODE_AUTH_TOKEN/)
-    const signsIn = jobs.filter((j) => isMap(j.permissions) && text(j.permissions['id-token']) === 'write')
+    // `write-all` grants id-token too.
+    const signsIn = jobs.filter((j) =>
+      isMap(j.permissions) ? text(j.permissions['id-token']) === 'write' : text(j.permissions) === 'write-all',
+    )
     expect(signsIn.map((j) => ({ job: j.id, environment: j.environment }))).toEqual([
       { job: 'publish', environment: 'npm' },
     ])

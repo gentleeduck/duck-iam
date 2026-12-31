@@ -70,11 +70,13 @@ Results published to the OpenSSF Scorecard API.
 
 Publishing needs no secret. The publish job of `.github/workflows/publish.yml` signs in to npm through trusted
 publishing: each package on npmjs.com names `gentleeduck/duck-iam`, `publish.yml` and the `npm` environment as its
-trusted publisher. A new package needs that once, as its owner:
+trusted publisher. A new package needs that once, as its owner, with npm 11.15 or later:
 
 ```sh
-npm trust github @gentleduck/<name> --repo gentleeduck/duck-iam --file publish.yml --env npm
+npm trust github @gentleduck/<name> --repo gentleeduck/duck-iam --file publish.yml --env npm --allow-publish
 ```
+
+npm drops a new link that no publish uses within 2 days, so make it just before the package's next release.
 
 Give the `npm` environment a required reviewer and a deployment branch policy that allows `main` only. No workflow here
 reads `NPM_AUTH_TOKEN` or `NPM_TOKEN` any more.
