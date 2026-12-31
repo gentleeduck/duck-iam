@@ -492,8 +492,12 @@ Behaviours that follow from that shape:
 
 - **A group has one key and nothing else, as the validator says.**
   `groupKeyOf` (`conditions.libs.ts`) counts keys the way
-  `validateConditionGroup` does: a group key with `in`, and any other key only
-  when it is the group's own, enumerable and not `undefined`. A group with two
+  `validateConditionGroup` does: a group key through `definesKey` (`in`, and not
+  `undefined`), and any other key only when it is the group's own, enumerable and
+  not `undefined`. A group whose group keys all hold `undefined` is read by the
+  first of them, so its missing list throws `IAM_CONDITION_ITEMS_NOT_ARRAY`.
+  `isCondition` reads `field` the same way, so a DTO group that declares `field`
+  is a group. A group with two
   of `all`, `any` and `none` throws `reason: 'several-keys'`, and a group with
   another key beside its one throws `reason: 'unknown-keys'`, both naming the
   keys. Up to 6.0.0 the evaluator read the first key and ignored the rest, so

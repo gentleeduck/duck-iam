@@ -78,12 +78,17 @@ describe('a group with more than one of all, any and none is refused, whatever t
     ['any and none', { any: [isEng], none: [isEng] }, 'any and none'],
     ['all and any', { all: [isSales], any: [isEng] }, 'all and any'],
     ['all three', { all: [], any: [], none: [] }, 'all and any and none'],
-    // Counted as `validatePolicy` counts it, with `in`: a key that is there holding `undefined` is there.
-    ['a second key holding undefined', { all: [isEng], any: undefined }, 'all and any'],
   ])('%s', (_label, node, named) => {
     const meta = refusal(() => evalConditionGroup(req, group(node)))
     expect(meta.reason).toBe('several-keys')
     expect(meta.detail).toContain(named)
+  })
+
+  // A second key that holds `undefined` holds no restriction to pass over, so the group is read by its one key, as
+  // `validatePolicy` reads it.
+  it('a second key holding undefined is no second key', () => {
+    expect(evalConditionGroup(req, group({ all: [isEng], any: undefined }))).toBe(true)
+    expect(evalConditionGroup(req, group({ all: [isSales], none: undefined }))).toBe(false)
   })
 
   it('reads as no unconditional match, so the compiled table cannot make it a constant cell', () => {

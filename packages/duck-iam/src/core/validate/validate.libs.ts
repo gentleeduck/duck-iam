@@ -1,5 +1,6 @@
 import { iamNormalizeIp } from '../../shared/ip'
 import {
+  definesKey,
   detectCatastrophicRegex,
   EMPTY_ROUND_REASON,
   MAX_CONDITION_DEPTH,
@@ -652,7 +653,7 @@ export function validateConditionItem(input: unknown, path: string, issues: IamV
 
   const obj = input
 
-  if ('field' in obj) {
+  if (definesKey(obj, 'field')) {
     checkKnownKeys(obj, CONDITION_KEYS, path, issues)
     if (typeof obj.field !== 'string' || !obj.field) {
       issues.push({
@@ -800,7 +801,10 @@ export function validateConditionGroup(input: unknown, path: string, issues: Iam
     return
   }
 
-  const present = (['all', 'any', 'none'] as const).filter((k) => k in input)
+  // A key that holds `undefined` is none, as the engine reads it (`definesKey`); one that only holds `undefined` is still
+  // named, so its missing list is reported.
+  const defined = (['all', 'any', 'none'] as const).filter((k) => definesKey(input, k))
+  const present = defined.length > 0 ? defined : (['all', 'any', 'none'] as const).filter((k) => k in input).slice(0, 1)
 
   if (present.length === 0) {
     issues.push({

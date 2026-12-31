@@ -193,7 +193,7 @@ describe('the evaluator refuses the group shapes the validator refuses, and read
     ['all and any', { all: [], any: [leaf] }, true],
     ['none before all', { none: [leaf], all: [] }, true],
     ['all three', { all: [], any: [], none: [] }, true],
-    ['a second key holding undefined', { all: [leaf], any: undefined }, true],
+    ['a second key holding undefined', { all: [leaf], any: undefined }, false],
     ['an unknown key beside the one key', { all: [], mode: 'strict' }, true],
     ['a typo of a second key', { all: [leaf], nnone: [leaf] }, true],
     ['a leaf carrying all', { all: [{ ...leaf, all: [] }] }, true],

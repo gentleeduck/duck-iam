@@ -1,4 +1,5 @@
 /** biome-ignore-all lint/style/noNonNullAssertion: hot-path index iteration is guarded by `i < arr.length`. */
+
 import { textListProblem } from '../../shared/text-list'
 import {
   illFormedComparedTextProblem,
@@ -9,6 +10,7 @@ import {
 } from '../../shared/well-formed'
 import { evalConditionGroup, matchesUnconditionally } from '../conditions/conditions'
 import {
+  definesKey,
   groupKeyOf,
   isCondition,
   isOperator,
@@ -1158,7 +1160,7 @@ function conditionsMayThrow(group: unknown, depth = 0): boolean {
   // By index, as `evalConditionGroup` reads the list: a hole is `undefined`, which throws there.
   for (let i = 0; i < items.length; i++) {
     const item: unknown = items[i]
-    const isLeaf = item !== null && typeof item === 'object' && 'field' in item
+    const isLeaf = item !== null && typeof item === 'object' && definesKey(item, 'field')
     if (isLeaf ? conditionMayThrow(item) : conditionsMayThrow(item, depth + 1)) return true
   }
   return false

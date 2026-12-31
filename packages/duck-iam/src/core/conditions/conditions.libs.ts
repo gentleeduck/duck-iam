@@ -919,11 +919,21 @@ function disjoint(a: number, b: number): boolean {
 /** Maximum nesting depth for condition groups to prevent stack overflow. */
 export const MAX_CONDITION_DEPTH = 10
 
+/**
+ * Whether `node` holds `key` as the engine reads a node's kind: own or inherited, and not `undefined`.
+ * A key that holds `undefined` holds no restriction, as `{ all: [isOwner], any: opts.any }` gives one when `opts.any` is
+ * not set, and a class that declares every field of a node, as a class-transformer DTO does, gives them all. Counted,
+ * such a key made a second group key, or `field` on a group, and the rule was refused.
+ */
+export function definesKey(node: object, key: string): boolean {
+  return key in node && Reflect.get(node, key) !== undefined
+}
+
 /** Whether `item` is a leaf {@link AccessControl.ICondition} rather than an {@link AccessControl.IConditionGroup}. */
 export function isCondition(
   item: AccessControl.ICondition | AccessControl.IConditionGroup,
 ): item is AccessControl.ICondition {
-  return 'field' in item
+  return definesKey(item, 'field')
 }
 
 /** The keys a condition group is read by. */
@@ -939,16 +949,17 @@ function holdsOwn(node: object, key: string): boolean {
 /**
  * The one key a condition group is read by, `''` when it has none of the three, or `null` when the validators refuse its
  * keys: more than one of `all`, `any` and `none`, or another key beside its one. Counts as `validateConditionGroup`
- * does: a group key with `in`, and any other key only when {@link holdsOwn} holds it.
+ * does: a group key through {@link definesKey}, and any other key only when {@link holdsOwn} holds it. A group whose
+ * keys all hold `undefined` is read by the first of them, so its missing list is refused as one.
  * SECURITY: read by its first key, a group passes over the others, and any restriction written in them.
  * PERF: allocates nothing, since it runs for every group of every check.
  */
 export function groupKeyOf(group: object): GroupKey | '' | null {
-  const all = 'all' in group
-  const any = 'any' in group
-  const none = 'none' in group
+  const all = definesKey(group, 'all')
+  const any = definesKey(group, 'any')
+  const none = definesKey(group, 'none')
   if ((all && (any || none)) || (any && none)) return null
-  const key = all ? 'all' : any ? 'any' : none ? 'none' : ''
+  const key = all ? 'all' : any ? 'any' : none ? 'none' : namedGroupKeyOf(group)
   // As the validator, which looks for other keys only on an object that is not an array.
   if (key === '' || Array.isArray(group)) return key
   for (const name in group) {
@@ -970,19 +981,25 @@ export function refuseConditionItem(item: unknown): never {
   })
 }
 
+/** The first group key `group` names at all, holding `undefined` or not, or `''`. */
+function namedGroupKeyOf(group: object): GroupKey | '' {
+  return 'all' in group ? 'all' : 'any' in group ? 'any' : 'none' in group ? 'none' : ''
+}
+
 /** Throws `IAM_CONDITION_GROUP_INVALID` for a group {@link groupKeyOf} refuses, naming the keys it found. */
 export function refuseGroupKeys(group: object): never {
-  const present = GROUP_KEYS.filter((key) => key in group)
+  const present = GROUP_KEYS.filter((key) => definesKey(group, key))
   if (present.length > 1) {
     throwIamError('IAM_CONDITION_GROUP_INVALID', {
       reason: 'several-keys',
       detail: `condition group has ${present.join(' and ')}; exactly one of "all", "any" or "none" is read`,
     })
   }
-  const others = Object.keys(group).filter((name) => name !== present[0] && holdsOwn(group, name))
+  const own = present[0] ?? namedGroupKeyOf(group)
+  const others = Object.keys(group).filter((name) => name !== own && holdsOwn(group, name))
   throwIamError('IAM_CONDITION_GROUP_INVALID', {
     reason: 'unknown-keys',
-    detail: `condition group has ${present[0]} and also ${others.join(', ')}, which nothing reads`,
+    detail: `condition group has ${own} and also ${others.join(', ')}, which nothing reads`,
   })
 }
 
