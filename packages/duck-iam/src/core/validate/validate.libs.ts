@@ -13,6 +13,7 @@ import {
   operandHasType,
   operandProblem,
   patternSteps,
+  readsAsLeaf,
   VALUELESS_OPERATORS,
 } from '../conditions/conditions.libs'
 import { toErrorText } from '../errors/normalize'
@@ -653,7 +654,7 @@ export function validateConditionItem(input: unknown, path: string, issues: IamV
 
   const obj = input
 
-  if (definesKey(obj, 'field')) {
+  if (readsAsLeaf(obj)) {
     checkKnownKeys(obj, CONDITION_KEYS, path, issues)
     if (typeof obj.field !== 'string' || !obj.field) {
       issues.push({

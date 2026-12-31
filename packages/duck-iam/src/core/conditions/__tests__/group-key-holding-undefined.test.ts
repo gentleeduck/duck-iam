@@ -41,29 +41,36 @@ function requestBy(subjectId: string): IamRequest.IAccessRequest {
   }
 }
 
-/** An engine over one owner rule; `first-applicable` runs the interpreter, and the default the compiled table. */
-function engineWith(conditions: unknown, policyCombine: 'and' | 'first-applicable') {
-  const adapter = new IamMemoryAdapter({
-    assignments: { u1: ['editor'], u2: ['editor'] },
-    policies: [
+/** One owner rule under `conditions`. */
+function ownersPolicy(conditions: unknown): AccessControl.IPolicy {
+  return {
+    algorithm: 'deny-overrides',
+    id: 'owners',
+    name: 'owners',
+    rules: [
       {
-        algorithm: 'deny-overrides',
-        id: 'owners',
-        name: 'owners',
-        rules: [
-          {
-            actions: ['update'],
-            conditions: conditions as AccessControl.IConditionGroup,
-            effect: 'allow',
-            id: 'own-posts',
-            priority: 1,
-            resources: ['post'],
-          },
-        ],
+        actions: ['update'],
+        conditions: conditions as AccessControl.IConditionGroup,
+        effect: 'allow',
+        id: 'own-posts',
+        priority: 1,
+        resources: ['post'],
       },
     ],
+  }
+}
+
+/**
+ * An engine over one owner rule; `first-applicable` runs the interpreter, and the default the compiled table. `asRows`
+ * answers the policy as it is, as a custom adapter does, where the memory adapter seeds a copy.
+ */
+function engineWith(conditions: unknown, policyCombine: 'and' | 'first-applicable', asRows = false) {
+  const adapter = new IamMemoryAdapter<string, string, string>({
+    assignments: { u1: ['editor'], u2: ['editor'] },
+    policies: asRows ? [] : [ownersPolicy(conditions)],
     roles: [{ id: 'editor', name: 'Editor', permissions: [{ action: 'update', resource: 'post' }] }],
   })
+  if (asRows) adapter.listPolicies = async () => [ownersPolicy(conditions)]
   return new IamEngine({ adapter, cacheTTL: 0, mode: 'development', policyCombine })
 }
 
@@ -136,5 +143,51 @@ describe('control: what was refused for a real reason stays refused', () => {
       ],
     })
     expect(result.valid).toBe(false)
+  })
+})
+
+/** A leaf whose fields sit behind getters over private fields, as an ORM model or a mapped row can be. */
+class GetterLeaf {
+  readonly #field: string | undefined
+  readonly #operator: string
+  readonly #value: unknown
+  constructor(field: string | undefined, operator: string, value: unknown) {
+    this.#field = field
+    this.#operator = operator
+    this.#value = value
+  }
+  get field(): string | undefined {
+    return this.#field
+  }
+  get operator(): string {
+    return this.#operator
+  }
+  get value(): unknown {
+    return this.#value
+  }
+}
+
+// SECURITY: a node that names `field` and no group key is a leaf, whatever its field holds. Read as a group because its
+// field held undefined, a leaf whose keys sit behind getters held no key of its own, was the empty group, and was true.
+describe('control: a leaf whose field holds undefined is still a leaf, and refused', () => {
+  const LEAVES: [string, () => unknown][] = [
+    ['a leaf of a class with getters', () => new GetterLeaf(undefined, 'eq', 'u1')],
+    ['a plain leaf', () => ({ field: undefined, operator: 'eq', value: 'u1' })],
+    ['a DTO leaf', () => node({ operator: 'eq', value: 'u1' })],
+  ]
+
+  it.each(LEAVES)('%s in a list is refused by the interpreter', (_label, make) => {
+    const group = { all: [make()] } as unknown as AccessControl.IConditionGroup
+    expect(() => evalConditionGroup(requestBy('u1'), group)).toThrow()
+    expect(matchesUnconditionally(group)).toBe(false)
+  })
+
+  it.each(LEAVES)('%s in a list is denied by the table, first-applicable and explain()', async (_label, make) => {
+    for (const combine of ['and', 'first-applicable'] as const) {
+      const engine = engineWith({ all: [make()] }, combine, true)
+      const post = { attributes: { ownerId: 'u1' }, id: 'p1', type: 'post' as const }
+      expect(await engine.can('u1', 'update', post)).toBe(false)
+      expect((await engine.explain('u1', 'update', post)).decision.allowed).toBe(false)
+    }
   })
 })

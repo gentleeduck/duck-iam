@@ -11,7 +11,6 @@ import {
 } from '../../shared/well-formed'
 import { evalConditionGroup, matchesUnconditionally } from '../conditions/conditions'
 import {
-  definesKey,
   groupKeyOf,
   isCondition,
   isOperator,
@@ -21,6 +20,7 @@ import {
   MAX_REGEX_STEPS,
   OPERAND_TYPES,
   operandHasType,
+  readsAsLeaf,
   VALUELESS_OPERATORS,
 } from '../conditions/conditions.libs'
 import { fail, throwIamError } from '../errors'
@@ -1169,7 +1169,7 @@ function conditionsMayThrow(group: unknown, depth = 0): boolean {
   // By index, as `evalConditionGroup` reads the list: a hole is `undefined`, which throws there.
   for (let i = 0; i < items.length; i++) {
     const item: unknown = items[i]
-    const isLeaf = item !== null && typeof item === 'object' && definesKey(item, 'field')
+    const isLeaf = item !== null && typeof item === 'object' && readsAsLeaf(item)
     if (isLeaf ? conditionMayThrow(item) : conditionsMayThrow(item, depth + 1)) return true
   }
   return false

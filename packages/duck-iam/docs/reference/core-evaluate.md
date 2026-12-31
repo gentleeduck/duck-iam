@@ -500,8 +500,11 @@ Behaviours that follow from that shape:
   `undefined`), and any other key only when it is the group's own, enumerable and
   not `undefined`. A group whose group keys all hold `undefined` is read by the
   first of them, so its missing list throws `IAM_CONDITION_ITEMS_NOT_ARRAY`.
-  `isCondition` reads `field` the same way, so a DTO group that declares `field`
-  is a group. A group with two
+  `isCondition` (`readsAsLeaf`) reads `field` the same way, so a DTO group that
+  declares `field` is a group, but a node that names `field` and defines no group
+  key is a leaf whatever its `field` holds, and `evalCondition` refuses it. Read as
+  a group, a leaf whose keys sit behind getters held no key of its own and was the
+  empty group, which is true. A group with two
   of `all`, `any` and `none` throws `reason: 'several-keys'`, and a group with
   another key beside its one throws `reason: 'unknown-keys'`, both naming the
   keys. Up to 6.0.0 the evaluator read the first key and ignored the rest, so

@@ -929,11 +929,22 @@ export function definesKey(node: object, key: string): boolean {
   return key in node && Reflect.get(node, key) !== undefined
 }
 
+/**
+ * Whether `node` is read as a leaf: it defines `field`, or names `field` and defines no group key.
+ * SECURITY: a leaf whose `field` holds `undefined` is still a leaf, and `evalCondition` refuses it. Read as a group, a
+ * leaf whose keys sit behind getters held no key of its own, was the empty group, and was true for every request. A
+ * group that also declares `field`, as one DTO class for every node does, is read by the group key it defines.
+ */
+export function readsAsLeaf(node: object): boolean {
+  if (definesKey(node, 'field')) return true
+  return 'field' in node && !definesKey(node, 'all') && !definesKey(node, 'any') && !definesKey(node, 'none')
+}
+
 /** Whether `item` is a leaf {@link AccessControl.ICondition} rather than an {@link AccessControl.IConditionGroup}. */
 export function isCondition(
   item: AccessControl.ICondition | AccessControl.IConditionGroup,
 ): item is AccessControl.ICondition {
-  return definesKey(item, 'field')
+  return readsAsLeaf(item)
 }
 
 /** The keys a condition group is read by. */

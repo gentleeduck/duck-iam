@@ -9,4 +9,5 @@ carried `field: undefined`. The rule then failed and its policy denied, while `{
 passed. A key that holds `undefined` holds no restriction, so the engine, the compiled table, `explain()` and the
 validators now read `all`, `any`, `none` and `field` only when they hold a value. A group whose keys all hold
 `undefined`, such as `{ all: undefined }`, is still refused, and a second key that holds a list, even an empty one, is
-still `several-keys`.
+still `several-keys`. A node that names `field` and defines no group key is still a leaf, whatever its `field` holds,
+and is refused.

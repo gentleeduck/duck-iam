@@ -11,7 +11,7 @@ import { assertWellFormedId, isKeepableText, unkeptRequestText } from '../../sha
 import type { Batch } from '../batch'
 import { appliedRows, batchResult, loopFallback } from '../batch'
 import { leafAlwaysHolds, leafNeverHolds, matchesUnconditionally } from '../conditions/conditions'
-import { definesKey, MAX_CONDITION_DEPTH } from '../conditions/conditions.libs'
+import { MAX_CONDITION_DEPTH, readsAsLeaf } from '../conditions/conditions.libs'
 import { type IamKnownOptions, iamOptionsProblem } from '../config/read-options'
 import { fail, hasIamErrorCode, type IamError, throwIamError, throwIamValidationFailed } from '../errors'
 import { MAX_REQUEST_TEXT_LENGTH } from '../evaluate/evaluate.libs'
@@ -1362,7 +1362,7 @@ function freezeConditions(root: unknown): void {
     walkedAt.set(node, depth)
     Object.freeze(node)
     // A leaf is frozen as it is. A group at the bound is frozen too, but nothing reads what it holds.
-    if (definesKey(node, 'field') || depth >= MAX_CONDITION_DEPTH) continue
+    if (readsAsLeaf(node) || depth >= MAX_CONDITION_DEPTH) continue
     for (const value of Object.values(node)) {
       if (!Array.isArray(value)) {
         pending.push([value, depth + 1])
@@ -1400,7 +1400,7 @@ function eachConditionPath(node: unknown, depth: number, visit: (path: string) =
 
 /** Narrows a condition item to the group arm; a flat condition is the one that carries `field`. */
 function isConditionGroup(item: object): item is AccessControl.IConditionGroup {
-  return !definesKey(item, 'field')
+  return !readsAsLeaf(item)
 }
 
 function isEmptyList(value: unknown): boolean {
