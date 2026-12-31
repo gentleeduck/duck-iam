@@ -40,7 +40,15 @@ interface ITemplateReading {
   readonly catchAll: boolean
   /** The parameters every match of the template sets: those not in an optional part, numbered ones included. */
   readonly required: readonly string[]
+  /**
+   * For a required name Express 4 reads otherwise, the name it reads: its ASCII start, as `a` for `:año`, or `''` for
+   * `:年`, which Express 4 takes as text.
+   */
+  readonly express4Names: ReadonlyMap<string, string>
 }
+
+/** No name read otherwise, which almost every template has. */
+const NO_EXPRESS4_NAMES: ReadonlyMap<string, string> = new Map()
 
 type TemplateReading = ITemplateReading | false
 
@@ -143,6 +151,13 @@ function nameAt(template: string, at: number): string {
   return template.slice(at, end)
 }
 
+/** The name Express 4 reads at `at`, as path-to-regexp 0.1 does with `\w+`, or `''`; as 6.1.0 read every name. */
+function express4NameAt(template: string, at: number): string {
+  let end = at
+  while (end < template.length && /[\w$]/.test(template[end] as string)) end++
+  return /^[A-Za-z_$]/.test(template[at] ?? '') ? template.slice(at, end) : ''
+}
+
 /** Reads a route template as Express 4, Express 5, Nest and Fastify write it. See {@link ITemplateReading}. */
 function readTemplate(template: string): TemplateReading {
   let key: string | null = null
@@ -154,6 +169,7 @@ function readTemplate(template: string): TemplateReading {
   let optional = 0
   let numbers = 0
   const required: string[] = []
+  let express4Names: Map<string, string> | undefined
   for (let i = 0; i < template.length; i++) {
     const c = template[i]
     if (c === '\\') {
@@ -179,7 +195,11 @@ function readTemplate(template: string): TemplateReading {
       }
       // Express 4's `:path*` and Fastify's `:path+` repeat a parameter across segments.
       if (template[end] === '*' || template[end] === '+') return false
-      if (optional === 0 && template[end] !== '?') required.push(name)
+      if (optional === 0 && template[end] !== '?') {
+        required.push(name)
+        const express4 = express4NameAt(template, i + 1)
+        if (express4 !== name) (express4Names ??= new Map()).set(name, express4)
+      }
       i = end - 1
     } else if (c === '(') {
       const close = template.indexOf(')', i)
@@ -221,8 +241,11 @@ function readTemplate(template: string): TemplateReading {
     }
   }
   if (spans > 1 || (star && groups > 0)) return false
-  if (spans === 0) return { catchAll: false, key: null, numbered: groups > 0 ? 'groups' : 'none', required }
-  return { catchAll, key, numbered: star ? 'wildcard' : 'none', required }
+  const names = express4Names ?? NO_EXPRESS4_NAMES
+  if (spans === 0) {
+    return { catchAll: false, express4Names: names, key: null, numbered: groups > 0 ? 'groups' : 'none', required }
+  }
+  return { catchAll, express4Names: names, key, numbered: star ? 'wildcard' : 'none', required }
 }
 
 function readingOfString(template: string): TemplateReading {
@@ -404,7 +427,12 @@ export function iamTemplateParamsHeld(
   const reading = typeof template === 'string' ? readingOfString(template) : false
   if (reading === false) return false
   for (let i = 0; i < reading.required.length; i++) {
-    if (params === undefined || !Object.hasOwn(params, reading.required[i] as string)) return false
+    const name = reading.required[i] as string
+    if (params !== undefined && Object.hasOwn(params, name)) continue
+    // Express 4 reads `:año` as `a`, and `:年` as text, so it sets no `年`.
+    const express4 = reading.express4Names.get(name)
+    if (express4 === undefined) return false
+    if (express4 !== '' && (params === undefined || !Object.hasOwn(params, express4))) return false
   }
   return true
 }

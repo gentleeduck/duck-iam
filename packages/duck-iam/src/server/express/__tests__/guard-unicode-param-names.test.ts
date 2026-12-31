@@ -9,7 +9,7 @@ import { iamGuard } from '../index'
 
 // Express 5 names a route parameter as JavaScript names an identifier, so `/informes/:año/:id` sets `params.año`. The
 // guard read names in ASCII only, so it looked for `params.a`, took the route for one an earlier route left behind and
-// refused every request on it.
+// refused every request on it. Express 4 still names it `a`, so either name is the route's.
 
 type ExpressApp = (req: IncomingMessage, res: ServerResponse) => void
 
@@ -88,9 +88,16 @@ describe('a route parameter named beyond ASCII', () => {
     expect(await throughExpress(app, url)).toBe(status)
   })
 
-  // SECURITY: a route whose parameters are not all there is still not the one running.
+  // Express 4 names a parameter with `\w+`, so the same route sets `params.a` there, and `:年` is no parameter at all.
+  it('as Express 4 reads it, by its ASCII start, the route is the one running too', () => {
+    expect(iamTemplateParamsHeld('/informes/:año/:id', { a: '2024', id: '42' })).toBe(true)
+    expect(iamTemplateParamsHeld('/報告/:年/:id', { id: '42' })).toBe(true)
+  })
+
+  // SECURITY: a route whose parameters are not all there, by either reading, is still not the one running.
   it('control: a parameter that is not in params is still missing', () => {
     expect(iamTemplateParamsHeld('/informes/:año/:id', { id: '42' })).toBe(false)
-    expect(iamTemplateParamsHeld('/informes/:año/:id', { a: '2024', id: '42' })).toBe(false)
+    expect(iamTemplateParamsHeld('/informes/:año/:id', { b: '2024', id: '42' })).toBe(false)
+    expect(iamTemplateParamsHeld('/報告/:年/:id', { 年: '2024' })).toBe(false)
   })
 })
