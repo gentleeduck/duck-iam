@@ -2181,7 +2181,7 @@ Points where the admin layer is load-bearing for the engine's own guarantees:
   section says, so a row 6.0.0 stored that way stays readable. It does not know
   a schema's column sizes: MySQL refuses an id or a name over 191 characters, a
   description over 1,024, and JSON nested deeper than 100.
-- **The validator is lazily imported** (~7 KB gzipped) and memoised, so only the
+- **The validator is lazily imported** (~15 KB gzipped) and memoised, so only the
   first admin write waits for it.
 - **`savePolicy`, `saveRole` and `import` refuse a write the engine would not load.**
   `assertStoreFits` reads the stored rows, puts the written ones over those of

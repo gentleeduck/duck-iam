@@ -151,7 +151,7 @@ kept per role list, so the chain is walked once per list, not once per check.
 
 `engine.permissions(subjectId, checks)` resolves the subject and loads policies
 **once** for the whole batch and memoizes scoped-role enrichment per scope. That
-is where the win is: ~330 ns per check against ~350 ns for a loop of 20 `can()`
+is where the win is: ~416 ns per check against ~489 ns for a loop of 20 `can()`
 calls. `{ telemetry: false }` additionally skips the per-check `onMetrics`
 emission, so it only helps when that hook is wired - not a throughput
 multiplier. Batches over 1024 checks are refused.
@@ -187,12 +187,12 @@ See [`README.md`'s performance section](./README.md#performance) for the
 numbers against 5 other JS authorization libraries: the bare rule-matching
 benchmark and the real `engine.can()` entry point (adapter + hooks + subject
 resolution + compiled table), which are two different things worth keeping
-separate. They are anchored there to the version they were measured at, 6.0.0,
+separate. They are anchored there to the version they were measured at, 6.1.0,
 so a stale figure is visible as one. Kept in one place here instead of duplicated, since a
 second copy is a second thing to go stale when the benchmark is re-run.
 
 The short version: `engine.can()` in `mode: 'production'` runs at roughly
-3.1M checks/sec - 0.32 microseconds each, invisible next to a single database
+2.2M checks/sec - 0.45 microseconds each, invisible next to a single database
 round trip in any real request.
 
 Run it yourself: `bun run bench` in `packages/duck-iam`.
@@ -231,9 +231,9 @@ Admin writes through `engine.admin` invalidate the relevant caches for you.
 
 ### How big is it?
 
-`IamEngine` is about 31 KB gzipped, with the compiled table included. An adapter
-adds 1 to 4 KB and a server middleware about 3 KB. A client for the browser is
-under 3 KB on its own and needs no engine.
+`IamEngine` is about 70 KB gzipped, with the compiled table included. An adapter
+adds 2 to 14 KB and a server integration 8 to 11 KB. A client for the browser is
+2.6 to 3.5 KB on its own and needs no engine.
 
 ### What does it depend on?
 

@@ -77,8 +77,8 @@ const allowed = await engine.can('user-1', 'read', { type: 'post', attributes: {
 ## Performance
 
 Benchmarked against 5 other JS authorization libraries using vitest bench
-(`bun run bench`). Every number in this section was measured at **6.0.0** on one
-machine, as the median of five runs; read them as ratios, not as a current
+(`bun run bench`). Every number in this section was measured at **6.1.0** on one
+machine, as the fastest of three runs; read them as ratios, not as a current
 reading of your hardware. Re-run `bun run bench` before quoting any of them. Two
 different things get measured - keep them separate.
 
@@ -86,25 +86,25 @@ different things get measured - keep them separate.
 
 | Library | checks/sec | vs CASL |
 |---------|------------|---------|
-| @casl/ability | ~83M | baseline |
-| **@gentleduck/iam** `iamEvaluatePolicyFast()` | ~48M | 1.7x slower |
-| easy-rbac | ~28M | 2.9x slower |
+| @casl/ability | ~81M | baseline |
+| easy-rbac | ~26M | 3.2x slower |
 | @rbac/rbac | ~13M | 6.3x slower |
-| accesscontrol | ~1.8M | 46x slower |
-| casbin | ~640K | 130x slower |
+| **@gentleduck/iam** `iamEvaluatePolicyFast()` | ~4.5M | 18x slower |
+| accesscontrol | ~1.8M | 45x slower |
+| casbin | ~640K | 127x slower |
 
 **`engine.can()`** - the real entry point, full stack (adapter + hooks +
 subject resolution + the compiled table):
 
 | Mode | checks/sec | vs CASL |
 |------|------------|---------|
-| `mode: 'production'` (compiled table) | ~3.1M | ~27x slower |
-| @casl/ability (ability pre-built, `.can()`) | ~83M | baseline |
+| `mode: 'production'` (compiled table) | ~2.2M | ~37x slower |
+| @casl/ability (ability pre-built, `.can()`) | ~82M | baseline |
 
 `mode: 'development'` runs the same compiled table for the verdict and *also*
 runs the interpreter, to recover the `reason`/`policy`/`rule` provenance the
-table erases at compile time and to assert the two agree. That costs roughly
-5x production on the same machine. That is the intent: development is where a
+table erases at compile time and to assert the two agree. That costs two to
+four times production on the same machine, more as the catalog grows. That is the intent: development is where a
 table/interpreter disagreement should surface, and production is where the
 second evaluator would be pure overhead.
 
@@ -114,7 +114,7 @@ across N named policies), RBAC role inheritance, an adapter/cache/
 invalidation layer, and lifecycle hooks - and it's `async`. That gap is
 the cost of that surface, not inefficiency to chase down.
 
-In practice it isn't the bottleneck: ~3.1M checks/sec is ~0.32µs per check
+In practice it isn't the bottleneck: ~2.2M checks/sec is ~0.45µs per check
 on one core - network, DB, and serialization around it cost more than
 the check itself in any real request. Throughput doesn't degrade with
 the number of roles either: a check looks only at the roles the person
@@ -134,16 +134,16 @@ import { IamMemoryAdapter } from '@gentleduck/iam/adapters/memory'
 import { iamAdminRouter } from '@gentleduck/iam/server/express'
 import { createIamAccessControl } from '@gentleduck/iam/client/react'
 
-// Validator (7 KB) - loaded by engine.admin.savePolicy on first call,
+// Validator (15 KB) - loaded by engine.admin.savePolicy on first call,
 // or imported directly for standalone validation tooling
 import { validatePolicy } from '@gentleduck/iam/core/validate'
 
-// Fluent builder (9 KB) - config-time only, separate subpath
+// Fluent builder (18 KB) - config-time only, separate subpath
 import { definePolicy, defineRole } from '@gentleduck/iam/core/builder'
 ```
 
-The engine is about 31 KB gzipped, and each adapter or server integration adds
-1 to 4 KB. See [Module sizes](#module-sizes-gzipped).
+The engine is about 70 KB gzipped, and each adapter or server integration adds
+2 to 14 KB. See [Module sizes](#module-sizes-gzipped).
 
 ## Features
 
@@ -413,13 +413,13 @@ framework and database driver.
 
 | Module | Size |
 |--------|------|
-| `IamEngine`, with the compiled table the first check loads | ~31 KB |
-| Each adapter, on top of the engine | 1 - 4 KB |
-| Each server middleware, on top of the engine | 2.5 - 3.5 KB |
-| Each client library, on its own | 2.3 - 2.8 KB |
-| `core/validate`, on its own | ~7 KB |
-| `core/builder`, on its own (config-time only) | ~9 KB |
-| Everything the root exports | ~34 KB |
+| `IamEngine`, with the compiled table the first check loads | ~70 KB |
+| Each adapter, on top of the engine | 2 - 14 KB |
+| Each server integration, on top of the engine | 8 - 11 KB |
+| Each client library, on its own | 2.6 - 3.5 KB |
+| `core/validate`, on its own | ~15 KB |
+| `core/builder`, on its own (config-time only) | ~18 KB |
+| Everything the root exports | ~74 KB |
 
 The [benchmarks page](https://gentleduck.org/duck-iam/benchmarks) has
 the sizes of whole apps.

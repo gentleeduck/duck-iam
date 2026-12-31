@@ -719,7 +719,7 @@ export function environmentWithNow(given: IamRequest.IEnvironment | undefined): 
 
 /**
  * The validators, loaded on the first admin write and memoized.
- * PERF: `../validate` is about 7 KB gzipped, and only admin writes need it.
+ * PERF: `../validate` is about 15 KB gzipped, and only admin writes need it.
  */
 let _validateBindings: {
   validatePolicy: typeof import('../validate').validatePolicy

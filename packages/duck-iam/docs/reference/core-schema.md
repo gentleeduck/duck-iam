@@ -23,14 +23,14 @@ request time.
 | Import | Exports | Runtime cost |
 |---|---|---|
 | `@gentleduck/iam` (root) | every type namespace, `POLICY_JSON_SCHEMA`, `createIam`, `iamCreateEvalCaches`, `iamIsScalar`, `iamIsAttributeValue` | types are erased; the schema is an `as const` object literal, ~8 KB once `JSON.stringify`d (it is not `Object.freeze`d) |
-| `@gentleduck/iam/core/validate` | `validatePolicy`, `validateRole`, `validateRoles`, `parsePolicyRow`, `parseRoleRow`, `detectCatastrophicRegex`, `POLICY_LIMITS`, `MAX_FIELD_LENGTH`, `MAX_CONDITION_VALUE_LENGTH`, `MAX_UNBOUNDED_QUANTIFIERS`, `MAX_BOUNDED_QUANTIFIER`, `VALID_ALGORITHMS`, `VALID_EFFECTS`, `VALID_OPERATORS`, `type IamValidate` | ~7 KB gzipped |
+| `@gentleduck/iam/core/validate` | `validatePolicy`, `validateRole`, `validateRoles`, `parsePolicyRow`, `parseRoleRow`, `detectCatastrophicRegex`, `POLICY_LIMITS`, `MAX_FIELD_LENGTH`, `MAX_CONDITION_VALUE_LENGTH`, `MAX_UNBOUNDED_QUANTIFIERS`, `MAX_BOUNDED_QUANTIFIER`, `VALID_ALGORITHMS`, `VALID_EFFECTS`, `VALID_OPERATORS`, `type IamValidate` | ~15 KB gzipped |
 | `@gentleduck/iam/core/schema` | `POLICY_JSON_SCHEMA` | data only |
 
 The validator functions are **deliberately not re-exported from the root
 barrel**. `src/core/index.ts` says so:
 
 ```ts
-// PERF: validate is not re-exported; import `@gentleduck/iam/core/validate` to opt in to its 7 KB.
+// PERF: validate is not re-exported; import `@gentleduck/iam/core/validate` to opt in to its 15 KB.
 export type { IamValidate } from './validate'
 ```
 
