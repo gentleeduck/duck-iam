@@ -335,9 +335,13 @@ function sendableHeaders(headers: unknown): Record<string, string> {
 /** A header name as HTTP takes one: a `token` of RFC 9110. */
 const HTTP_TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
 
-/** Whether `value` is an object of prototype `Object.prototype` or none whose own keys are all enumerable text. */
+/**
+ * Whether `value` is an object of prototype `Object.prototype`, of any realm, or none, whose own keys are all
+ * enumerable text. A symbol key is refused here, where an attribute bag leaves it out: the adapter sends the headers as
+ * they are, and a fetch's `Headers` throws on one at every request.
+ */
 function isPlainTextRecord(value: unknown): value is object {
-  return iamIsPlainRecord(value)
+  return iamIsPlainRecord(value) && Object.getOwnPropertySymbols(value).length === 0
 }
 
 /** What a `headers` value that is no plain object is, as a refusal names it. Never the value itself. */

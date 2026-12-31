@@ -75,6 +75,12 @@ describe('control: an object that is not plain is still refused', () => {
     expect(iamAttributesProblem(Object.create(proto))).toEqual({ reason: 'not-plain' })
   })
 
+  // A fetch cannot send a header named by a symbol, and `Headers` throws on one, so it is refused before any request.
+  it('HTTP headers with a symbol key', () => {
+    const headers = { authorization: 'Bearer x', [Symbol('trace')]: 'x' }
+    expect(() => new IamHttpAdapter({ baseUrl: 'https://iam.test', headers })).toThrow('IAM_HTTP_OPTION_INVALID')
+  })
+
   it('a bag with a text key that is not enumerable', () => {
     const bag = { plan: 'pro' }
     Object.defineProperty(bag, 'banned', { enumerable: false, value: true })
