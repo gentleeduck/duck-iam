@@ -12,6 +12,7 @@ import {
 import { iamAssertRoleExists } from '../../shared/assignment-target'
 import { iamAssertAttributesParam, iamCopyAttributes } from '../../shared/attributes'
 import { iamRefuseRevokeOfOtherSpelling } from '../../shared/exact-id'
+import { iamIsPlainRecord } from '../../shared/plain-object'
 import {
   iamAssertCopyKept,
   iamCloneRow,
@@ -300,15 +301,7 @@ function refuseSeed(problem: IamOptionsProblem): never {
  */
 function seedRecord<T>(field: 'assignments' | 'attributes', record: Record<string, T> | undefined): Record<string, T> {
   if (record === undefined) return {}
-  if (typeof record === 'object' && record !== null && !Array.isArray(record)) {
-    const proto: unknown = Object.getPrototypeOf(record)
-    if (
-      (proto === Object.prototype || proto === null) &&
-      Reflect.ownKeys(record).length === Object.keys(record).length
-    ) {
-      return record
-    }
-  }
+  if (iamIsPlainRecord(record)) return record
   return throwIamError('IAM_ENGINE_INVALID_CONFIG', {
     constraint: 'a plain object keyed by subject id',
     field,

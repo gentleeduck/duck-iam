@@ -17,6 +17,8 @@
  * ```
  */
 
+import { iamIsObjectPrototype } from '../../shared/plain-object'
+
 /**
  * The option keys an options object may hold, as a record, so the compiler checks it against the options type: a key
  * the type gains and the record lacks, or one the record names and the type lacks, is an error.
@@ -60,14 +62,14 @@ export function iamOptionsProblem(
     return { got: describeNonObject(input), reason: 'not-an-object' }
   }
   const proto: unknown = Object.getPrototypeOf(input)
-  if (proto === Object.prototype || proto === null) {
+  if (proto === null || iamIsObjectPrototype(proto)) {
     for (const key in input) {
       if (Object.hasOwn(input, key) && !Object.hasOwn(known, key)) return unknownOption(key, known)
     }
     return undefined
   }
   const methodsAreOptions = settings?.methodsAreOptions === true
-  for (let level: object | null = input; level !== null && level !== Object.prototype; ) {
+  for (let level: object | null = input; level !== null && !iamIsObjectPrototype(level); ) {
     const ownLevel = level === input
     for (const key of Object.getOwnPropertyNames(level)) {
       if (Object.hasOwn(known, key)) continue
@@ -120,7 +122,7 @@ export function iamReadOptions<T extends object>(
 
 /** Whether `input` or a prototype of it below `Object.prototype` holds `key` as its own. */
 function holds(input: object, key: string): boolean {
-  for (let level: object | null = input; level !== null && level !== Object.prototype; ) {
+  for (let level: object | null = input; level !== null && !iamIsObjectPrototype(level); ) {
     if (Object.hasOwn(level, key)) return true
     level = Object.getPrototypeOf(level)
   }

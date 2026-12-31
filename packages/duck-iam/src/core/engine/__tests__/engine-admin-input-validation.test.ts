@@ -334,7 +334,6 @@ describe('engine.admin input validation', () => {
         }
       }
       const hidden = Object.defineProperty({ plan: 'pro' }, 'suspended', { enumerable: false, value: true })
-      const keyed = { plan: 'pro', [Symbol('suspended')]: true }
       const set = vi.spyOn(adapter, 'setSubjectAttributes')
       for (const bag of [
         new Profile(),
@@ -346,12 +345,14 @@ describe('engine.admin input validation', () => {
           reason: 'not-plain',
         })
       }
-      for (const bag of [hidden, keyed]) {
-        expect(await attributesParamInvalid(engine.admin.setAttributes('user-1', bag as never))).toEqual({
-          reason: 'not-plain',
-        })
-      }
+      expect(await attributesParamInvalid(engine.admin.setAttributes('user-1', hidden as never))).toEqual({
+        reason: 'not-plain',
+      })
       expect(set).not.toHaveBeenCalled()
+
+      // CONTROL: a symbol key is left out, as no condition names a field by a symbol, so nothing a deny tests is lost.
+      await engine.admin.setAttributes('user-1', { plan: 'pro', [Symbol('orm')]: true } as never)
+      expect(await adapter.getSubjectAttributes('user-1')).toEqual({ plan: 'pro' })
 
       // CONTROL: an object with no prototype is as plain, and a getter of the bag itself is read like a field.
       const bare = Object.assign(Object.create(null), { plan: 'pro' })

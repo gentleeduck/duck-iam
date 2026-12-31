@@ -1,5 +1,6 @@
 /** biome-ignore-all lint/style/noNonNullAssertion: hot-path index iteration is guarded by `i < arr.length`. */
 
+import { iamIsObjectPrototype } from '../../shared/plain-object'
 import { textListProblem } from '../../shared/text-list'
 import {
   illFormedComparedTextProblem,
@@ -543,7 +544,7 @@ export function targetsProblem(policy: AccessControl.IPolicy): string | undefine
   const targets: unknown = policy.targets
   if (typeof targets !== 'object' || targets === null) return undefined
   const proto: unknown = Object.getPrototypeOf(targets)
-  if (proto !== Object.prototype && proto !== null && !isObjectPrototypeOfAnotherRealm(proto)) {
+  if (proto !== null && !iamIsObjectPrototype(proto)) {
     return Array.isArray(targets) ? '`targets` is a list, not an object' : '`targets` is not a plain object'
   }
   for (const key in targets) {
@@ -554,19 +555,6 @@ export function targetsProblem(policy: AccessControl.IPolicy): string | undefine
     if (value === null) return `\`targets.${key}\` is null`
   }
   return undefined
-}
-
-/**
- * Whether `proto` is the `Object.prototype` of another realm: it has no prototype, and `isPrototypeOf` of its own. An
- * object made with `Object.create(null)` to be a prototype holds no such method.
- */
-function isObjectPrototypeOfAnotherRealm(proto: unknown): boolean {
-  return (
-    typeof proto === 'object' &&
-    proto !== null &&
-    Object.getPrototypeOf(proto) === null &&
-    Object.hasOwn(proto, 'isPrototypeOf')
-  )
 }
 
 /** Throws `IAM_EVALUATE_POLICY_TARGETS_UNREADABLE` for a policy whose `targets` cannot be read; see {@link targetsProblem}. */

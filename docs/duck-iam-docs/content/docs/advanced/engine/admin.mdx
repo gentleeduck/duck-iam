@@ -261,7 +261,7 @@ Every admin method validates before doing anything. Every guard throws a coded `
 | Optional non-empty string | `scope`, `fromScope`, `toScope`, `actor` | as above, skipped when `undefined` |
 | Not `'*'` | a `scope` or `toScope` to grant | `IAM_SCOPE_INVALID` (`meta: { adapter: 'engine', reason: 'wildcard-on-grant' }`) |
 | An object | `attrs`, and a grant's `attributes` | `IAM_ENGINE_ATTRIBUTES_PARAM_INVALID` (`meta: { reason: 'not-object', got }`) |
-| A plain object: its prototype is `Object.prototype` or none, and every key is enumerable text, so no field is a getter of a class, an entry of a `Map` or hidden | the same | `IAM_ENGINE_ATTRIBUTES_PARAM_INVALID` (`meta: { reason: 'not-plain' }`) |
+| A plain object: its prototype is an `Object.prototype`, of this realm or another as `structuredClone` under a test runner gives, or none, and every text key is enumerable, so no field is a getter of a class, an entry of a `Map` or hidden. A symbol key is left out, as no condition reads one | the same | `IAM_ENGINE_ATTRIBUTES_PARAM_INVALID` (`meta: { reason: 'not-plain' }`) |
 | No `__proto__` own key | the same | `IAM_ENGINE_ATTRIBUTES_PARAM_INVALID` (`meta: { reason: 'forbidden-key' }`) |
 | Each value a scalar, a list of scalars with no hole, or a flat record of scalars: not `undefined`, a `bigint`, a `Date`, a function or anything nested deeper. No text, in a key or a value, holds U+0000 or half of a surrogate pair on its own, which Postgres or MySQL refuse | the same | `IAM_ENGINE_ATTRIBUTES_PARAM_INVALID` (`meta: { reason: 'not-storable', key }`) |
 | No `NaN`, `Infinity` or `-Infinity`, alone, in a list or in a record, which JSON keeps as `null` | the same | `IAM_ENGINE_ATTRIBUTES_PARAM_INVALID` (`meta: { reason: 'not-finite', key }`) |

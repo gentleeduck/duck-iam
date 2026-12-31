@@ -5,6 +5,7 @@ import { parsePolicyRow, parseRoleRow, validatePolicy, validateRole } from '../.
 import { iamAssertNoAssignOptions } from '../../shared/assign-options'
 import { iamAssertAttributesParam, iamNarrowAttributes } from '../../shared/attributes'
 import { iamSteadyNow } from '../../shared/cache'
+import { iamIsPlainRecord } from '../../shared/plain-object'
 import { iamRowErrorReporter } from '../../shared/row-error-reporter'
 import { iamSavablePolicyCopy, iamSavableRoleCopy, iamUnreadablePolicy, iamUnreadableRole } from '../../shared/rows'
 import { iamAssertAssignableScope } from '../../shared/scope'
@@ -336,10 +337,7 @@ const HTTP_TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
 
 /** Whether `value` is an object of prototype `Object.prototype` or none whose own keys are all enumerable text. */
 function isPlainTextRecord(value: unknown): value is object {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
-  const proto: unknown = Object.getPrototypeOf(value)
-  if (proto !== Object.prototype && proto !== null) return false
-  return Reflect.ownKeys(value).length === Object.keys(value).length
+  return iamIsPlainRecord(value)
 }
 
 /** What a `headers` value that is no plain object is, as a refusal names it. Never the value itself. */

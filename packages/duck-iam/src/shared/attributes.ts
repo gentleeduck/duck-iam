@@ -1,5 +1,6 @@
 import { throwIamError } from '../core/errors'
 import { type IamPrimitives, iamIsAttributeValue } from '../core/types'
+import { iamIsPlainRecord } from './plain-object'
 import { isWellFormedText } from './well-formed'
 
 /**
@@ -55,11 +56,9 @@ export function iamAttributesProblem(attrs: unknown): IamAttributesProblem | und
   return undefined
 }
 
-/** Whether `value` is an object whose prototype is `Object.prototype` or none, with only enumerable text keys. */
+/** Whether `value` is a plain record, of this realm or another, with only enumerable text keys; see {@link iamIsPlainRecord}. */
 function isPlainRecord(value: object): boolean {
-  const proto: unknown = Object.getPrototypeOf(value)
-  if (proto !== Object.prototype && proto !== null) return false
-  return Reflect.ownKeys(value).length === Object.keys(value).length
+  return iamIsPlainRecord(value)
 }
 
 /** Whether a value {@link iamIsAttributeValue} takes holds nothing a copy or JSON leaves out: a hole, a hidden key. */
