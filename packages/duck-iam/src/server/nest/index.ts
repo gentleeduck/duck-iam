@@ -984,6 +984,20 @@ function ownRouteOf(controller: object, handler: object): IOwnRoute {
  * The type of the one path, of several, that the matched template ends in.
  * SECURITY: when none does, or paths of different types do, nothing says which one matched, and it is refused.
  */
+/** What Nest on Express 5 renames a legacy `*` to: `{*path}` at the end of a route, `*path<offset>` within one. */
+const RENAMED_STAR = /^(?:\{\*[A-Za-z_$][\w$]*\}|\*[A-Za-z_$][\w$]*)$/
+
+/**
+ * Whether `own`, a segment of the route's own path, is the one the matched template holds as `matched`: the same text,
+ * or a legacy `*` that Nest renamed.
+ * SECURITY: compared as text, `@Get('files/*')` under `@Controller(['posts', 'articles'])` matched no own path on
+ * Express 5 and every request on it was refused. Only a wildcard stands for a wildcard, and every literal segment
+ * must still be equal.
+ */
+function sameSegment(own: string, matched: string | undefined): boolean {
+  return own === matched || (own === '*' && matched !== undefined && RENAMED_STAR.test(matched))
+}
+
 function typeByTemplate(route: { paths: readonly IOwnPath[]; byTemplate: Map<string, string> }, template: string) {
   const known = route.byTemplate.get(template)
   if (known !== undefined) return known
@@ -991,7 +1005,7 @@ function typeByTemplate(route: { paths: readonly IOwnPath[]; byTemplate: Map<str
   let type: string | undefined
   for (const path of route.paths) {
     const offset = segments.length - path.segments.length
-    if (offset < 0 || !path.segments.every((segment, i) => segments[offset + i] === segment)) continue
+    if (offset < 0 || !path.segments.every((segment, i) => sameSegment(segment, segments[offset + i]))) continue
     // SECURITY: a path with no literal segment is `root` only at the root of the app. Under a RouterModule path, a
     // global prefix or a URI version, which the template starts with, a user who may read the home page read it.
     const matched = path.type === 'root' && offset !== 0 ? IAM_UNKNOWN_RESOURCE : path.type

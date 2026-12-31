@@ -305,6 +305,28 @@ describe('under a global prefix, a version or a module path (a real Nest app)', 
     ])
   })
 
+  // On Express 5 Nest renames a legacy `*` to `{*path}` at the end of a route and to `*path<offset>` within one, so the
+  // `*` of the route's own path never equalled the matched template's segment, and a controller with several paths
+  // refused every such route as one it could not place.
+  it('a controller with several paths reads a legacy wildcard route that Nest renamed', async () => {
+    const files = controller(['posts', 'articles'], ['files/*', 'raw/*/meta'])
+    const paths = ['/posts/files/a.txt', '/articles/files/a.txt', '/posts/raw/a/meta']
+    expect(await checked({ controllers: [files] }, ...paths)).toEqual([
+      '200 posts/a.txt',
+      '200 articles/a.txt',
+      '200 posts/a',
+    ])
+  })
+
+  // SECURITY: the literal segments still decide, so a template that matches no own path stays unplaced.
+  it('control: a wildcard of the template stands only for a wildcard of the own path', async () => {
+    const posts = controller(['posts', 'articles'], ':id')
+    expect(await checked({ controllers: [posts] }, '/posts/1', '/articles/2')).toEqual([
+      '200 posts/1',
+      '200 articles/2',
+    ])
+  })
+
   // SECURITY: a trailing slash leaves an empty last segment in the list Express 5 hands a wildcard, as
   // `['secret.txt', '']`, and the handler gets that list. Read as `secret.txt`, the check would name one file while a
   // handler that opens `secret.txt/`, another key in an object store, or the last segment, `''`, serves another. So it
