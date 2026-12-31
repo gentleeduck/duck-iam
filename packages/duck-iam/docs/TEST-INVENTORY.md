@@ -148,7 +148,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/conditions/__tests__/conditions.errors.test.ts` | 66 | evalMatchesOp throws IamError with the real field the first time |
 | `core/conditions/__tests__/conditions.test.ts` | 99 | condition operators |
 | `core/conditions/__tests__/dangling-operand-reference.test.ts` | 30 | B-F1 a $-reference that resolves to nothing has no operand |
-| `core/conditions/__tests__/group-key-holding-undefined.test.ts` | 20 | a condition key that holds undefined is no key |
+| `core/conditions/__tests__/group-key-holding-undefined.test.ts` | 33 | a condition key that holds undefined is no key |
 | `core/conditions/__tests__/inherited-operator-names.test.ts` | 111 | an inherited name is not an operator |
 | `core/conditions/__tests__/matches-operand-type.test.ts` | 17 | `matches` is bound by the operand-type guard |
 | `core/conditions/__tests__/matches-user-sourced-value.test.ts` | 13 | `matches` refuses a $-resolved pattern |
@@ -343,7 +343,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/validate/__tests__/validate-unreachable-target.test.ts` | 18 | validatePolicy() - unreachable targets |
 | `core/validate/__tests__/validate-value-length.test.ts` | 8 | validatePolicy condition value length cap |
 | `core/validate/__tests__/validate.test.ts` | 91 | validateRoles() |
-| **Subtotal** | **6377** | |
+| **Subtotal** | **6390** | |
 
 ---
 
@@ -426,7 +426,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `server/express/__tests__/express-mount-types.test.ts` | 7 | the Express gates mount on Express with no cast |
 | `server/express/__tests__/express-path-bypass.test.ts` | 39 | iamAccessMiddleware refuses a path it cannot map, even for a wildcard admin |
 | `server/express/__tests__/express.test.ts` | 293 | iamAccessMiddleware (express) |
-| `server/express/__tests__/guard-unicode-param-names.test.ts` | 7 | a route parameter named beyond ASCII |
+| `server/express/__tests__/guard-unicode-param-names.test.ts` | 9 | a route parameter named beyond ASCII |
 | `server/express/__tests__/guard-wrapped-by-a-library.test.ts` | 8 | an Express guard a library wrapped still reads the id of its route |
 | `server/generic/__tests__/admin-audit-target-id.test.ts` | 9 | admin audit targetId is read, not asserted |
 | `server/generic/__tests__/admin-authorize-actor-typing.test.ts` | 8 | an admin authorize may return the actor, in the type as well as at runtime |
@@ -447,7 +447,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `server/next/__tests__/next-middleware-environment.test.ts` | 8 | createIamNextMiddleware environment |
 | `server/next/__tests__/next-middleware-rule-matching.test.ts` | 63 | next middleware: a string rule pattern matches as a prefix |
 | `server/next/__tests__/next.test.ts` | 63 | withIamAccess |
-| **Subtotal** | **2449** | |
+| **Subtotal** | **2451** | |
 
 ---
 
@@ -464,11 +464,11 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `shared/__tests__/keys.test.ts` | 31 | iamBuildPermissionKey() |
 | `shared/__tests__/permission-map-scope-blindness.test.ts` | 7 | allowedActions and hasAnyOn ignore scope and record id; can() does not |
 | `shared/__tests__/pg-grant-key.test.ts` | 4 | iamAssertPgGrantKeyFits |
-| `shared/__tests__/plain-object-of-another-realm.test.ts` | 11 | a plain object of another realm is read as one |
+| `shared/__tests__/plain-object-of-another-realm.test.ts` | 12 | a plain object of another realm is read as one |
 | `shared/__tests__/row-copy-realm.test.ts` | 4 | row copies and errors of another realm |
 | `shared/__tests__/row-error-reporter.test.ts` | 7 | iamRowErrorReporter |
 | `shared/__tests__/shared-errors.test.ts` | 15 | iamAssertAssignableScope |
-| **Subtotal** | **231** | |
+| **Subtotal** | **232** | |
 
 ---
 
@@ -512,12 +512,12 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Core / compiled engine | 13 | 290 |
 | Adapters | 62 | 3946 |
 | Clients | 12 | 187 |
-| Core | 213 | 6377 |
+| Core | 213 | 6390 |
 | Devtools | 16 | 337 |
 | Invalidators | 16 | 232 |
 | Observability | 3 | 24 |
-| Server | 37 | 2449 |
-| Shared | 13 | 231 |
+| Server | 37 | 2451 |
+| Shared | 13 | 232 |
 | Package surface | 16 | 249 |
 | Other | 1 | 4 |
-| **Total** | **402** | **14326** |
+| **Total** | **402** | **14342** |
