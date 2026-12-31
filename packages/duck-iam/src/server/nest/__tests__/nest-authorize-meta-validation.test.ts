@@ -337,6 +337,98 @@ describe('a near miss of a key the guard reads is refused', () => {
     expect(() => IamAuthorize(meta as never)({}, 'read', descriptorOf())).not.toThrow()
   })
 
+  // A key one slip away from one the guard reads can only stand in for it when that one is missing: beside a set
+  // `action`, an app's own `actsOn` changes nothing the guard reads, and refusing it kept such an app from starting.
+  it.each([
+    ['actsOn', { action: 'read', actsOn: 'owner', resource: 'post' }],
+    ['actions', { action: 'read', actions: ['read', 'list'], resource: 'post' }],
+    ['Action', { action: 'read', Action: 'Read', resource: 'post' }],
+    ['type', { action: 'read', resource: 'post', type: 'owned' }],
+    ['resourceType', { action: 'read', resource: 'post', resourceType: 'blog' }],
+    ['scopes', { action: 'read', resource: 'post', scope: 'org-1', scopes: ['org-1'] }],
+    ['Infer', { action: 'read', Infer: 'yes', infer: false, resource: 'post' }],
+  ])(
+    'keeps %s when the key it is one slip from is set, and the guard reads the rest as without it',
+    async (key, meta) => {
+      expect(() => IamAuthorize(meta as never)({}, 'read', descriptorOf())).not.toThrow()
+      const without: Record<string, unknown> = { ...meta }
+      delete without[key]
+      const onError = vi.fn(() => false)
+      const guard = iamNestAccessGuard(makeEngine(), { onError })
+      expect(await guard(makeCtx(handlerWith(meta)))).toBe(await guard(makeCtx(handlerWith(without))))
+      expect(onError).not.toHaveBeenCalled()
+    },
+  )
+
+  it('takes a key set as the guard reads it, so an action held in a getter of a class counts', async () => {
+    class Meta {
+      actsOn = 'owner'
+      resource = 'post'
+      get action(): string {
+        return 'read'
+      }
+    }
+    expect(() => IamAuthorize(new Meta() as never)({}, 'read', descriptorOf())).not.toThrow()
+    expect(await iamNestAccessGuard(makeEngine())(makeCtx(handlerWith(new Meta())))).toBe(true)
+  })
+
+  // Under `infer: true` the guard reads neither `action` nor `resource`: the method's action and the inferred type apply
+  // however they are spelled, so a key near one of them changes nothing.
+  it.each([
+    ['actsOn', { infer: true, actsOn: 'owner' }],
+    ['Action', { Action: 'x', infer: true }],
+    ['type', { infer: true, type: 'own' }],
+    ['resourceType', { infer: true, resourceType: 'blog' }],
+  ])('keeps %s under infer: true, and the guard reads the rest as without it', async (key, meta) => {
+    expect(() => IamAuthorize(meta as never)({}, 'read', descriptorOf())).not.toThrow()
+    const without: Record<string, unknown> = { ...meta }
+    delete without[key]
+    const onError = vi.fn(() => false)
+    const guard = iamNestAccessGuard(makeEngine(), { onError })
+    expect(await guard(makeCtx(handlerWith(meta)))).toBe(await guard(makeCtx(handlerWith(without))))
+    expect(onError).not.toHaveBeenCalled()
+  })
+
+  // SECURITY: `scope` and `infer` are read under `infer: true` too, so a slip on one of them is refused there as well.
+  it.each([
+    ['scopes', 'scope', { infer: true, scopes: 'org-1' }],
+    ['Infer', 'infer', { action: 'approve', Infer: true, resource: 'invoice' }],
+  ])('still refuses %s, a near miss of %s, which the guard reads under infer as well', (key, meant, meta) => {
+    let thrown: unknown
+    try {
+      IamAuthorize(meta as never)({}, 'approve', descriptorOf())
+    } catch (err) {
+      thrown = err
+    }
+    expect(thrown).toMatchObject({ code: 'IAM_SERVER_OPTION_INVALID', meta: { option: key, reason: 'unknown-option' } })
+    expect((thrown as { meta: { detail: string } }).meta.detail).toContain(`"${meant}"`)
+  })
+
+  // SECURITY: a key the guard reads as `undefined` is missing, however it is held, and its default applies.
+  it.each([
+    ['actoin', 'action', { action: undefined, actoin: 'approve', resource: 'invoice' }],
+    ['actsOn', 'action', { action: undefined, actsOn: 'approve', resource: 'invoice' }],
+    ['type', 'resource', { action: 'approve', resource: undefined, type: 'invoice' }],
+    ['scopes', 'scope', { action: 'approve', resource: 'invoice', scope: undefined, scopes: 'org-1' }],
+  ])('still refuses %s when %s is there but undefined', (key, meant, meta) => {
+    let thrown: unknown
+    try {
+      IamAuthorize(meta as never)({}, 'approve', descriptorOf())
+    } catch (err) {
+      thrown = err
+    }
+    expect(thrown).toMatchObject({ code: 'IAM_SERVER_OPTION_INVALID', meta: { option: key, reason: 'unknown-option' } })
+    expect((thrown as { meta: { detail: string } }).meta.detail).toContain(`"${meant}"`)
+  })
+
+  it('the guard still denies, through onError, a near miss set by hand beside an action that is undefined', async () => {
+    const onError = vi.fn(() => false)
+    const guard = iamNestAccessGuard(makeEngine(), { onError })
+    // Read as no action, GET falls back to `read`, which the viewer holds.
+    expect(await guard(makeCtx(handlerWith({ action: undefined, actsOn: 'approve', resource: 'post' })))).toBe(false)
+    expect(onError).toHaveBeenCalledOnce()
+  })
+
   it('control: a key of the app’s own is kept, at decoration and in the guard', async () => {
     const meta = { action: 'read', audit: true, mine: 1, notes: 'x', resource: 'post' }
     expect(() => IamAuthorize(meta as never)({}, 'read', descriptorOf())).not.toThrow()

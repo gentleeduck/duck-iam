@@ -255,7 +255,7 @@ function isAuthorizeMeta(value: unknown): value is IamNest.IAuthorizeMeta {
 }
 
 /**
- * The first key `meta` holds that is a near miss of one the guard reads, with the key it was meant as.
+ * The first key `meta` holds that is a near miss of one the guard reads and leaves missing, with the key it was meant as.
  * SECURITY: every key is checked, own or inherited, enumerable or not, up to `Object.prototype`, as the guard reads its
  * four through the prototype: read only as own enumerable keys, `actions` held as a getter of a class was skipped.
  * PERF: a plain object, as a literal gives, is walked in place and allocates nothing, since the guard asks on every
@@ -266,7 +266,7 @@ function nearMissOf(meta: object): readonly [key: string, meant: string] | undef
   if (proto === Object.prototype || proto === null) {
     for (const key in meta) {
       if (!Object.hasOwn(meta, key)) continue
-      const meant = metaNearMiss(key)
+      const meant = metaNearMiss(meta, key)
       if (meant !== undefined) return [key, meant]
     }
     return undefined
@@ -274,7 +274,7 @@ function nearMissOf(meta: object): readonly [key: string, meant: string] | undef
   for (let level: object | null = meta; level !== null && level !== Object.prototype; ) {
     for (const key of Object.getOwnPropertyNames(level)) {
       if (level !== meta && key === 'constructor') continue
-      const meant = metaNearMiss(key)
+      const meant = metaNearMiss(meta, key)
       if (meant !== undefined) return [key, meant]
     }
     level = Object.getPrototypeOf(level)
@@ -286,21 +286,36 @@ function nearMissOf(meta: object): readonly [key: string, meant: string] | undef
 const META_KEYS = ['action', 'resource', 'scope', 'infer'] as const
 
 /**
- * The key the guard reads that `key` was most likely meant as: one letter away from it or two letters swapped, in any
- * case (`actions`, `Action`, `acton`, `actoin`), or a name for the resource type (`type`, `resourceType`). `undefined`
- * for one of the four, and for a key of the app's own, which the docs promise stays allowed.
+ * The key the guard reads that `key` of `meta` was most likely meant as: one letter away from it or two letters swapped,
+ * in any case (`actions`, `Action`, `acton`, `actoin`), or a name for the resource type (`type`, `resourceType`), when
+ * the guard reads that key as `undefined`. `undefined` for one of the four, and for a key of the app's own, which the
+ * docs promise stays allowed. Beside a key that is set, a near miss is one of those: `actsOn` next to `action` changes
+ * nothing the guard reads.
  * SECURITY: `{ actions: 'approve', resource: 'invoice' }` read as no action, which falls back to the one the method
- * implies, so a user who may create an invoice approved one. Allocation-free, as the guard asks it on every request.
+ * implies, so a user who may create an invoice approved one. A key is missing when the guard reads `undefined` for it,
+ * as `{ action: undefined, actsOn: 'approve' }` holds it, since the default then applies the same way.
+ * Allocation-free, as the guard asks it on every request.
  */
-function metaNearMiss(key: string): string | undefined {
+function metaNearMiss(meta: object, key: string): string | undefined {
   for (let i = 0; i < META_KEYS.length; i++) {
     if (key === META_KEYS[i]) return undefined
   }
   for (let i = 0; i < META_KEYS.length; i++) {
     const known = META_KEYS[i] as string
-    if (withinOneEdit(key, known)) return known
+    if (withinOneEdit(key, known) && defaultApplies(meta, known)) return known
   }
-  return sameIgnoringCase(key, 'type') || sameIgnoringCase(key, 'resourceType') ? 'resource' : undefined
+  if (!sameIgnoringCase(key, 'type') && !sameIgnoringCase(key, 'resourceType')) return undefined
+  return defaultApplies(meta, 'resource') ? 'resource' : undefined
+}
+
+/**
+ * Whether the guard reads `known` of `meta` and finds no value, so a default takes its place: it reads `undefined`.
+ * Under `infer: true` the guard reads neither `action` nor `resource`, as the method's action and the inferred type
+ * apply however they are spelled, so a slip on one of them changes nothing there.
+ */
+function defaultApplies(meta: object, known: string): boolean {
+  if (Reflect.get(meta, known) !== undefined) return false
+  return !((known === 'action' || known === 'resource') && Reflect.get(meta, 'infer') === true)
 }
 
 /** The char code of an ASCII letter in lower case, any other unchanged. */
