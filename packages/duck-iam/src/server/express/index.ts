@@ -817,19 +817,33 @@ function canFoldingOnceSettled<
 }
 
 /**
- * Whether `guard` runs on a route of its own: the route Express set on `req.route` holds it in its stack.
+ * A tag of this copy of the module in every guard's name, so two copies loaded side by side, as a CommonJS and an ES
+ * module build of one app can be, never name two guards alike.
+ */
+const GUARD_NAME_TAG = Math.random().toString(36).slice(2, 10)
+
+/** How many guards this copy of the module has made, so each takes a name of its own. */
+let guardsMade = 0
+
+/**
+ * Whether `guard` runs on a route of its own: the route Express set on `req.route` holds it in its stack, as itself or
+ * as a layer under its name, which Express copies from the handler it is given.
  * SECURITY: Express leaves `req.route` set by a route that ran before and called `next`, as a catch-all logger on
  * `app.all('/{*any}')` does, and a guard mounted with `app.use` after it sees that route. Read from it, the id was the
  * stale route's, none at all for the catch-all, and a deny on the file behind the mount never applied. A route that does
  * not hold the guard, as one that calls it from a function of the app's own, or that has no stack, is not the guard's.
+ * The name counts because `express-async-errors` puts a wrapper of each handler in the layer and
+ * `express-promise-router` registers one, both under the handler's name, and the guard found only the wrapper and
+ * refused every request. Each guard's name is its own, so a route holding another guard is still not this one's.
  */
-function runsOnRoute(route: unknown, guard: unknown): boolean {
+function runsOnRoute(route: unknown, guard: Middleware): boolean {
   if (typeof route !== 'object' || route === null) return false
   const stack: unknown = Reflect.get(route, 'stack')
   if (!Array.isArray(stack)) return false
   for (let i = 0; i < stack.length; i++) {
     const layer: unknown = stack[i]
-    if (typeof layer === 'object' && layer !== null && Reflect.get(layer, 'handle') === guard) return true
+    if (typeof layer !== 'object' || layer === null) continue
+    if (Reflect.get(layer, 'handle') === guard || Reflect.get(layer, 'name') === guard.name) return true
   }
   return false
 }
@@ -844,7 +858,7 @@ function runsOnRoute(route: unknown, guard: unknown): boolean {
  * than checked with no id: such a guard needs `getResourceId`. So is a route Express left set by one that ran before.
  * @throws `IAM_VALIDATION_FAILED` for such a request, or for a route whose id cannot be read.
  */
-function defaultGuardResourceId(req: Req, guard: unknown): string | undefined {
+function defaultGuardResourceId(req: Req, guard: Middleware): string | undefined {
   const params = req.params
   const template = routeTemplateOf(req)
   if (!runsOnRoute(req.route, guard) || !iamTemplateParamsHeld(template, params) || !iamSpanHeld(template, params)) {
@@ -1096,6 +1110,7 @@ export function iamGuard<
     // NOTE: outside the check, for the same reason as the middleware above.
     next()
   }
+  Object.defineProperty(guard, 'name', { value: `iamGuard ${GUARD_NAME_TAG}.${++guardsMade}` })
   return guard
 }
 
