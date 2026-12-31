@@ -253,11 +253,44 @@ describe('targetsProblem() refuses targets that are no plain object', () => {
       return ['admin']
     }
   }
+  /** A class with a method named for a list, which `targets.roles` would read when the field is left out. */
+  class RolesMethod {
+    roles(): string[] {
+      return ['admin']
+    }
+  }
+  class RoleMap extends Map<string, string[]> {}
+  /** A class that keeps its list in a private field, which no check can see, behind a method. */
+  class PrivateRoles {
+    readonly #roles = ['admin']
+    getRoles(): string[] {
+      return this.#roles
+    }
+  }
+  /** A class with lists of its own and a method, which could read a list from a field no check sees. */
+  class WithMethod {
+    readonly actions = ['read']
+    describe(): string {
+      return 'targets'
+    }
+  }
+  /** A class with a getter, which could name a list under a misspelt key the own-key check never sees. */
+  class WithGetter {
+    readonly actions = ['read']
+    get role(): string[] {
+      return ['admin']
+    }
+  }
   const NOT_PLAIN: [string, () => unknown][] = [
     ['a Map', () => new Map([['roles', ['admin']]])],
     ['an instance of a class whose getter names the roles', () => new Targets()],
     ['Object.create of an object', () => Object.create({ roles: ['admin'] })],
     ['a list', () => [['admin']]],
+    ['an instance of a class with a method named for a list', () => new RolesMethod()],
+    ['an instance of a class with a getter', () => new WithGetter()],
+    ['an instance of a subclass of Map', () => new RoleMap([['roles', ['admin']]])],
+    ['an instance of a class with a private list behind a method', () => new PrivateRoles()],
+    ['an instance of a class with lists of its own and a method', () => new WithMethod()],
     [
       'Object.create of an object with no prototype',
       () => Object.create(Object.assign(Object.create(null), { role: ['admin'] })),
@@ -286,5 +319,31 @@ describe('targetsProblem() refuses targets that are no plain object', () => {
     expect(iamEvaluatePolicyFast(adminsOnly(vm.runInNewContext('({ roles: ["admin"] })')), makeReq())).toBeNull()
     expect(targetsProblem(adminsOnly(Object.assign(Object.create(null), { roles: ['admin'] })))).toBeUndefined()
     expect(iamEvaluate([adminsOnly({ roles: ['editor'] })], makeReq()).allowed).toBe(true)
+  })
+
+  // A custom adapter over an ORM, or a DTO from class-transformer, gives `targets` as an instance of a class whose lists
+  // are its own fields. `validatePolicy` took it while the evaluators refused it, and every check the policy took part
+  // in was denied.
+  class TargetsRow {
+    actions?: string[]
+    resources?: string[]
+    roles?: string[]
+  }
+  class AdminTargetsRow extends TargetsRow {}
+
+  it('reads an instance of a class whose lists are its own fields and whose prototype holds only its constructor', () => {
+    const row = Object.assign(new TargetsRow(), { roles: ['admin'] })
+    expect(targetsProblem(adminsOnly(row))).toBeUndefined()
+    expect(targetsProblem(adminsOnly(Object.assign(new AdminTargetsRow(), { roles: ['admin'] })))).toBeUndefined()
+    // Read, the policy is about admins only, so not applicable to an editor; refused, it would throw.
+    expect(iamEvaluatePolicyFast(adminsOnly(row), makeReq())).toBeNull()
+  })
+
+  // SECURITY: the own fields are still checked as a plain object's are.
+  it('control: an instance of such a class still may not hold an unknown key or a null list', () => {
+    expect(targetsProblem(adminsOnly(Object.assign(new TargetsRow(), { role: ['admin'] })))).toBe(
+      '`targets` holds the unknown key "role"',
+    )
+    expect(targetsProblem(adminsOnly(Object.assign(new TargetsRow(), { roles: null })))).toBe('`targets.roles` is null')
   })
 })

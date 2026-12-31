@@ -533,20 +533,20 @@ const TARGET_KEYS: ReadonlySet<string> = new Set(['actions', 'resources', 'roles
  * of `null`. A key whose value is `undefined` is left out.
  * SECURITY: either was read as "no targets", so `{ role: ['admin'] }` or `{ roles: null }` applied the policy to
  * everyone. Refused at load, it would deny every check, so the evaluators read such a policy as Indeterminate, after
- * the tests that make it NotApplicable: `validatePolicy` refuses it on the write path. So is `targets` that is no plain
- * object: a `Map`, an instance of a class whose getters name the lists, or `Object.create` of an object. It holds no
- * key of its own to be refused for, while `targets.actions` is read through its prototype, or is not there at all.
- * A plain object of another realm is read, as a test runner's `structuredClone` makes one.
+ * the tests that make it NotApplicable: `validatePolicy` refuses it on the write path. So is `targets` whose
+ * prototype holds anything but a constructor: a `Map`, an instance of a class with a getter or a method, or
+ * `Object.create` of an object. It may hold no key of its own to be refused for, while its lists are read through
+ * its prototype, or kept in a private field behind a method, where no check sees them. A plain object of any realm is
+ * read, as a test runner's `structuredClone` makes one, and so is an instance of a class whose prototypes hold only
+ * their constructors, as an ORM or a DTO gives.
  * NOTE: a key made not enumerable with `Object.defineProperty` is not seen; no store, JSON or builder makes one.
  * PERF: no allocation; a policy with no `targets` costs one test.
  */
 export function targetsProblem(policy: AccessControl.IPolicy): string | undefined {
   const targets: unknown = policy.targets
   if (typeof targets !== 'object' || targets === null) return undefined
-  const proto: unknown = Object.getPrototypeOf(targets)
-  if (proto !== null && !iamIsObjectPrototype(proto)) {
-    return Array.isArray(targets) ? '`targets` is a list, not an object' : '`targets` is not a plain object'
-  }
+  if (Array.isArray(targets)) return '`targets` is a list, not an object'
+  if (!holdsOnlyConstructors(Object.getPrototypeOf(targets))) return '`targets` is not a plain object'
   for (const key in targets) {
     if (!Object.hasOwn(targets, key)) continue
     const value: unknown = (targets as Record<string, unknown>)[key]
@@ -555,6 +555,27 @@ export function targetsProblem(policy: AccessControl.IPolicy): string | undefine
     if (value === null) return `\`targets.${key}\` is null`
   }
   return undefined
+}
+
+/** How many prototypes a class's `targets` may stand on below `Object.prototype`; a class rarely extends more. */
+const MAX_TARGETS_PROTOTYPES = 8
+
+/**
+ * Whether every prototype from `proto` up to `null` or an `Object.prototype` of any realm holds its constructor and
+ * nothing else, as a class with fields alone does.
+ * SECURITY: a getter, a field of a prototype or a method can hand `targets` a list the own-key check never sees, as
+ * `getRoles()` over a private `#roles` does, and `targets.roles` would then read as no list.
+ */
+function holdsOnlyConstructors(proto: unknown): boolean {
+  let level = proto
+  for (let depth = 0; level !== null && !iamIsObjectPrototype(level); depth++) {
+    if (depth === MAX_TARGETS_PROTOTYPES || typeof level !== 'object') return false
+    const keys = Reflect.ownKeys(level)
+    if (keys.length !== 1 || keys[0] !== 'constructor') return false
+    if (typeof Reflect.getOwnPropertyDescriptor(level, 'constructor')?.value !== 'function') return false
+    level = Reflect.getPrototypeOf(level)
+  }
+  return true
 }
 
 /** Throws `IAM_EVALUATE_POLICY_TARGETS_UNREADABLE` for a policy whose `targets` cannot be read; see {@link targetsProblem}. */

@@ -141,13 +141,17 @@ last two is the single most common way to get this subsystem wrong.
    even when its `targets` were silent.
 
 After both, a policy whose `targets` cannot be read (`targetsProblem`,
-`evaluate.libs.ts`: a key other than `actions`, `resources` and `roles`, or `null`
-for one of them) throws `IAM_EVALUATE_POLICY_TARGETS_UNREADABLE`, which the
+`evaluate.libs.ts`: a key other than `actions`, `resources` and `roles`, `null`
+for one of them, or a prototype that holds anything but a constructor, as a
+`Map`'s or a class's with a getter or a method does) throws `IAM_EVALUATE_POLICY_TARGETS_UNREADABLE`, which the
 combine reads as Indeterminate. Up to 6.0.0 such targets were read as none, so a
 misspelled `role` applied the policy to everyone. They are not refused at load,
 where one stored row would fail every check: the table compiles such a policy
 apart (`isResidualPolicy`), the fast path hands it to `evaluatePolicy`, and
-`explain()` names the cause (`policyRefusal`).
+`explain()` names the cause (`policyRefusal`). An instance of a class with fields
+alone, whose prototypes hold only their constructors, is read as a plain object,
+as a custom adapter over an ORM gives one. A method could read a list from a
+private field no check sees, so a class with one is refused.
 
 Note that a NotApplicable decision still carries `allowed: defaultEffect ===
 'allow'`. That field is meaningless for a NotApplicable policy — the combiner
