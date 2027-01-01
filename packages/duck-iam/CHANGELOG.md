@@ -1,5 +1,67 @@
 # @gentleduck/iam
 
+## 6.1.1
+
+### Patch Changes
+
+- ad09273: **An admin router takes an actor whose id is a BigInt.** A bigint column reads as a BigInt in Prisma and in Drizzle's
+  bigint mode, so an `authorize` that answered the user row, such as `{ id: 42n }`, got 401: the actor's id was read only
+  as a string or a finite number. A BigInt now names the caller as its text, as a number does, and `0n` is refused as `0`
+  is.
+- 68dc95f: **A condition key that holds `undefined` counts as no key.** 6.1.0 refused `{ all: [isOwner], any: opts.any }` when
+  `opts.any` was not set, with `IAM_CONDITION_GROUP_INVALID` (`reason: 'several-keys'`), and refused a condition tree built
+  from one DTO class that declares every field of a node, such as a class-transformer class, since each group also
+  carried `field: undefined`. The rule then failed and its policy denied, while `{ all: [isOwner], note: undefined }`
+  passed. A key that holds `undefined` holds no restriction, so the engine, the compiled table, `explain()` and the
+  validators now read `all`, `any`, `none` and `field` only when they hold a value. A group whose keys all hold
+  `undefined`, such as `{ all: undefined }`, is still refused, and a second key that holds a list, even an empty one, is
+  still `several-keys`. A node that names `field` and defines no group key is still a leaf, whatever its `field` holds,
+  and is refused.
+- e93bcf6: **The Express `iamGuard` works under `express-async-errors` and `express-promise-router`.** 6.1.0 refused
+  every request on such an app with `IAM_VALIDATION_FAILED` ("the guard runs on no route of its own"). The guard proves
+  the route it reads the id from is the one running it by finding itself in that route's stack, and both libraries put a
+  wrapper there in its place. Each guard now has a name of its own, which both libraries keep on the wrapper and Express
+  copies onto the layer, and a layer under that name counts as the guard. A function of your own that calls the guard is
+  still refused, as is a route that holds another guard.
+- c1e4a2d: **The Express guard reads a route parameter named beyond ASCII.** Express 5 names a parameter as JavaScript names an
+  identifier, so `/informes/:año/:id` sets `params.año`. The guard read names in ASCII alone and looked for `params.a`,
+  took the route for one an earlier route left behind and refused every request on it with `IAM_VALIDATION_FAILED`. A
+  name such as `:年` was skipped instead. Names are now read as Express 5 and a RegExp group name read them, by Unicode
+  identifier rules, and a route still needs every parameter it names. On a route Express 4 built, which the guard tells
+  by its layers, a parameter is looked for under the name Express 4 sets, `a` for `:año`, and `:年` is text there.
+- 8da86fa: **`@IamAuthorize` keeps a key of your own that is one letter from a key it reads, when that key is set.** 6.1.0
+  refused `{ action: 'read', resource: 'post', actsOn: 'owner' }` with `IAM_SERVER_OPTION_INVALID`
+  (`reason: 'unknown-option'`), because `actsOn` is one letter from `action`, so an app with such a key did not start.
+  The check is there for a misspelt `action`, `resource`, `scope` or `infer`, which leaves that key missing so its default
+  applies, and beside a key that is set such a slip changes nothing the guard reads. A near miss is now refused only when
+  the guard reads the key it is near as `undefined`, as `{ action: undefined, actsOn: 'approve' }` still is. Under
+  `infer: true` the guard reads neither `action` nor `resource`, so `{ infer: true, actsOn: 'owner' }` is kept too.
+- cc35437: **`@IamAuthorize()` infers the type of a legacy `*` route under a controller with several paths.** On Express 5 Nest
+  renames `@Get('files/*')` to `files/{*path}`, and `raw/*/meta` to `raw/*path10/meta`. The guard compared the route's
+  own `*` with that text, matched no path of `@Controller(['posts', 'articles'])`, and refused every request on the route
+  as one it could not place. A `*` of the route's own path now stands for the name Nest gave it, and every literal
+  segment must still be equal.
+- 22328bb: **A plain object made in another realm is read as one, and a symbol key in a bag is left out.** Under Vitest's
+  `vmThreads` pool `structuredClone` returns objects whose prototype is another realm's `Object.prototype`, as `vm` and
+  an iframe give, and 6.1.0 refused them as engine options, hooks, adapter options, memory seeds and attribute bags:
+  `new IamMemoryAdapter(structuredClone(SEED))` threw `IAM_ENGINE_INVALID_CONFIG` naming `__proto__`. The policy targets
+  already read them. These checks now stop at any realm's `Object.prototype`, which holds no option, field or seed. An
+  attribute bag with a symbol key was refused as not plain too, though no condition or store reads a symbol key; it is
+  now left out of the copy. HTTP headers with a symbol key are still refused, since a fetch cannot send one, and so is a
+  text key that is not enumerable.
+- 8629ee4: **A rule's conditions that are a leaf behind getters are refused, not read as no conditions.** A custom adapter that
+  answers a rule's whole `conditions` as an instance of a class whose `field`, `operator` and `value` sit behind getters
+  gave an object with no key of its own. The interpreter, the compiled table and `explain()` read it as `{}`, no
+  conditions, so the rule held for every request, where a plain leaf there is refused. Such an object is now refused
+  with `IAM_CONDITION_GROUP_INVALID` (`reason: 'unknown-keys'`), as a plain leaf is. An object that holds nothing, of a
+  class or not, is still no conditions.
+- 86034a7: **A policy's `targets` may be an instance of a class with fields alone.** A custom adapter over an ORM, or a DTO from
+  class-transformer, gives `targets` that way. `validatePolicy` took it, but the evaluators refused it as not plain, so
+  every check the policy took part in was denied with `IAM_EVALUATE_POLICY_TARGETS_UNREADABLE`. It is now read when its
+  prototypes hold only their constructors. A `Map`, `Object.create` of an object, and a class with a getter or a method
+  are still refused, as they could keep a list where no check sees it, such as a private `#roles` behind `getRoles()`.
+  Map such a class to a plain object in the adapter.
+
 ## 6.1.0
 
 ### Minor Changes
